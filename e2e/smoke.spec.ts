@@ -1259,6 +1259,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/heaps-and-ordered-sets/two-heaps-and-running-median/", [
       ["Rebalance live heap sizes after an expiry", "Move the smallest live upper value"],
     ], true],
+    ["/cp/heaps-and-ordered-sets/heap-internals-and-k-way-merge/", [
+      ["Guard the top three with a min-heap", "Reject a value below the cutoff"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
