@@ -1268,6 +1268,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/number-theory-ii/chinese-remainder-theorem/", [
       ["Reject incompatible residues before a CRT merge", "Stop before computing an inverse"],
     ], true],
+    ["/cp/number-theory-ii/extended-euclid-and-linear-congruences/", [
+      ["Lift a reduced congruence to all original residues", "Lift three residues modulo fifteen"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
