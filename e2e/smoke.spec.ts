@@ -1265,6 +1265,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/heaps-and-ordered-sets/order-statistics-with-fenwick-trees/", [
       ["Update an order statistic after deleting a duplicate", "Find the first prefix reaching rank three"],
     ], true],
+    ["/cp/number-theory-ii/chinese-remainder-theorem/", [
+      ["Reject incompatible residues before a CRT merge", "Stop before computing an inverse"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
