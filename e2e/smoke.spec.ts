@@ -1262,6 +1262,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/heaps-and-ordered-sets/heap-internals-and-k-way-merge/", [
       ["Guard the top three with a min-heap", "Reject a value below the cutoff"],
     ], true],
+    ["/cp/heaps-and-ordered-sets/order-statistics-with-fenwick-trees/", [
+      ["Update an order statistic after deleting a duplicate", "Find the first prefix reaching rank three"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
