@@ -1283,6 +1283,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/storage/durability-backups-tiering/", [
       ["Measure recovery point and recovery time separately", "Restore after twenty-one minutes"],
     ], true],
+    ["/sd/storage/data-lakes-warehouses/", [
+      ["Locate the deduplication step in ETL and ELT", "Load first and deduplicate in the destination"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
