@@ -1271,6 +1271,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/number-theory-ii/extended-euclid-and-linear-congruences/", [
       ["Lift a reduced congruence to all original residues", "Lift three residues modulo fifteen"],
     ], true],
+    ["/cp/number-theory-ii/binomial-coefficients-modulo-a-prime/", [
+      ["Multiply digit binomials with Lucas' theorem", "Let one impossible digit zero the result"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
