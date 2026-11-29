@@ -1280,6 +1280,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/storage/object-block-file/", [
       ["Rename an album through metadata", "Compare with embedding names in keys"],
     ], true],
+    ["/sd/storage/durability-backups-tiering/", [
+      ["Measure recovery point and recovery time separately", "Restore after twenty-one minutes"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
