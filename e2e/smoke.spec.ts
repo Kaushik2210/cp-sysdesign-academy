@@ -1277,6 +1277,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/storage/blob-stores/", [
       ["Recover one missing fragment with parity", "Rebuild A from the survivors"],
     ], true],
+    ["/sd/storage/object-block-file/", [
+      ["Rename an album through metadata", "Compare with embedding names in keys"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
