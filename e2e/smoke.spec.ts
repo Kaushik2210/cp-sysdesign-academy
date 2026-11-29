@@ -1256,6 +1256,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/databases-2/read-replicas-and-failover/", [
       ["Route a session read using its write position", "Use the replica after it catches up"],
     ], true],
+    ["/cp/heaps-and-ordered-sets/two-heaps-and-running-median/", [
+      ["Rebalance live heap sizes after an expiry", "Move the smallest live upper value"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
