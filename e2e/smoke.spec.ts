@@ -1019,7 +1019,12 @@ test("concept walkthroughs make duplicate bounds and burst limits visible", asyn
 });
 
 test.describe("concept walkthroughs at phone width", () => {
-  const lessons = [
+  type Lesson = readonly [
+    path: string,
+    walkthroughs: ReadonlyArray<readonly [title: string, finalStep: string]>,
+    checkDiagram?: boolean,
+  ];
+  const lessons: readonly Lesson[] = [
     ["/cp/sorting-and-searching/binary-search/", [
       ["Keep the first-true boundary in bounds", "A one-element probe still makes progress"],
       ["Search an integer answer with a feasibility test", "Certify minimality"],
@@ -1202,70 +1207,100 @@ test.describe("concept walkthroughs at phone width", () => {
     ]],
     ["/cp/dynamic-programming/bitmask-dp/", [
       ["Keep the endpoint in a tour state", "Retain both endpoints until the end"],
-    ]],
+    ], true],
     ["/cp/dynamic-programming/coin-change/", [
       ["Show how coin loop order changes the count", "Switch to counting by last coin"],
-    ]],
+    ], true],
     ["/cp/dynamic-programming/digit-dp/", [
       ["Distinguish padding from a real zero", "Allow different neighbors"],
-    ]],
+    ], true],
     ["/cp/dynamic-programming/edit-distance-and-lcs/", [
       ["Recover either LCS at a tied cell", "Reverse the recovered characters"],
-    ]],
+    ], true],
     ["/cp/dynamic-programming/grid-paths/", [
       ["Turn a grid count into a minimum-cost DP", "Take the cheaper predecessor"],
-    ]],
+    ], true],
     ["/cp/dynamic-programming/interval-dp/", [
       ["Split a balloon interval at the last burst", "Add the final burst and choose 33"],
-    ]],
+    ], true],
     ["/cp/dynamic-programming/longest-increasing-subsequence/", [
       ["Pick the binary search bound for duplicates", "Read different optimum lengths"],
-    ]],
+    ], true],
     ["/cp/dynamic-programming/convex-hull-trick/", [
       ["Remove an equal-slope line before finding intersections", "Keep the smaller intercept"],
-    ]],
+    ], true],
     ["/cp/dynamic-programming/divide-and-conquer-optimization/", [
       ["Use a consistent tie-break to pass split bounds", "Verify the bounds contain the winners"],
-    ]],
+    ], true],
     ["/sd/queues-and-streaming/why-queues/", [
       ["Budget for catch-up while producers keep publishing", "Allow twenty minutes to catch up"],
-    ]],
+    ], true],
     ["/sd/queues-and-streaming/backpressure-retries-and-dlq/", [
       ["Redrive dead letters within spare capacity", "Pause when live traffic consumes the budget"],
-    ]],
+    ], true],
     ["/sd/queues-and-streaming/stream-processing-basics/", [
       ["Merge event-time sessions with a late event", "Publish one revised session"],
-    ]],
+    ], true],
     ["/sd/databases-1/acid-and-transactions/", [
       ["Trace write skew across separate rows", "Detect a broken invariant"],
-    ]],
+    ], true],
     ["/sd/databases-1/normalization-and-schema-design/", [
       ["Keep a denormalized total consistent", "Commit the line and its total together"],
-    ]],
+    ], true],
     ["/sd/queues-and-streaming/kafka-rabbitmq-sqs/", [
       ["Find the limit of consumer-group parallelism", "Leave the fourth consumer idle"],
-    ]],
+    ], true],
     ["/sd/databases-1/indexes-and-query-plans/", [
       ["Track which fields force a base-row lookup", "Add a projected field and recheck coverage"],
-    ]],
+    ], true],
     ["/sd/databases-2/read-replicas-and-failover/", [
       ["Route a session read using its write position", "Use the replica after it catches up"],
-    ]],
-  ] as const;
+    ], true],
+  ];
 
-  for (const [path, walkthroughs] of lessons) {
+  for (const [path, walkthroughs, checkDiagram] of lessons) {
     test(path, async ({ page }) => {
-      await page.setViewportSize({ width: 375, height: 800 });
+      await page.setViewportSize({ width: checkDiagram ? 320 : 375, height: 800 });
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(path);
       for (const [title, finalStep] of walkthroughs) {
         const walkthrough = page.getByRole("region", { name: title, exact: true });
         const next = walkthrough.getByRole("button", { name: "Next step", exact: true });
-        await next.click();
-        await next.click();
+        if (checkDiagram) {
+          const panel = walkthrough.locator(':scope > [aria-hidden="true"]');
+          for (const step of [1, 2, 3]) {
+            if (step > 1) await next.click();
+            await expect(walkthrough.getByRole("status")).toContainText(`Step ${step} of 3`);
+            const problems = await panel.evaluate((diagram) => {
+              const bounds = diagram.getBoundingClientRect();
+              const labels = Array.from(diagram.querySelectorAll("div > span"), (span) => ({
+                text: span.textContent,
+                box: span.getBoundingClientRect(),
+              }));
+              return labels.flatMap(({ text, box }, index) => {
+                const problems: string[] = [];
+                if (box.left < bounds.left - 1 || box.right > bounds.right + 1 ||
+                    box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1) {
+                  problems.push(`Clipped label: ${text}`);
+                }
+                for (const other of labels.slice(index + 1)) {
+                  const horizontal = Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left);
+                  const vertical = Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top);
+                  if (horizontal > 1 && vertical > 1) problems.push(`Overlapping labels: ${text} and ${other.text}`);
+                }
+                return problems;
+              });
+            });
+            expect(problems).toEqual([]);
+          }
+        } else {
+          await next.click();
+          await next.click();
+        }
         await expect(walkthrough.getByRole("status")).toContainText(finalStep);
         await expect(next).toBeDisabled();
       }
+      if (checkDiagram) await page.setViewportSize({ width: 375, height: 800 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
     });
   }
