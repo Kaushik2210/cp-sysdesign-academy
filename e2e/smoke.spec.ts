@@ -1274,6 +1274,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/number-theory-ii/binomial-coefficients-modulo-a-prime/", [
       ["Multiply digit binomials with Lucas' theorem", "Let one impossible digit zero the result"],
     ], true],
+    ["/sd/storage/blob-stores/", [
+      ["Recover one missing fragment with parity", "Rebuild A from the survivors"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
