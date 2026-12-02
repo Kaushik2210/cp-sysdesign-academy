@@ -1,0 +1,298 @@
+---
+title: Tree Isomorphism and Tree Hashing
+track: cp
+module: advanced-trees
+order: 5
+difficulty: hard
+estMinutes: 40
+prerequisites: [cp/trees/tree-dp-and-diameter, cp/hashing/hash-maps-counting]
+tags: [trees, isomorphism, hashing, ahu, canonical-form]
+type: lesson
+problems: [m22-subtree-shapes]
+furtherReading:
+  - title: Graph isomorphism problem (trees are a linear-time special case)
+    url: https://en.wikipedia.org/wiki/Graph_isomorphism_problem
+  - title: OEIS A000055, number of trees with n unlabelled nodes
+    url: https://oeis.org/A000055
+  - title: OEIS A000081, number of rooted trees with n unlabelled nodes
+    url: https://oeis.org/A000081
+  - title: CSES, Tree Isomorphism I
+    url: https://cses.fi/problemset/task/1700
+---
+
+## Intuition
+
+Two trees can have completely different vertex labels and still be **the same shape**. Comparing them vertex by vertex is hopeless, and trying every relabelling is `n!` work. The way out is to compute a **name** for a shape that depends only on the shape: then equal names mean equal shapes.
+
+For a rooted tree the name of a vertex can be built from the names of its children. Order of children does not matter, so **sort** them first.
+
+## Definition
+
+Two rooted trees are **isomorphic** if a bijection between their vertices maps root to root and preserves parent-child edges.
+
+**AHU canonical ids** (after Aho, Hopcroft and Ullman): keep a dictionary from "sorted list of child ids" to a small integer. Process vertices bottom-up:
+
+```text
+id(v) = intern( sorted( id(c) for each child c of v ) )
+```
+
+Leaves have the empty list. By induction on height, `id(u) == id(v)` exactly when the two subtrees are isomorphic. Nothing is probabilistic: the dictionary compares entire keys. Every child id appears in exactly one key, so the keys have total length `n - 1` and the whole computation is `O(n log n)`.
+
+**Comparing two trees.** Use the **same dictionary** for both, then compare the two root ids.
+
+**Unrooted trees.** Pick a root that is determined by the shape: the **center**. Peel all leaves, then the new leaves, and so on, until one or two vertices remain. A tree has one or two centers. Root the tree at each center, take the AHU ids, and compare the **sorted** list of those ids.
+
+### Worked example
+
+<ConceptWalkthrough
+  title="Naming subtrees from the leaves up"
+  nodes={[
+    { id: "r", label: "r", x: 50, y: 18 },
+    { id: "a", label: "a", x: 28, y: 48 },
+    { id: "b", label: "b", x: 72, y: 48 },
+    { id: "c", label: "c", x: 28, y: 80 },
+    { id: "d", label: "d", x: 72, y: 80 },
+  ]}
+  edges={[
+    { from: "r", to: "a" },
+    { from: "r", to: "b" },
+    { from: "a", to: "c" },
+    { from: "b", to: "d" },
+  ]}
+  frames={[
+    {
+      title: "Name the leaves",
+      note: "Leaves c and d have no children, so their key is the empty list. The first new key gets id 0, and both leaves share it.",
+      active: ["c", "d"],
+      values: { c: "0", d: "0" },
+    },
+    {
+      title: "Name the middle level",
+      note: "Vertices a and b each have one child with id 0, so both have key (0). It is new once and gets id 1.",
+      active: ["a", "b"],
+      values: { a: "1", b: "1", c: "0", d: "0" },
+    },
+    {
+      title: "Name the root from its children",
+      note: "The root has key (1, 1), which is new and gets id 2. Three distinct shapes occur among five subtrees.",
+      active: ["r"],
+      values: { r: "2", a: "1", b: "1", c: "0", d: "0" },
+    },
+  ]}
+/>
+
+## Code
+
+<Tabs>
+<Tab label="Python">
+
+```python
+kids = [[] for _ in range(n + 1)]
+ids = {}                                   # sorted tuple of child ids -> id
+shape = [0] * (n + 1)
+for v in range(n, 0, -1):                  # parent[v] < v, so children come first
+    key = tuple(sorted(kids[v]))
+    shape[v] = ids.setdefault(key, len(ids))
+    if v > 1:
+        kids[parent[v]].append(shape[v])
+```
+
+</Tab>
+<Tab label="C++">
+
+```cpp
+map<vector<int>, int> ids;
+for (int v = n; v >= 1; v--) {
+    sort(kids[v].begin(), kids[v].end());
+    int next_id = ids.size();
+    shape[v] = ids.emplace(kids[v], next_id).first->second;
+    if (v > 1) kids[parent[v]].push_back(shape[v]);
+}
+```
+
+</Tab>
+<Tab label="Java">
+
+```java
+HashMap<List<Integer>, Integer> ids = new HashMap<>();
+for (int v = n; v >= 1; v--) {
+    List<Integer> key = kids.get(v);
+    Collections.sort(key);
+    Integer id = ids.get(key);
+    if (id == null) { id = ids.size(); ids.put(key, id); }
+    shape[v] = id;
+    if (v > 1) kids.get(parent[v]).add(id);
+}
+```
+
+</Tab>
+</Tabs>
+
+## Hashing instead of interning
+
+If you need to compare shapes across separate runs, or want no dictionary, you can hash: combine child hashes with a **commutative** operation after passing each through a strong mixing function.
+
+```text
+h(v) = salt + sum( mix(h(c)) for each child c )      (modulo 2^64)
+```
+
+The mixing matters. Without it, sums of sums collapse; with `xor`, two identical children cancel each other. Hashing is **probabilistic**: a collision is unlikely with a random salt but never impossible. Interning has no such risk.
+
+## Experiment
+
+The program (1) checks center-rooted AHU against trying every relabelling, (2) counts distinct shapes over **every** labelled tree up to 7 vertices, and (3) tries three hash functions on the 48 rooted shapes with 7 vertices.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import random
+
+
+def parents_to_adj(edges, n):
+    adj = [[] for _ in range(n)]
+    for a, b in edges:
+        adj[a].append(b)
+        adj[b].append(a)
+    return adj
+
+
+def shape(adj, root, parent, table):
+    """AHU id of the subtree: the sorted ids of the children, interned in a shared table."""
+    key = tuple(sorted(shape(adj, c, root, table) for c in adj[root] if c != parent))
+    return table.setdefault(key, len(table))
+
+
+def centers(adj):
+    degree = [len(a) for a in adj]
+    layer = [v for v in range(len(adj)) if degree[v] <= 1]
+    left = len(adj)
+    while left > 2:
+        left -= len(layer)
+        nxt = []
+        for v in layer:
+            for u in adj[v]:
+                degree[u] -= 1
+                if degree[u] == 1:
+                    nxt.append(u)
+        layer = nxt
+    return layer
+
+
+def unrooted_id(adj, table):
+    return tuple(sorted(shape(adj, c, -1, table) for c in centers(adj)))
+
+
+def prufer_edges(code, n):
+    degree = [1] * n
+    for x in code:
+        degree[x] += 1
+    edges = []
+    for x in code:
+        leaf = degree.index(1)
+        edges.append((leaf, x))
+        degree[leaf] -= 1
+        degree[x] -= 1
+    a, b = [v for v in range(n) if degree[v] == 1]
+    edges.append((a, b))
+    return edges
+
+
+def isomorphic_brute(e1, e2, n):
+    target = {frozenset(e) for e in e2}
+    return any({frozenset((p[a], p[b])) for a, b in e1} == target for p in itertools.permutations(range(n)))
+
+
+MASK = (1 << 64) - 1
+
+
+def mix(x):
+    x = (x + 0x9E3779B97F4A7C15) & MASK
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & MASK
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & MASK
+    return x ^ (x >> 31)
+
+
+def hashed(adj, v, parent, kind, salt):
+    kids = [hashed(adj, c, v, kind, salt) for c in adj[v] if c != parent]
+    if kind == "sum of child hashes, plus 1":
+        return 1 + sum(kids)
+    if kind == "xor of mixed child hashes":
+        acc = salt
+        for h in kids:
+            acc ^= mix(h)
+        return acc
+    return (salt + sum(mix(h) for h in kids)) & MASK
+
+
+def demo():
+    rnd = random.Random(23)
+    agree, same = True, 0
+    for _ in range(300):
+        n = rnd.randint(2, 6)
+        e1 = [(rnd.randrange(v), v) for v in range(1, n)]
+        e2 = [(rnd.randrange(v), v) for v in range(1, n)]
+        table = {}
+        ours = unrooted_id(parents_to_adj(e1, n), table) == unrooted_id(parents_to_adj(e2, n), table)
+        agree &= ours == isomorphic_brute(e1, e2, n)
+        same += ours
+    print(f"300 random pairs of trees (2 to 6 vertices): center-rooted AHU agrees with trying every relabelling: {agree} ({same} pairs were isomorphic)")
+
+    print("distinct shapes over ALL labelled trees (every Prufer code):")
+    seven = {}
+    for n in range(3, 8):
+        table, unrooted, rooted, total = {}, set(), set(), 0
+        for code in itertools.product(range(n), repeat=n - 2):
+            adj = parents_to_adj(prufer_edges(code, n), n)
+            unrooted.add(unrooted_id(adj, table))
+            r = shape(adj, 0, -1, table)
+            rooted.add(r)
+            if n == 7:
+                seven.setdefault(r, adj)
+            total += 1
+        print(f"  n = {n}: {total:6,} labelled trees, {len(unrooted):3} unrooted shapes, {len(rooted):3} rooted shapes")
+
+    salt = rnd.getrandbits(64)
+    print(f"hash functions tried on the {len(seven)} rooted shapes with 7 vertices:")
+    for kind in ("sum of child hashes, plus 1", "xor of mixed child hashes", "sum of mixed child hashes"):
+        values = {hashed(adj, 0, -1, kind, salt) for adj in seven.values()}
+        print(f"  {kind:28s}: {len(values):2} different values, {len(seven) - len(values):2} shapes lost to collisions")
+
+
+demo()
+`} />
+
+What it shows:
+
+- On **300 random pairs** of small trees the center-rooted AHU answer agrees with exhaustive relabelling every time.
+- Over all labelled trees, the numbers of unrooted shapes for 3 to 7 vertices are **1, 2, 3, 6, 11** and of rooted shapes **2, 4, 9, 20, 48**. These are the published sequences OEIS A000055 and A000081, a strong end-to-end check. At `n = 7` there are 16,807 labelled trees but only 11 shapes.
+- "Sum of child hashes plus 1" gives **one** value for all 48 shapes: it only counts vertices. `xor` of mixed hashes still loses **31** shapes, because equal children cancel. The mixed **sum** separated all 48 in this run, which is evidence for this input, not a proof.
+
+## Pitfalls
+
+1. **Forgetting to sort** the child ids. Then child order leaks into the name.
+2. **Separate dictionaries** for the two trees being compared: ids become meaningless across them.
+3. **Rooting an unrooted tree at vertex 1.** Use the center or centers.
+4. **Two centers.** Compare the sorted pair of ids, not just the first.
+5. **xor as the combiner.** Pairs of equal subtrees vanish.
+6. **Unmixed sums or products.** Structure is lost; always mix each child hash and use a random salt.
+7. **Recursion depth** on path-shaped trees. Process in reverse BFS order, or use the `parent < child` labelling.
+8. **String canonical forms** are correct but cost `O(n^2)` characters on deep trees.
+
+## Practice
+
+<Problem id="m22-subtree-shapes" />
+
+### Problem ladder
+
+- [Tree Isomorphism I](https://cses.fi/problemset/task/1700) (CSES 1700): rooted trees.
+- [Tree Isomorphism II](https://cses.fi/problemset/task/1701) (CSES 1701): unrooted, use centers.
+- [Find Duplicate Subtrees](https://leetcode.com/problems/find-duplicate-subtrees/) (LeetCode 652, medium): interning on binary trees, where left and right order does matter.
+
+## Quiz
+
+<Quiz id="cp-advanced-trees-tree-hashing" tags={["trees", "isomorphism", "hashing"]} questions={[
+  { type: "mcq", q: "Why are the child ids sorted before the dictionary lookup?", options: ["To make lookups faster", "Because the order of children does not change the shape", "To keep ids small", "Because dictionaries require sorted keys"], answer: 1, explain: "Sorting removes the arbitrary order in which children were listed." },
+  { type: "mcq", q: "How should an unrooted tree be rooted before comparing shapes?", options: ["At vertex 1", "At a leaf", "At its center or centers", "At the highest degree vertex"], answer: 2, explain: "Centers are determined by the shape alone, and there are at most two." },
+  { type: "predict", q: "A rooted tree has a root with two children, and each child has one leaf child. How many distinct subtree shapes are there?", code: "root: children a, b\na: child c\nb: child d", options: ["2", "3", "4", "5"], answer: 1, explain: "Leaf, vertex with one leaf child, and the root: three shapes." },
+  { type: "mcq", q: "Why is xor a poor way to combine child hashes?", options: ["It is slow", "Two equal children cancel to zero", "It is not commutative", "It overflows"], answer: 1, explain: "In the experiment xor lost 31 of 48 shapes." },
+  { type: "multi", q: "Which statements about interning ids are correct?", options: ["Equal ids mean isomorphic subtrees with certainty", "Both trees must share one dictionary", "The total key length is n - 1", "It needs a random salt"], answer: [0, 1, 2], explain: "No randomness is involved: whole keys are compared." },
+  { type: "mcq", q: "How many unrooted shapes do trees on 7 vertices have?", options: ["7", "11", "48", "16807"], answer: 1, explain: "11 shapes among 16,807 labelled trees; 48 counts rooted shapes." },
+]} />
