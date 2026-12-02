@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("224");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("225");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 107 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 108 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -946,6 +946,7 @@ test.describe("advanced tree lessons", () => {
     ["mo-algorithm", "Mo's Algorithm for Offline Range Queries"],
     ["mo-on-trees", "Mo's Algorithm on Trees"],
     ["virtual-trees", "Virtual Trees"],
+    ["tree-hashing", "Tree Isomorphism and Tree Hashing"],
   ];
 
   for (const [slug, title] of lessons) {
@@ -1166,6 +1167,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-trees/small-to-large-merging/", [
       ["Charge duplicate-colour merges to represented vertices", "Double the charged vertex's group"],
     ]],
+    ["/cp/advanced-trees/tree-hashing/", [
+      ["Naming subtrees from the leaves up", "Name the root from its children"],
+    ], true],
     ["/cp/advanced-trees/virtual-trees/", [
       ["Count terminal pairs across a virtual edge", "Add 15 to the distance sum"],
     ]],
