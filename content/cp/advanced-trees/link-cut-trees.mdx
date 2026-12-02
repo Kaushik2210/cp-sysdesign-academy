@@ -1,0 +1,389 @@
+---
+title: Link-Cut Trees
+track: cp
+module: advanced-trees
+order: 6
+difficulty: expert
+estMinutes: 55
+prerequisites: [cp/trees/heavy-light-decomposition, cp/range-queries/segment-trees]
+tags: [trees, link-cut-tree, splay, dynamic-trees]
+type: lesson
+problems: [m22-changing-forest]
+furtherReading:
+  - title: Sleator and Tarjan, A data structure for dynamic trees (1983)
+    url: https://www.cs.cmu.edu/~sleator/papers/dynamic-trees.pdf
+  - title: Link-cut tree (overview)
+    url: https://en.wikipedia.org/wiki/Link/cut_tree
+  - title: Library Checker, Dynamic Tree Vertex Add Path Sum
+    url: https://judge.yosupo.jp/problem/dynamic_tree_vertex_add_path_sum
+---
+
+## Intuition
+
+Heavy-light decomposition answers path queries on a tree that **never changes**. If edges can be added and removed, the decomposition has to change too. A **link-cut tree** makes the decomposition fluid: whichever path you just touched becomes the "preferred" one, and each preferred path lives in a **splay tree**, which can be split and joined cheaply.
+
+## Definition
+
+The data structure keeps a **forest** and supports `link`, `cut`, `connected` and path aggregates, each in `O(log n)` **amortised**.
+
+- Every vertex has at most one **preferred child**. Chains of preferred edges form **preferred paths**.
+- Each preferred path is a splay tree **ordered by depth**: left means closer to the root.
+- The root of a splay tree stores a **path parent**, the vertex above the path. That vertex does not list it as a child. This one asymmetry encodes the whole tree.
+
+| operation | idea |
+| --- | --- |
+| `access(x)` | make the root-to-`x` path preferred and splay `x` to the top |
+| `make_root(x)` | `access(x)`, then lazily reverse the path |
+| `link(u, v)` | `make_root(u)`; if `v` does not find `u` as root, set the path parent of `u` to `v` |
+| `cut(u, v)` | `make_root(u)`, `access(v)`; remove only if `u` is the left child of `v` with no right child |
+| path sum | `make_root(u)`, `access(v)`, read the sum stored at `v` |
+
+### Worked example
+
+<ConceptWalkthrough
+  title="Access changes which path is preferred"
+  nodes={[
+    { id: "a", label: "a", x: 50, y: 18 },
+    { id: "b", label: "b", x: 30, y: 46 },
+    { id: "c", label: "c", x: 72, y: 46 },
+    { id: "d", label: "d", x: 30, y: 78 },
+    { id: "e", label: "e", x: 72, y: 78 },
+  ]}
+  edges={[
+    { from: "a", to: "b" },
+    { from: "a", to: "c" },
+    { from: "b", to: "d" },
+    { from: "c", to: "e" },
+  ]}
+  frames={[
+    {
+      title: "One preferred path",
+      note: "The highlighted path a, b, d is preferred and stored in one splay tree. Vertex c starts another path c, e whose path parent is a.",
+      active: ["a", "b", "d"],
+    },
+    {
+      title: "Walk up from e",
+      note: "access(e) splays the path holding e, then follows its path parent up to a.",
+      active: ["e", "c"],
+    },
+    {
+      title: "Switch the preferred child",
+      note: "At a the preferred child becomes c. The old part b, d keeps a as its path parent, and a, c, e is now one splay tree.",
+      active: ["a", "c", "e"],
+    },
+  ]}
+/>
+
+## Code
+
+<Tabs>
+<Tab label="Python">
+
+```python
+def access(x):
+    last, y = 0, x
+    while y:
+        splay(y)
+        right[y] = last          # old deeper part keeps y as its path parent
+        pull(y)
+        last, y = y, par[y]
+    splay(x)
+
+
+def make_root(x):
+    access(x)
+    flip[x] = not flip[x]        # reverses depths along the path
+```
+
+</Tab>
+<Tab label="C++">
+
+```cpp
+void access_path(int x) {
+    int last = 0;
+    for (int y = x; y; y = Pa[y]) { splay(y); Rc[y] = last; pull(y); last = y; }
+    splay(x);
+}
+void make_root(int x) { access_path(x); Fl[x] = !Fl[x]; }
+```
+
+</Tab>
+<Tab label="Java">
+
+```java
+static void access(int x) {
+    int last = 0;
+    for (int y = x; y != 0; y = P[y]) { splay(y); R[y] = last; pull(y); last = y; }
+    splay(x);
+}
+static void makeRoot(int x) { access(x); F[x] = !F[x]; }
+```
+
+</Tab>
+</Tabs>
+
+The full programs, including splaying, are the reference solutions of the problem below.
+
+## Experiment
+
+The program is a complete link-cut tree. It is checked against a naive forest (graph search) on 300 random operation sequences, then timed by counting rotations on long paths.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+
+class LinkCutTree:
+    """Forest of splay trees, one per preferred path. Node 0 is the empty sentinel."""
+
+    def __init__(self, values):
+        n = len(values)
+        self.val = [0] + list(values)
+        self.tot = self.val[:]
+        self.left = [0] * (n + 1)
+        self.right = [0] * (n + 1)
+        self.par = [0] * (n + 1)
+        self.flip = [False] * (n + 1)
+        self.rotations = 0
+
+    def is_root(self, x):
+        p = self.par[x]
+        return p == 0 or (self.left[p] != x and self.right[p] != x)
+
+    def push(self, x):
+        if self.flip[x]:
+            self.left[x], self.right[x] = self.right[x], self.left[x]
+            for c in (self.left[x], self.right[x]):
+                if c:
+                    self.flip[c] = not self.flip[c]
+            self.flip[x] = False
+
+    def pull(self, x):
+        self.tot[x] = self.val[x] + self.tot[self.left[x]] + self.tot[self.right[x]]
+
+    def rotate(self, x):
+        self.rotations += 1
+        left, right, par = self.left, self.right, self.par
+        p = par[x]
+        g = par[p]
+        if not self.is_root(p):
+            if left[g] == p:
+                left[g] = x
+            else:
+                right[g] = x
+        par[x] = g
+        if left[p] == x:
+            b = right[x]
+            left[p] = b
+            right[x] = p
+        else:
+            b = left[x]
+            right[p] = b
+            left[x] = p
+        if b:
+            par[b] = p
+        par[p] = x
+        self.pull(p)
+        self.pull(x)
+
+    def splay(self, x):
+        path = [x]
+        while not self.is_root(path[-1]):
+            path.append(self.par[path[-1]])
+        for y in reversed(path):          # apply pending reversals from the top down
+            self.push(y)
+        while not self.is_root(x):
+            p = self.par[x]
+            if not self.is_root(p):
+                g = self.par[p]
+                same = (self.left[g] == p) == (self.left[p] == x)
+                self.rotate(p if same else x)
+            self.rotate(x)
+
+    def access(self, x):
+        """Make the path from the tree root to x preferred, and splay x to the top of it."""
+        last, y = 0, x
+        while y:
+            self.splay(y)
+            self.right[y] = last
+            self.pull(y)
+            last, y = y, self.par[y]
+        self.splay(x)
+
+    def make_root(self, x):
+        self.access(x)
+        self.flip[x] = not self.flip[x]
+
+    def find_root(self, x):
+        self.access(x)
+        while True:
+            self.push(x)
+            if not self.left[x]:
+                break
+            x = self.left[x]
+        self.splay(x)
+        return x
+
+    def link(self, u, v):
+        self.make_root(u)
+        if self.find_root(v) == u:
+            return False
+        self.par[u] = v
+        return True
+
+    def cut(self, u, v):
+        self.make_root(u)
+        self.access(v)
+        self.push(u)
+        if self.left[v] != u or self.right[u]:
+            return False
+        self.left[v] = 0
+        self.par[u] = 0
+        self.pull(v)
+        return True
+
+    def set_value(self, x, value):
+        self.access(x)
+        self.val[x] = value
+        self.pull(x)
+
+    def path_sum(self, u, v):
+        self.make_root(u)
+        if self.find_root(v) != u:
+            return -1
+        self.access(v)
+        return self.tot[v]
+
+
+class Naive:
+    def __init__(self, values):
+        self.val = [0] + list(values)
+        self.adj = [set() for _ in self.val]
+        self.visits = 0
+
+    def path(self, u, v):
+        parent = {u: 0}
+        stack = [u]
+        while stack:
+            x = stack.pop()
+            self.visits += 1
+            if x == v:
+                out = []
+                while x:
+                    out.append(x)
+                    x = parent[x]
+                return out
+            for y in self.adj[x]:
+                if y not in parent:
+                    parent[y] = x
+                    stack.append(y)
+        return None
+
+    def link(self, u, v):
+        if self.path(u, v) is not None:
+            return False
+        self.adj[u].add(v)
+        self.adj[v].add(u)
+        return True
+
+    def cut(self, u, v):
+        if v not in self.adj[u]:
+            return False
+        self.adj[u].discard(v)
+        self.adj[v].discard(u)
+        return True
+
+    def set_value(self, x, value):
+        self.val[x] = value
+
+    def path_sum(self, u, v):
+        p = self.path(u, v)
+        return -1 if p is None else sum(self.val[x] for x in p)
+
+
+def random_ops(rnd, n, q):
+    edges = []
+    for _ in range(q):
+        r = rnd.random()
+        u, v = rnd.randint(1, n), rnd.randint(1, n)
+        if r < 0.35:
+            yield ("link", u, v)
+            edges.append((u, v))
+        elif r < 0.5:
+            if edges and rnd.random() < 0.8:
+                u, v = edges.pop(rnd.randrange(len(edges)))
+            yield ("cut", u, v)
+        elif r < 0.6:
+            yield ("set_value", u, rnd.randint(0, 100))
+        else:
+            yield ("path_sum", u, v)
+
+
+def demo():
+    rnd = random.Random(24)
+    ok, answered = True, 0
+    for _ in range(300):
+        n = rnd.randint(1, 9)
+        values = [rnd.randint(0, 100) for _ in range(n)]
+        a, b = LinkCutTree(values), Naive(values)
+        for name, u, v in random_ops(rnd, n, 60):
+            x, y = getattr(a, name)(u, v), getattr(b, name)(u, v)
+            ok &= x == y
+            answered += name == "path_sum" and y != -1
+    print(f"300 random forests, 60 operations each: the link-cut tree matches the naive forest on every result: {ok} ({answered} connected path queries)")
+
+    print("a long path, then 2,000 sums between random vertices:")
+    for n in (1000, 4000, 16000):
+        a, b = LinkCutTree([1] * n), Naive([1] * n)
+        for v in range(2, n + 1):
+            a.link(v - 1, v)
+            b.adj[v - 1].add(v)
+            b.adj[v].add(v - 1)
+        a.rotations = 0
+        b.visits = 0
+        queries = [(rnd.randint(1, n), rnd.randint(1, n)) for _ in range(2000)]
+        got = [a.path_sum(u, v) for u, v in queries]
+        same = all(g == abs(u - v) + 1 for g, (u, v) in zip(got, queries))
+        for u, v in queries[:200]:
+            b.path(u, v)
+        print(f"  n = {n:5d}: correct {same}; link-cut {a.rotations / 2000:5.1f} rotations per query; naive search {b.visits / 200:8,.0f} vertex visits per query (200 sampled)")
+
+
+demo()
+`} />
+
+What it shows:
+
+- Over **300 random forests** with 60 operations each, every `link`, `cut`, update and query matches the naive model, including 4,602 queries between connected vertices.
+- On a path, the average number of **rotations per query** grows slowly: 26.8, 35.3 and 51.0 for `n` of 1,000, 4,000 and 16,000.
+- The naive search visits 497, 1,881 and 8,583 vertices per query, growing in proportion to `n`. A rotation does more work than a visit, so these counts compare **growth**, not seconds. In Python, a link-cut tree has large constants.
+
+## Pitfalls
+
+1. **Not pushing reversal flags** from the top of the splay path down before rotating.
+2. **Treating a path parent as a splay parent.** `is_root` must check that the parent really lists the node as a child.
+3. **Cutting a non-edge.** Check that `u` is the left child of `v` and has no right child.
+4. **Linking connected vertices** creates a cycle and corrupts the structure.
+5. **Forgetting `pull`** after changing a child or a value.
+6. **Updating a value without access first**, which leaves ancestors in the splay tree stale.
+7. **Using it when the tree is static.** Heavy-light decomposition or Euler tours are simpler and faster.
+8. **Reversal with non-commutative aggregates**: you must keep both directions.
+
+## Practice
+
+<Problem id="m22-changing-forest" />
+
+### Problem ladder
+
+- [Dynamic Tree Vertex Add Path Sum](https://judge.yosupo.jp/problem/dynamic_tree_vertex_add_path_sum) (Library Checker): large limits.
+- [Deleting from a data structure offline](https://cp-algorithms.com/data_structures/deleting_in_log_n.html) (cp-algorithms): connectivity with deletions in general graphs needs a different, offline technique.
+- [Sleator and Tarjan](https://www.cs.cmu.edu/~sleator/papers/dynamic-trees.pdf): the original paper.
+
+## Quiz
+
+<Quiz id="cp-advanced-trees-link-cut" tags={["trees", "link-cut-tree"]} questions={[
+  { type: "mcq", q: "What is each splay tree in a link-cut tree ordered by?", options: ["Vertex label", "Depth along a preferred path", "Vertex value", "Subtree size"], answer: 1, explain: "The left side is closer to the root of the represented tree." },
+  { type: "mcq", q: "What does access(x) achieve?", options: ["Deletes x", "Makes the path from the root to x preferred and brings x to the top of its splay tree", "Sorts the children of x", "Balances the whole forest"], answer: 1, explain: "All other operations are built from it." },
+  { type: "mcq", q: "How does make_root(x) re-root the tree?", options: ["It rebuilds the tree", "After access(x) it lazily reverses the path", "It swaps labels", "It cuts all edges"], answer: 1, explain: "Reversing depth order along the path makes x the shallowest vertex." },
+  { type: "multi", q: "Which are real implementation bugs?", options: ["Rotating before pushing reversal flags", "Linking two already connected vertices", "Forgetting to recompute sums after rotations", "Using amortised analysis"], answer: [0, 1, 2], explain: "The first three corrupt answers or the structure." },
+  { type: "mcq", q: "Time per operation?", options: ["O(1) worst case", "O(log n) amortised", "O(n) amortised", "O(log^3 n) worst case"], answer: 1, explain: "The bound is amortised, from the splay tree analysis." },
+  { type: "mcq", q: "When is heavy-light decomposition preferable?", options: ["When edges are added and removed", "When the tree never changes", "Never", "When the graph has cycles"], answer: 1, explain: "A static tree needs no dynamic structure." },
+]} />
