@@ -1432,6 +1432,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/arrays-and-windows/sliding-window/", [
       ["Count exact-distinct windows by subtracting nested sets", "Finish with the suffixes ending at index two"],
     ], true],
+    ["/cp/arrays-and-windows/array-and-string-basics/", [
+      ["Choose an accumulator wide enough for valid inputs", "Use a wider type before adding the third"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
