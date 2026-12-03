@@ -1303,6 +1303,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/string-matching/suffix-array/", [
       ["Refine tied suffix ranks with a second key", "Double again to resolve the tie"],
     ], true],
+    ["/cp/tries-and-automata/aho-corasick/", [
+      ["Report suffix matches through output links", "Follow the next output link"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
