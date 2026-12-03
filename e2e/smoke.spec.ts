@@ -1297,6 +1297,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/string-matching/z-function/", [
       ["Translate Z matches into text offsets", "Report both overlapping starts"],
     ], true],
+    ["/cp/string-matching/manacher/", [
+      ["Expand an even palindrome across its center gap", "Turn the final radius into a substring"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
