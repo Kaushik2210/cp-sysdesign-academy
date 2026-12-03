@@ -1435,6 +1435,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/arrays-and-windows/array-and-string-basics/", [
       ["Choose an accumulator wide enough for valid inputs", "Use a wider type before adding the third"],
     ], true],
+    ["/cp/stacks-and-queues/amortized-analysis/", [
+      ["Account for the copy cost of doubling", "Count through the first append at capacity eight"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
