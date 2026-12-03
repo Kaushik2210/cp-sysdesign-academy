@@ -1411,6 +1411,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/load-balancing/reverse-proxies-and-api-gateways/", [
       ["Compare sequential and parallel gateway fan-out", "Start independent calls together"],
     ], true],
+    ["/cp/stacks-and-queues/stacks-and-brackets/", [
+      ["Delay addition while multiplication takes precedence", "Reduce the remaining addition"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
