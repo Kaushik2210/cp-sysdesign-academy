@@ -1327,6 +1327,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/case-studies-data-and-transactions/design-a-search-autocomplete-system/", [
       ["Discard a stale autocomplete response after more typing", "Ignore the delayed older response"],
     ], true],
+    ["/cp/dynamic-programming-ii/li-chao-tree/", [
+      ["Evaluate lines at coordinates rather than compressed indices", "Read the minimum at each supported point"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
