@@ -1348,6 +1348,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/matching-and-assignment/edmonds-blossom/", [
       ["Distinguish a maximal matching from a maximum one", "Flip the whole path"],
     ], true],
+    ["/cp/matching-and-assignment/hungarian-algorithm/", [
+      ["Expose a tight edge by adjusting assignment potentials", "Augment through the newly tight edge"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
