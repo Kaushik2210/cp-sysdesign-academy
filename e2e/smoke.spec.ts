@@ -1372,6 +1372,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/networking-and-apis/real-time-communication/", [
       ["Resume a real-time stream without duplicating events", "Resnapshot if the cursor has expired"],
     ], true],
+    ["/sd/networking-and-apis/cdn-and-api-design/", [
+      ["Retry a job-creation request without creating a duplicate", "Reject a different request with that key"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
