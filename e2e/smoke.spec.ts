@@ -1378,6 +1378,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs/bridges/", [
       ["Skip the parent edge by ID in a multigraph", "Reject the bridge test on equality"],
     ], true],
+    ["/cp/graphs/strongly-connected-components/", [
+      ["Collapse cycles into a DAG before ordering dependencies", "Read the order from the condensed graph"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
