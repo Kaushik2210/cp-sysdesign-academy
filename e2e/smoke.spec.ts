@@ -1357,6 +1357,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs/min-cost-flow/", [
       ["Use a reverse assignment edge to avoid an expensive choice", "Keep the lower-cost pair"],
     ], true],
+    ["/sd/observability/logs-metrics-and-traces/", [
+      ["Calculate a fleet percentile from the request population", "Read ten milliseconds at rank one hundred"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
