@@ -1315,6 +1315,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/search-systems/inverted-indexes-and-text-analysis/", [
       ["Use positions to distinguish a phrase from an AND query", "Keep the document with adjacent ordered terms"],
     ], true],
+    ["/sd/search-systems/ranking-tf-idf-and-bm25/", [
+      ["Show how nDCG rewards an earlier relevant result", "Normalize by the ideal ranking"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
