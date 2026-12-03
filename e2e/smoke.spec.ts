@@ -1294,6 +1294,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/storage/data-lakes-warehouses/", [
       ["Locate the deduplication step in ETL and ELT", "Load first and deduplicate in the destination"],
     ], true],
+    ["/cp/string-matching/z-function/", [
+      ["Translate Z matches into text offsets", "Report both overlapping starts"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
