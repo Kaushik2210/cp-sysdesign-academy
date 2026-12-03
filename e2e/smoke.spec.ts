@@ -1381,6 +1381,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs/strongly-connected-components/", [
       ["Collapse cycles into a DAG before ordering dependencies", "Read the order from the condensed graph"],
     ], true],
+    ["/cp/graphs/two-sat/", [
+      ["Encode exactly one choice with two clauses", "Keep the two mixed assignments"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
