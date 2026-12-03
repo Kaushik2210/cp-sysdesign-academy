@@ -1414,6 +1414,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/stacks-and-queues/stacks-and-brackets/", [
       ["Delay addition while multiplication takes precedence", "Reduce the remaining addition"],
     ], true],
+    ["/cp/stacks-and-queues/monotonic-queue/", [
+      ["Keep only useful predecessors for sliding DP", "Read the current maximum from the front"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
