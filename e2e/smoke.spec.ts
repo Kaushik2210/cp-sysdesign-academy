@@ -1324,6 +1324,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/search-systems/vector-search-and-ann/", [
       ["Probe a second cluster to recover a boundary neighbor", "Probe both and rerank by exact distance"],
     ], true],
+    ["/sd/case-studies-data-and-transactions/design-a-search-autocomplete-system/", [
+      ["Discard a stale autocomplete response after more typing", "Ignore the delayed older response"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
