@@ -1402,6 +1402,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/load-balancing/load-balancer-basics/", [
       ["Use separate health thresholds for ejection and recovery", "Wait for two successes before rejoining"],
     ], true],
+    ["/sd/load-balancing/balancing-algorithms/", [
+      ["See when connection count misreads remaining work", "Choose based on the better signal"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
