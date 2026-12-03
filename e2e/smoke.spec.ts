@@ -1336,6 +1336,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/dynamic-programming-ii/knuth-optimization/", [
       ["Keep both endpoints in the Knuth split range", "Keep the optimum at the upper endpoint"],
     ], true],
+    ["/cp/dynamic-programming-ii/sum-over-subsets-dp/", [
+      ["Reverse the bit update for superset sums", "Read the total for 01"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
