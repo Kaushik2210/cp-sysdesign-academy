@@ -1423,6 +1423,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/scalability/capacity-planning/", [
       ["Round up capacity before accounting for one failed instance", "Add a failure spare"],
     ], true],
+    ["/sd/scalability/scaling-stateless-autoscaling/", [
+      ["Find the speedup ceiling imposed by serial work", "Approach the serial limit"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
