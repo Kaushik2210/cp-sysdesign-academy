@@ -1396,6 +1396,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/greedy/proofs-and-when-greedy-fails/", [
       ["Compare both weighted interval scheduling branches", "Choose the better branch"],
     ], true],
+    ["/cp/greedy/what-makes-greedy-valid/", [
+      ["Choose the farthest reachable refuel stop", "Reach the destination after one refill"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
