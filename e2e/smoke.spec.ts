@@ -1360,6 +1360,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/observability/logs-metrics-and-traces/", [
       ["Calculate a fleet percentile from the request population", "Read ten milliseconds at rank one hundred"],
     ], true],
+    ["/sd/observability/slos-error-budgets-and-alerting/", [
+      ["Require both burn windows before paging", "Watch the short window respond to recovery"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
