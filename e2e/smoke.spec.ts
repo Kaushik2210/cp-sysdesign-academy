@@ -1351,6 +1351,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/matching-and-assignment/hungarian-algorithm/", [
       ["Expose a tight edge by adjusting assignment potentials", "Augment through the newly tight edge"],
     ], true],
+    ["/cp/graphs/maximum-flow/", [
+      ["Cancel an earlier flow choice on a reverse residual edge", "Route the second unit through the cancellation"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
