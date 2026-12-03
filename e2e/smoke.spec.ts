@@ -1300,6 +1300,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/string-matching/manacher/", [
       ["Expand an even palindrome across its center gap", "Turn the final radius into a substring"],
     ], true],
+    ["/cp/string-matching/suffix-array/", [
+      ["Refine tied suffix ranks with a second key", "Double again to resolve the tie"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
