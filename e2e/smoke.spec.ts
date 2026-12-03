@@ -1306,6 +1306,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/tries-and-automata/aho-corasick/", [
       ["Report suffix matches through output links", "Follow the next output link"],
     ], true],
+    ["/cp/tries-and-automata/suffix-automaton/", [
+      ["Propagate occurrence counts along suffix links", "Read the count for both strings"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
