@@ -1384,6 +1384,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs/two-sat/", [
       ["Encode exactly one choice with two clauses", "Keep the two mixed assignments"],
     ], true],
+    ["/cp/greedy/exchange-arguments/", [
+      ["Swap an inverted deadline pair", "Keep the rest of the schedule fixed"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
