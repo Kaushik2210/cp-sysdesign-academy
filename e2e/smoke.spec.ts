@@ -1354,6 +1354,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs/maximum-flow/", [
       ["Cancel an earlier flow choice on a reverse residual edge", "Route the second unit through the cancellation"],
     ], true],
+    ["/cp/graphs/min-cost-flow/", [
+      ["Use a reverse assignment edge to avoid an expensive choice", "Keep the lower-cost pair"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
