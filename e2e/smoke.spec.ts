@@ -1405,6 +1405,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/load-balancing/balancing-algorithms/", [
       ["See when connection count misreads remaining work", "Choose based on the better signal"],
     ], true],
+    ["/sd/load-balancing/global-load-balancing-and-failover/", [
+      ["Check surviving capacity before a regional failover", "Choose how to handle the shortfall"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
