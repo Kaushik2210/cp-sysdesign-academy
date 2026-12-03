@@ -1417,6 +1417,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/stacks-and-queues/monotonic-queue/", [
       ["Keep only useful predecessors for sliding DP", "Read the current maximum from the front"],
     ], true],
+    ["/cp/stacks-and-queues/monotonic-stack/", [
+      ["Break equal-minimum ties on exactly one side", "Sum three contributions"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
