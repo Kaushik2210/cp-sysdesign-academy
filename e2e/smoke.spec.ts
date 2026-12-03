@@ -1390,6 +1390,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/greedy/greedy-with-heaps/", [
       ["Drop the least profitable job when capacity grows too slowly", "Keep C when the deadline adds a slot"],
     ], true],
+    ["/cp/greedy/interval-greedy/", [
+      ["Extend an interval cover as far as possible", "Finish with two intervals"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
