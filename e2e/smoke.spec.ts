@@ -1363,6 +1363,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/observability/slos-error-budgets-and-alerting/", [
       ["Require both burn windows before paging", "Watch the short window respond to recovery"],
     ], true],
+    ["/sd/observability/safe-deployments-canaries-and-feature-flags/", [
+      ["Keep old readers working through a schema migration", "Contract after the rollback window"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
