@@ -1426,6 +1426,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/scalability/scaling-stateless-autoscaling/", [
       ["Find the speedup ceiling imposed by serial work", "Approach the serial limit"],
     ], true],
+    ["/cp/arrays-and-windows/two-pointers/", [
+      ["Compact an array using a read pointer and a write pointer", "Finish the prefix and fill the tail"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
