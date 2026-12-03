@@ -1333,6 +1333,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/dynamic-programming-ii/broken-profile-dp/", [
       ["Reject a frontier mask that collides with a blocked cell", "Combine masks after the conflict check"],
     ], true],
+    ["/cp/dynamic-programming-ii/knuth-optimization/", [
+      ["Keep both endpoints in the Knuth split range", "Keep the optimum at the upper endpoint"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
