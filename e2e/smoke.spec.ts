@@ -1429,6 +1429,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/arrays-and-windows/two-pointers/", [
       ["Compact an array using a read pointer and a write pointer", "Finish the prefix and fill the tail"],
     ], true],
+    ["/cp/arrays-and-windows/sliding-window/", [
+      ["Count exact-distinct windows by subtracting nested sets", "Finish with the suffixes ending at index two"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
