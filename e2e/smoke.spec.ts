@@ -1321,6 +1321,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/search-systems/scatter-gather-search-and-tail-latency/", [
       ["Choose a response contract for missing shards", "Handle the late result separately"],
     ], true],
+    ["/sd/search-systems/vector-search-and-ann/", [
+      ["Probe a second cluster to recover a boundary neighbor", "Probe both and rerank by exact distance"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
