@@ -1339,6 +1339,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/dynamic-programming-ii/sum-over-subsets-dp/", [
       ["Reverse the bit update for superset sums", "Read the total for 01"],
     ], true],
+    ["/cp/matching-and-assignment/bipartite-matching/", [
+      ["Build a minimum cover from alternating reachability", "Select unreached left and reached right"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
