@@ -1312,6 +1312,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/tries-and-automata/tries-and-xor-queries/", [
       ["Delete a duplicate without breaking a longer word", "Keep the node after the last exact deletion"],
     ], true],
+    ["/sd/search-systems/inverted-indexes-and-text-analysis/", [
+      ["Use positions to distinguish a phrase from an AND query", "Keep the document with adjacent ordered terms"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
