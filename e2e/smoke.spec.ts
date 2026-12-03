@@ -1366,6 +1366,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/observability/safe-deployments-canaries-and-feature-flags/", [
       ["Keep old readers working through a schema migration", "Contract after the rollback window"],
     ], true],
+    ["/sd/observability/backups-disaster-recovery-and-chaos/", [
+      ["Stop a fault experiment when its guardrail trips", "Abort and measure recovery"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
