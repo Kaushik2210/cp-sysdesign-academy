@@ -1342,6 +1342,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/matching-and-assignment/bipartite-matching/", [
       ["Build a minimum cover from alternating reachability", "Select unreached left and reached right"],
     ], true],
+    ["/cp/matching-and-assignment/hopcroft-karp/", [
+      ["Keep a longer augmenting path out of the current phase", "Rebuild layers after the short flip"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
