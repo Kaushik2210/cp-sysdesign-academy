@@ -1375,6 +1375,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/networking-and-apis/cdn-and-api-design/", [
       ["Retry a job-creation request without creating a duplicate", "Reject a different request with that key"],
     ], true],
+    ["/cp/graphs/bridges/", [
+      ["Skip the parent edge by ID in a multigraph", "Reject the bridge test on equality"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
