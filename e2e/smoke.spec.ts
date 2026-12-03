@@ -1387,6 +1387,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/greedy/exchange-arguments/", [
       ["Swap an inverted deadline pair", "Keep the rest of the schedule fixed"],
     ], true],
+    ["/cp/greedy/greedy-with-heaps/", [
+      ["Drop the least profitable job when capacity grows too slowly", "Keep C when the deadline adds a slot"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
