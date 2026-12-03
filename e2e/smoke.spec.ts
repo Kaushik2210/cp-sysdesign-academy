@@ -1318,6 +1318,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/search-systems/ranking-tf-idf-and-bm25/", [
       ["Show how nDCG rewards an earlier relevant result", "Normalize by the ideal ranking"],
     ], true],
+    ["/sd/search-systems/scatter-gather-search-and-tail-latency/", [
+      ["Choose a response contract for missing shards", "Handle the late result separately"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
