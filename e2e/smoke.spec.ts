@@ -1399,6 +1399,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/greedy/what-makes-greedy-valid/", [
       ["Choose the farthest reachable refuel stop", "Reach the destination after one refill"],
     ], true],
+    ["/sd/load-balancing/load-balancer-basics/", [
+      ["Use separate health thresholds for ejection and recovery", "Wait for two successes before rejoining"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
