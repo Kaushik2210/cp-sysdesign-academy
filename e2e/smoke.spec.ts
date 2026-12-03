@@ -1393,6 +1393,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/greedy/interval-greedy/", [
       ["Extend an interval cover as far as possible", "Finish with two intervals"],
     ], true],
+    ["/cp/greedy/proofs-and-when-greedy-fails/", [
+      ["Compare both weighted interval scheduling branches", "Choose the better branch"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
