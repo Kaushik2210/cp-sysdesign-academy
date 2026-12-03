@@ -1345,6 +1345,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/matching-and-assignment/hopcroft-karp/", [
       ["Keep a longer augmenting path out of the current phase", "Rebuild layers after the short flip"],
     ], true],
+    ["/cp/matching-and-assignment/edmonds-blossom/", [
+      ["Distinguish a maximal matching from a maximum one", "Flip the whole path"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
