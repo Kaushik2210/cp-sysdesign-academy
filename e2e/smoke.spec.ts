@@ -1420,6 +1420,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/stacks-and-queues/monotonic-stack/", [
       ["Break equal-minimum ties on exactly one side", "Sum three contributions"],
     ], true],
+    ["/sd/scalability/capacity-planning/", [
+      ["Round up capacity before accounting for one failed instance", "Add a failure spare"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
