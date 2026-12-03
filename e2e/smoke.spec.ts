@@ -1408,6 +1408,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/load-balancing/global-load-balancing-and-failover/", [
       ["Check surviving capacity before a regional failover", "Choose how to handle the shortfall"],
     ], true],
+    ["/sd/load-balancing/reverse-proxies-and-api-gateways/", [
+      ["Compare sequential and parallel gateway fan-out", "Start independent calls together"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
