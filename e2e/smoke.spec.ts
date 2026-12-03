@@ -1369,6 +1369,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/observability/backups-disaster-recovery-and-chaos/", [
       ["Stop a fault experiment when its guardrail trips", "Abort and measure recovery"],
     ], true],
+    ["/sd/networking-and-apis/real-time-communication/", [
+      ["Resume a real-time stream without duplicating events", "Resnapshot if the cursor has expired"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
