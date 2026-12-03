@@ -1309,6 +1309,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/tries-and-automata/suffix-automaton/", [
       ["Propagate occurrence counts along suffix links", "Read the count for both strings"],
     ], true],
+    ["/cp/tries-and-automata/tries-and-xor-queries/", [
+      ["Delete a duplicate without breaking a longer word", "Keep the node after the last exact deletion"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
