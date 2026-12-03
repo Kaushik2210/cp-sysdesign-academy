@@ -1330,6 +1330,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/dynamic-programming-ii/li-chao-tree/", [
       ["Evaluate lines at coordinates rather than compressed indices", "Read the minimum at each supported point"],
     ], true],
+    ["/cp/dynamic-programming-ii/broken-profile-dp/", [
+      ["Reject a frontier mask that collides with a blocked cell", "Combine masks after the conflict check"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
