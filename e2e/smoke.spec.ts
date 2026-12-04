@@ -1444,6 +1444,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/hashing/coordinate-mapping-grouping/", [
       ["Group anagrams by their canonical key", "Append the final matching word"],
     ], true],
+    ["/cp/hashing/rolling-hash-repeats/", [
+      ["Use repeat feasibility to narrow the length", "Use monotonicity to finish"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
