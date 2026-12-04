@@ -1453,6 +1453,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/databases-2/replication/", [
       ["Keep a session from reading an older replica version", "Wait or use an eligible replica"],
     ], true],
+    ["/sd/databases-2/sharding-and-partitioning/", [
+      ["Hand off a shard after replay catches up", "Fence requests sent to the old owner"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
