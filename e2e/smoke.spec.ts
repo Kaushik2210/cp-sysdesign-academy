@@ -1438,6 +1438,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/stacks-and-queues/amortized-analysis/", [
       ["Account for the copy cost of doubling", "Count through the first append at capacity eight"],
     ], true],
+    ["/cp/hashing/hash-maps-counting/", [
+      ["Check the complement before storing the current index", "Use the earlier copy of four"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
