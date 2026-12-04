@@ -1459,6 +1459,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/databases-2/consistent-hashing/", [
       ["Skip virtual nodes on a machine already chosen", "Choose the next distinct owner"],
     ], true],
+    ["/sd/networking-and-apis/dns/", [
+      ["Reuse cached delegation on a DNS record miss", "Cache the answer under its own lifetime"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
