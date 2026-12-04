@@ -1456,6 +1456,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/databases-2/sharding-and-partitioning/", [
       ["Hand off a shard after replay catches up", "Fence requests sent to the old owner"],
     ], true],
+    ["/sd/databases-2/consistent-hashing/", [
+      ["Skip virtual nodes on a machine already chosen", "Choose the next distinct owner"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
