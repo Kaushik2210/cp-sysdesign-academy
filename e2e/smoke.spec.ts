@@ -1441,6 +1441,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/hashing/hash-maps-counting/", [
       ["Check the complement before storing the current index", "Use the earlier copy of four"],
     ], true],
+    ["/cp/hashing/coordinate-mapping-grouping/", [
+      ["Group anagrams by their canonical key", "Append the final matching word"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
