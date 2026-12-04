@@ -1447,6 +1447,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/hashing/rolling-hash-repeats/", [
       ["Use repeat feasibility to narrow the length", "Use monotonicity to finish"],
     ], true],
+    ["/cp/hashing/string-hashing/", [
+      ["Map a palindrome query to its reversed interval", "Try a slice whose reverse differs"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
