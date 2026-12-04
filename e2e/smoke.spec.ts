@@ -1468,6 +1468,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/recursion-and-bitmasks/bitmask-subset-enumeration/", [
       ["Build subset sums by clearing the lowest bit", "Reuse an earlier sum for two selected items"],
     ], true],
+    ["/cp/recursion-and-bitmasks/meet-in-the-middle/", [
+      ["Pair a left subset with the largest legal right sum", "Reach the cap with both left items"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
