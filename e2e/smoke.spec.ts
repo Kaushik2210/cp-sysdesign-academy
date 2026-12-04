@@ -1462,6 +1462,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/networking-and-apis/dns/", [
       ["Reuse cached delegation on a DNS record miss", "Cache the answer under its own lifetime"],
     ], true],
+    ["/cp/recursion-and-bitmasks/backtracking/", [
+      ["Use counts to avoid duplicate permutation branches", "Restore the root counts and start with two"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
