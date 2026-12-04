@@ -1465,6 +1465,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/recursion-and-bitmasks/backtracking/", [
       ["Use counts to avoid duplicate permutation branches", "Restore the root counts and start with two"],
     ], true],
+    ["/cp/recursion-and-bitmasks/bitmask-subset-enumeration/", [
+      ["Build subset sums by clearing the lowest bit", "Reuse an earlier sum for two selected items"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
