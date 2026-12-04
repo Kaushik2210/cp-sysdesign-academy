@@ -1450,6 +1450,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/hashing/string-hashing/", [
       ["Map a palindrome query to its reversed interval", "Try a slice whose reverse differs"],
     ], true],
+    ["/sd/databases-2/replication/", [
+      ["Keep a session from reading an older replica version", "Wait or use an eligible replica"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
