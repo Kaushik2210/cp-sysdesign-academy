@@ -1471,6 +1471,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/recursion-and-bitmasks/meet-in-the-middle/", [
       ["Pair a left subset with the largest legal right sum", "Reach the cap with both left items"],
     ], true],
+    ["/cp/recursion-and-bitmasks/recursion-and-call-stack/", [
+      ["Reuse one recursive result when squaring a power", "Multiply once more for the odd exponent"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
