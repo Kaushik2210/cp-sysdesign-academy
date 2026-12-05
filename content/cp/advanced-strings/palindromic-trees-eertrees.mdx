@@ -1,0 +1,218 @@
+---
+title: Palindromic Trees (Eertrees)
+track: cp
+module: advanced-strings
+order: 1
+difficulty: hard
+estMinutes: 50
+prerequisites: [cp/string-matching/manacher, cp/tries-and-automata/suffix-automaton]
+tags: [strings, palindromes, eertree, suffix-links]
+type: lesson
+furtherReading:
+  - title: Mikhail Rubinchik and Arseny M. Shur, EERTREE — An Efficient Data Structure for Processing Palindromes in Strings
+    url: https://arxiv.org/abs/1506.04862
+---
+
+## Intuition
+
+In `aaaa` there are 10 palindromic intervals, including four occurrences of `a` and three overlapping occurrences of `aa`. Those 10 intervals represent just four distinct strings: `a`, `aa`, `aaa`, and `aaaa`. Manacher's algorithm describes palindromes by centers and radii. An **eertree** gives each distinct palindrome a node, even when it occurs at several centers. This lets you track the number of distinct palindromes after every append and compute a frequency for each node.
+
+## Definition
+
+An eertree stores two kinds of connection:
+
+- An **extension edge** labelled `c` leads from a palindrome `P` to `cPc`, if it has appeared. The empty palindrome, of length 0, starts even extensions such as `aa`. An imaginary root of length −1 starts odd extensions such as `a`.
+- A **suffix link** leads from a real palindrome to its longest proper palindromic suffix. For example, `aabaa → aa → a → empty`. The empty root links to the odd root, which links to itself as a termination convention. Both roots are excluded from substring counts.
+
+Maintain `last`, the node for the longest palindromic suffix of the current prefix. Its suffix-link chain lists every nonempty palindromic suffix in decreasing length.
+
+### Append one character
+
+1. Append `c` at zero-based index `i`. From the old `last`, follow suffix links until the candidate of length `L` passes `i - 1 - L >= 0` and `text[i - 1 - L] == c`. This checks the character preceding that candidate at the end of the previous prefix. At the odd root the index is `i` itself and the search always succeeds.
+2. Follow the candidate's `c` edge if it exists. Otherwise, create a node of length `L + 2`. A singleton links to the empty root. For a longer palindrome, start the same search at the **suffix link of the inner candidate**. The resulting candidate's `c` edge leads to the new palindrome's longest proper palindromic suffix.
+3. Set `last` to the extension destination and increment its raw ending count. Cache `suffix_count[v] = 1 + suffix_count[link[v]]` for each real node, with both roots assigned zero. Then `suffix_count[last]` is the number of palindromic intervals ending at index `i`.
+
+Any palindrome seen for the first time on this append must end at `i`. Every shorter palindromic suffix of the longest suffix is also a prefix of that longest suffix, by reversal. This prefix ends before `i`, so the shorter palindrome already appeared. Thus at most one node is new, and the target of its suffix link already exists.
+
+### Recover per-palindrome frequencies
+
+Incrementing only `last` records one endpoint for the longest suffix. Every shorter palindromic suffix ending at that index is an ancestor along suffix links. Copy the raw counts and add each real node's count to its link target in **reverse creation order**. Each target existed before its source, so all descendants contribute before the target is processed. This counts overlapping occurrences at distinct endpoints and takes `O(n)` time.
+
+## Worked examples
+
+### Build and count on aabaa
+
+| Prefix | Longest suffix | Palindromes ending here | Distinct so far |
+| --- | --- | --- | --- |
+| `a` | `a` | 1 | 1 |
+| `aa` | `aa` | 2 | 2 |
+| `aab` | `b` | 1 | 3 |
+| `aaba` | `aba` | 2 | 4 |
+| `aabaa` | `aabaa` | 3 | 5 |
+
+Before the last append, `last = aba`. Its preceding character is `a`, so wrapping `aba` makes `aabaa`. To find the new node's link, start at `link[aba] = a`. The preceding character there is `b`, so fall back to the empty root and take its `a` edge to `aa`.
+
+After all five appends, every real node has raw count 1. The link from `aabaa` contributes to `aa`, and the links from `aa` and `aba` contribute to `a`. The final histogram is `a: 4, aa: 2, b: 1, aba: 1, aabaa: 1`. Its sum is 9, matching the sum of the ending counts.
+
+<ConceptWalkthrough
+  title="Count the palindromes ending in aabaa"
+  nodes={[
+    {id:"inner",label:"aba",x:25,y:26},
+    {id:"long",label:"aabaa",x:75,y:26},
+    {id:"pair",label:"aa",x:25,y:65},
+    {id:"single",label:"a",x:75,y:65},
+  ]}
+  frames={[
+    {title:"Wrap the old longest suffix",note:"In aaba, aba is preceded by a. Appending an a creates the new longest suffix aabaa.",active:["inner","long"],values:{long:"new"},edges:[{from:"inner",to:"long"}]},
+    {title:"Find the proper suffix",note:"Start from the suffix link of aba, which is a. Its preceding character is b. The empty palindrome can extend with a, so the new suffix link points to aa.",active:["long","pair"],values:{pair:"link"},edges:[{from:"long",to:"pair"}]},
+    {title:"Count all suffixes at this endpoint",note:"Follow suffix links from aabaa to aa to a. Those are the three nonempty palindromes ending at the last index.",active:["long","pair","single"],values:{long:"1",pair:"2",single:"3"},edges:[{from:"long",to:"pair"},{from:"pair",to:"single"}]},
+  ]}
+/>
+
+### Reuse a node on aabca
+
+Before the last `a`, the longest suffix is `c`. Neither `c` nor the empty palindrome can be wrapped with `a` at this endpoint. The odd root's `a` edge already exists, so reuse it. The distinct count stays at 4 while the total number of palindromic intervals grows from 5 to 6. The final histogram is `a: 3, aa: 1, b: 1, c: 1`.
+
+## Code
+
+Store each node's length and first endpoint to avoid copying substring text during construction. The tree takes `O(n)` space. Across all appends, the suffix searches make `O(n)` total link steps by amortization. A link moves a suffix start to the right, and wrapping can move it left by only one per append. The paper applies this accounting to both the longest and the second-longest suffix. A single append can still walk a long chain. With Python dictionaries, construction takes expected `O(n)` total time. The paper uses balanced search trees for transitions and gives `O(n log σ)` total time for alphabet size `σ ≥ 2`.
+
+Both `add` outputs are online: whether a distinct node was created, and how many palindromes end at this index. `occurrence_counts` returns a snapshot for the whole prefix. The demo materializes strings only on small inputs and checks them against direct substring enumeration.
+
+<CodeRunner language="python" code={`from collections import Counter
+from itertools import product
+
+
+class Eertree:
+    ODD, EMPTY = 0, 1
+
+    def __init__(self):
+        self.text = []
+        self.length = [-1, 0]
+        self.link = [self.ODD, self.ODD]
+        self.edges = [{}, {}]
+        self.raw_ends = [0, 0]
+        self.suffix_count = [0, 0]
+        self.first_end = [-1, -1]
+        self.last = self.EMPTY
+
+    def _extendable(self, node, i):
+        while True:
+            before = i - 1 - self.length[node]
+            if before >= 0 and self.text[before] == self.text[i]:
+                return node
+            node = self.link[node]
+
+    def add(self, char):
+        """Append one character; return (created a node, palindromes ending here)."""
+        i = len(self.text)
+        self.text.append(char)
+        parent = self._extendable(self.last, i)
+        node = self.edges[parent].get(char)
+        created = node is None
+        if created:
+            length = self.length[parent] + 2
+            if length == 1:
+                suffix = self.EMPTY
+            else:
+                shorter = self._extendable(self.link[parent], i)
+                suffix = self.edges[shorter][char]
+
+            node = len(self.length)
+            self.edges[parent][char] = node
+            self.length.append(length)
+            self.link.append(suffix)
+            self.edges.append({})
+            self.raw_ends.append(0)
+            self.suffix_count.append(1 + self.suffix_count[suffix])
+            self.first_end.append(i)
+
+        self.last = node
+        self.raw_ends[node] += 1
+        return created, self.suffix_count[node]
+
+    def occurrence_counts(self):
+        counts = self.raw_ends[:]
+        for node in range(len(counts) - 1, self.EMPTY, -1):
+            counts[self.link[node]] += counts[node]
+        counts[self.ODD] = counts[self.EMPTY] = 0
+        return counts
+
+
+def materialize_counts(tree, text):
+    by_node = tree.occurrence_counts()
+    histogram = {}
+    for node in range(2, len(by_node)):
+        end = tree.first_end[node] + 1
+        palindrome = text[end - tree.length[node]:end]
+        histogram[palindrome] = by_node[node]
+    return histogram
+
+
+def brute_force(text):
+    histogram = Counter()
+    ending_counts = [0] * len(text)
+    distinct_counts = []
+    for end in range(1, len(text) + 1):
+        for start in range(end):
+            part = text[start:end]
+            if part == part[::-1]:
+                histogram[part] += 1
+                ending_counts[end - 1] += 1
+        distinct_counts.append(len(histogram))
+    return histogram, ending_counts, distinct_counts
+
+
+def check(text):
+    tree = Eertree()
+    expected, expected_ends, expected_distinct = brute_force(text)
+    for i, char in enumerate(text):
+        created, endings = tree.add(char)
+        before = expected_distinct[i - 1] if i else 0
+        assert created == (expected_distinct[i] > before)
+        assert endings == expected_ends[i]
+        assert len(tree.length) - 2 == expected_distinct[i]
+
+    histogram = materialize_counts(tree, text)
+    assert histogram == expected
+    assert materialize_counts(tree, text) == histogram
+    assert sum(histogram.values()) == sum(expected_ends)
+    return histogram
+
+
+for size in range(8):
+    for chars in product("ab", repeat=size):
+        check("".join(chars))
+
+examples = {
+    "aabaa": {"a": 4, "aa": 2, "b": 1, "aba": 1, "aabaa": 1},
+    "aabca": {"a": 3, "aa": 1, "b": 1, "c": 1},
+    "aaaa": {"a": 4, "aa": 3, "aaa": 2, "aaaa": 1},
+}
+for text, expected in examples.items():
+    got = check(text)
+    assert got == expected
+    print(text, "distinct:", len(got), "total:", sum(got.values()), "counts:", got)
+`} />
+
+## Pitfalls
+
+- Guard the preceding index before indexing. In Python a negative index accesses the end of the list and can silently invent a matching extension.
+- Extension edges wrap the inner palindrome with a character. Suffix links shorten it. The extension of `aba` by `a` is `aabaa`, and the suffix link from `aabaa` goes to `aa`.
+- Keep raw and propagated counts separate if you need multiple snapshots. Propagating into the raw array would count the same contributions again after another query.
+- One node per distinct palindrome gives linear storage for the tree. Keeping a separate full string for each node can take quadratic space, as in `aaaa…a`.
+
+## Practice
+
+1. Trace the appends of `abbab`. For each prefix list the longest palindromic suffix, the number of palindromes ending there, and the running distinct count. Propagate the raw counts to obtain the final histogram.
+2. Report the total number of palindromic intervals after each append to a stream. Use only the ending count returned by `add` and a running sum. Compare with direct counting on `baabbaa`.
+3. Given a string, return a palindrome maximizing `length × occurrence_count`, breaking ties by earliest first occurrence. Compare node scores before extracting the winning substring, and check the result on `aaaa` and `abacaba`.
+
+## Quiz
+
+<Quiz id="cp-m23-eertree" tags={["strings","palindromes","eertree"]} questions={[
+  {type:"mcq",q:"Which root has an extension edge labelled a that leads to aa?",options:["The length −1 root","The length 0 root","The node for a"],answer:1,explain:"Wrapping the empty palindrome with a gives aa. The odd root starts the singleton a."},
+  {type:"mcq",q:"What is the suffix link of aabaa?",options:["aba","aab","aa","a"],answer:2,explain:"aa is the longest proper suffix that is a palindrome. aba is the inner palindrome."},
+  {type:"mcq",q:"Why can one append create at most one distinct palindrome?",options:["Only one palindrome can end at any position","Every shorter palindromic suffix is also a prefix of the longest suffix","Every append increments a raw count at most once"],answer:1,explain:"That proper prefix ends earlier, so every shorter palindromic suffix has already appeared."},
+  {type:"mcq",q:"After processing aaaa, how many times was aa the longest suffix, and how often did aa occur in total?",options:["1 and 1","1 and 3","2 and 3","3 and 3"],answer:1,explain:"aa is longest only at the second endpoint. Propagation from aaa and aaaa accounts for the third and fourth endpoints."},
+]} />
