@@ -1645,3 +1645,22 @@ test.describe("security, observability and case-study modules", () => {
     });
   }
 });
+
+test("problem ladder links each rating band to practice and lessons", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto("/problem-ladder/");
+  await expect(page.getByRole("heading", { name: "Problem ladder", level: 1 })).toBeVisible();
+  const jump = page.getByRole("link", { name: "2400+" });
+  await jump.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#rating-2400$/);
+  const band = page.getByRole("region", { name: "2400+" });
+  await expect(band.getByRole("link", { name: "Xenia and Tree" })).toHaveAttribute(
+    "href", "https://codeforces.com/problemset/problem/342/E",
+  );
+  await band.getByRole("listitem").filter({ hasText: "Xenia and Tree" }).locator("summary").click();
+  await expect(band.getByRole("link", { name: "Review the lesson for Xenia and Tree" })).toHaveAttribute(
+    "href", /\/cp\/trees\/centroid-decomposition\/$/,
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+});
