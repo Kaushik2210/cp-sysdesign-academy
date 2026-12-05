@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { getAllLessons, getLessonSource } from "../src/lib/content/loader";
 import { getAllProblems } from "../src/lib/content/problems";
 import { getPaths } from "../src/lib/content/paths";
+import { getProblemLadder } from "../src/lib/content/problem-ladder";
 import { getPatterns } from "../src/lib/content/patterns";
 import { getTemplates } from "../src/lib/content/templates";
 import { getGlossary } from "../src/lib/content/glossary";
@@ -65,6 +66,14 @@ try {
   for (const p of getAllProblems()) {
     if (problemIds.has(p.id)) errors.push(`duplicate problem id ${p.id}`);
     problemIds.add(p.id);
+  }
+} catch (e) {
+  errors.push(String(e instanceof Error ? e.message : e));
+}
+
+try {
+  for (const entry of getProblemLadder()) {
+    if (!ids.has(entry.lesson)) errors.push("Unknown problem ladder lesson " + entry.lesson);
   }
 } catch (e) {
   errors.push(String(e instanceof Error ? e.message : e));
