@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("249");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("250");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 124 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 125 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1578,6 +1578,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/number-theory-ii/deterministic-64-bit-miller-rabin/", [
       ["A base-2 witness for 341", "Reject the candidate"],
+    ], true],
+    ["/cp/number-theory-ii/pollard-rho-factorization/", [
+      ["Find a hidden factor of 899", "Split the composite"],
     ], true],
   ];
 

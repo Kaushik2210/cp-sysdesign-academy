@@ -1,0 +1,157 @@
+---
+title: Pollard Rho Factorization
+track: cp
+module: number-theory-ii
+order: 5
+difficulty: hard
+estMinutes: 35
+prerequisites: [cp/math-basics/gcd-and-lcm, cp/number-theory-ii/deterministic-64-bit-miller-rabin]
+tags: [number-theory, factorization, pollard-rho, cycle-detection]
+type: lesson
+furtherReading:
+  - title: Pollard, A Monte Carlo method for factorization (1975)
+    url: https://www.cs.cmu.edu/afs/cs/academic/class/15451-f11/www/lectures/lect1122_Pollard.pdf
+---
+
+## Intuition
+
+Miller–Rabin can tell you whether a 64-bit number is composite. Pollard rho can split that composite. Run a sequence modulo `n`, but look for two sequence values that agree modulo a hidden prime factor `p`. Their difference is then divisible by `p`, and a gcd with `n` can reveal a factor without knowing `p` in advance.
+
+## Finding a split
+
+Use `f(x) = (x*x + c) mod n`. Because `p` divides `n`, reducing the sequence modulo `p` gives the same sequence as iterating the polynomial directly modulo `p`. Once the reduced sequence repeats, it follows the same cycle forever. Floyd's cycle detection advances a slow pointer by one step and a fast pointer by two steps each round. After advancing both, compute `g = gcd(abs(slow - fast), n)`.
+
+- If `g = 1`, advance again.
+- If `1 < g < n`, split into `g` and `n // g`. Either part can still be composite.
+- If `g = n`, the two pointers have the same residue modulo `n`. Restart with a fresh seed and polynomial constant.
+
+Under the random-map heuristic, a collision modulo a prime factor `p` takes on the order of `sqrt(p)` steps by the birthday effect. For a balanced semiprime this suggests about `n^(1/4)` steps to find one factor. This is a heuristic for the split, with modular arithmetic and a gcd per round. Runtime varies with the input and trajectory. Floyd's search stores a constant number of residues. The full routine also stores subproblems and the output factors.
+
+## Worked example
+
+Start with `n = 899`, `c = 1`, and both pointers at 2. Round 1 produces slow = 5 and fast = 26, giving `gcd(21, 899) = 1`. Round 2 produces slow = 26 and fast = 739. They are different modulo 899 but agree modulo 31, since `739 - 26 = 713 = 23 * 31`. The gcd is 31, and the split is `31 * 29`. Both pieces are prime.
+
+<ConceptWalkthrough
+  title="Find a hidden factor of 899"
+  nodes={[
+    {"id":"left","label":"Slow","x":24,"y":25},
+    {"id":"center","label":"GCD","x":50,"y":67},
+    {"id":"right","label":"Fast","x":76,"y":25},
+  ]}
+  frames={[
+    {"title":"Take the first steps","note":"Starting at 2, the pointers land at 5 and 26. Their difference shares no factor with 899.","active":["left","right"],"values":{"left":"5","center":"1","right":"26"}},
+    {"title":"Detect a collision modulo 31","note":"The pointers land at 26 and 739. Their difference is 713, which shares the factor 31 with 899.","active":["center"],"values":{"left":"26","center":"31","right":"739"}},
+    {"title":"Split the composite","note":"Divide 899 by 31 to get 29. A primality test confirms both pieces.","active":["center"],"values":{"left":"26","center":"31 × 29","right":"739"}},
+  ]}
+/>
+
+## Experiment
+
+The standalone runner includes the twelve-base test from the preceding lesson. A seeded random generator makes the demo reproducible. Each attempt is capped so a slow trajectory can be replaced. The driver retries until it finds a proper split. The output is sorted and includes repeated prime factors. For `n = 1` it returns an empty list.
+
+<CodeRunner language="python" timeoutMs={60000} code={`from math import gcd
+from random import Random
+
+
+BASES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
+
+
+def is_prime_64(n):
+    if not 0 <= n < 2**64:
+        raise ValueError("expected an unsigned 64-bit integer")
+    if n < 2:
+        return False
+
+    for p in BASES:
+        if n % p == 0:
+            return n == p
+
+    d, s = n - 1, 0
+    while d % 2 == 0:
+        d //= 2
+        s += 1
+
+    for a in BASES:
+        x = pow(a, d, n)
+        if x == 1 or x == n - 1:
+            continue
+        for _ in range(s - 1):
+            x = x * x % n
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def rho_split(n, rng):
+    """Return a proper factor of a composite n."""
+    if n % 2 == 0:
+        return 2
+
+    while True:
+        c = rng.randrange(1, n)
+        slow = fast = rng.randrange(n)
+
+        def step(x):
+            return (x * x + c) % n
+
+        for _ in range(200_000):
+            slow = step(slow)
+            fast = step(step(fast))
+            g = gcd(abs(slow - fast), n)
+            if g == n:
+                break
+            if g > 1:
+                return g
+
+
+def factor_64(n, rng):
+    if not 1 <= n < 2**64:
+        raise ValueError("expected 1 <= n < 2**64")
+
+    pending = [n]
+    factors = []
+    while pending:
+        value = pending.pop()
+        if value == 1:
+            continue
+        if is_prime_64(value):
+            factors.append(value)
+        else:
+            g = rho_split(value, rng)
+            pending.extend((g, value // g))
+    return sorted(factors)
+
+
+rng = Random(42)
+for n, expected in (
+    (1, []),
+    (899, [29, 31]),
+    (3**12, [3] * 12),
+    (1_000_000_007 * 1_000_000_009, [1_000_000_007, 1_000_000_009]),
+):
+    factors = factor_64(n, rng)
+    assert factors == expected
+    print(n, "->", factors)
+`} />
+
+## Pitfalls
+
+- Test for primality before calling the splitter. A prime has no proper split to find.
+- Restart on `g = n`. Adding `n` and 1 as subproblems would preserve the original unsolved input.
+- Keep both branches even when they are equal. A prime square contributes two copies of its prime factor.
+
+## Practice
+
+1. Trace the same input 899 with `c = 1` and both pointers starting at 0. Report the first proper gcd or explain why the attempt must restart.
+2. Extend the factorization driver to output prime/exponent pairs, then compute the number of positive divisors. Test it on 1 and a prime power.
+3. Instrument the splitter to count rounds and restarts for twenty seeds on the same semiprime. Compare the range of observed counts with the birthday heuristic.
+
+## Quiz
+
+<Quiz id="cp-m17-pollard-rho" tags={["number-theory","pollard-rho"]} questions={[
+  {"type":"mcq","q":"What does a gcd of n mean for this search?","options":["A factor of n has been found","The pointers agree modulo n and the attempt should restart","n is prime"],"answer":1,"explain":"A proper split requires a gcd strictly between 1 and n."},
+  {"type":"mcq","q":"Why can a gcd expose a factor when the pointers differ modulo n?","options":["A collision modulo a divisor can make their difference a multiple of that divisor","The fast pointer is always a factor","A gcd always returns a prime"],"answer":0,"explain":"Agreement modulo a hidden prime makes the difference divisible by that prime."},
+  {"type":"mcq","q":"What must happen after a proper split?","options":["Return the gcd as the only prime factor","Keep and process both pieces","Discard duplicate factors"],"answer":1,"explain":"Either piece can be composite, and equal pieces still contribute twice."},
+]} />
