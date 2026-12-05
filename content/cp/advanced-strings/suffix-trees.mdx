@@ -1,0 +1,160 @@
+---
+title: "Suffix Trees from Suffix Arrays and LCP"
+track: cp
+module: advanced-strings
+order: 3
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/string-matching/suffix-array"]
+tags: ["strings","suffix-tree","lcp"]
+type: lesson
+furtherReading:
+  - title: "Kasai et al., Linear-Time Longest-Common-Prefix Computation"
+    url: https://users.ime.usp.br/~cris/aulas/19_1_6957/KasaiLAAP2001-LCP.pdf
+---
+
+## Intuition
+
+A suffix trie follows characters one at a time but can have quadratically many nodes. A suffix tree compresses every nonbranching chain into one edge. Store each label as a half-open range into the original text, so a long edge still costs two indices.
+
+## Definition
+
+Append a unique terminator. Every suffix then ends at its own leaf. A node’s string depth is the total number of characters on the path from the root. For an internal node that represents cX, its suffix link leads to the node for X. Removing the first character preserves the distinct continuations that caused the original branch. Online algorithms use suffix links to reuse work. This lesson builds the tree offline and does not construct suffix links.
+
+Given a suffix array and its preceding-neighbor LCP values, keep the active path to the previous leaf. Pop while the top's depth is greater than the next LCP. If the top is shallower than the LCP, split its edge to the last popped child at exactly that depth. Attach the new leaf from there. Every subtree corresponds to a consecutive range of suffixes, so once a branch pops it will not appear again. Each node is pushed and popped at most once. Construction from suffix array and LCP is O(n) time and O(n) space with expected constant-time dictionary operations. The demo uses tuple-sort prefix doubling in O(n log² n) time and Kasai LCP computation in O(n) time.
+
+A query follows matching edge labels until the pattern ends or a comparison fails. If it ends inside an edge, report the leaves below that edge. Lookup and reporting take expected O(m + z) for pattern length m and z matches. Returned offsets are in tree order.
+
+## Worked example
+
+In banana$, the suffixes at offsets 3 and 1 are ana$ and anana$. Their common prefix is ana. The edge to the earlier leaf must split at that branch depth before the longer suffix is attached.
+
+## Animated walkthrough
+
+<ConceptWalkthrough
+  title="Split a compressed edge at the next LCP"
+  nodes={[
+  {"id":"n0","label":"Old suffix","x":24,"y":25},
+  {"id":"n1","label":"Depth","x":50,"y":67},
+  {"id":"n2","label":"New suffix","x":76,"y":25},
+  ]}
+  frames={[
+  {"title":"Insert the earlier suffix","note":"The suffix at offset 3 follows an edge whose label extends through the terminator.","values":{"n0":"ana$","n1":"leaf 4","n2":"pending"},"active":["n0"]},
+  {"title":"Split where the suffixes diverge","note":"The new suffix at offset 1 shares exactly three characters with the previous suffix. Split at depth three.","values":{"n0":"ana$","n1":"branch 3","n2":"anana$"},"active":["n1"]},
+  {"title":"Keep both remaining edge labels","note":"The branch for ana has outgoing labels $ and na$. Its two leaves report offsets 3 and 1.","values":{"n0":"$","n1":"ana","n2":"na$"},"active":["n0","n1","n2"]},
+  ]}
+/>
+
+## Run and verify
+
+<CodeRunner language="python" code={`from itertools import product
+
+def index(text):
+    s = text + "$"
+    assert "$" not in text
+    n = len(s)
+    sa, rank, k = list(range(n)), list(map(ord, s)), 1
+    while k < n:
+        def key(i):
+            return rank[i], rank[i+k] if i+k < n else -1
+        sa.sort(key=key)
+        nxt = [0] * n
+        for a, b in zip(sa, sa[1:]):
+            nxt[b] = nxt[a] + (key(a) != key(b))
+        rank = nxt
+        if rank[sa[-1]] == n-1:
+            break
+        k *= 2
+
+    inverse = [0] * n
+    for i, start in enumerate(sa):
+        inverse[start] = i
+    lcp, h = [0] * n, 0
+    for i in range(n):
+        r = inverse[i]
+        if r == 0:
+            h = 0
+            continue
+        j = sa[r-1]
+        while max(i, j)+h < n and s[i+h] == s[j+h]:
+            h += 1
+        lcp[r] = h
+        h = max(0, h-1)
+
+    # Node fields: string depth, representative suffix, leaf offset, children.
+    nodes = [(0, 0, None, {})]
+    path = [0]
+    for start, common in zip(sa, lcp):
+        while nodes[path[-1]][0] > common:
+            cut = path.pop()
+        parent = path[-1]
+        depth = nodes[parent][0]
+        if depth < common:
+            rep = nodes[cut][1]
+            branch = len(nodes)
+            nodes.append((common, rep, None, {s[rep+common]: cut}))
+            nodes[parent][3][s[rep+depth]] = branch
+            path.append(branch)
+            parent, depth = branch, common
+        nodes[parent][3][s[start+depth]] = len(nodes)
+        path.append(len(nodes))
+        nodes.append((n-start, start, start, {}))
+    return s, nodes
+
+def occurrences(tree, pattern):
+    assert pattern and "$" not in pattern
+    s, nodes = tree
+    u, used = 0, 0
+    while used < len(pattern):
+        base = nodes[u][0]
+        v = nodes[u][3].get(pattern[used])
+        if v is None:
+            return []
+        depth, rep, _, _ = nodes[v]
+        for i in range(base, depth):
+            if used == len(pattern):
+                break
+            if s[rep+i] != pattern[used]:
+                return []
+            used += 1
+        u = v
+    output, pending = [], [u]
+    while pending:
+        _, _, leaf, children = nodes[pending.pop()]
+        if leaf is not None:
+            output.append(leaf)
+        pending.extend(children.values())
+    return output
+
+assert sorted(occurrences(index("banana"), "ana")) == [1, 3]
+for n in range(7):
+    for letters in product("ab", repeat=n):
+        text = "".join(letters)
+        tree = index(text)
+        for m in range(1, 5):
+            for p in product("ab", repeat=m):
+                p = "".join(p)
+                assert sorted(occurrences(tree, p)) == [
+                    i for i in range(n) if text.startswith(p, i)
+                ]
+print("Tree queries match direct matching on 127 binary texts.")
+`} />
+
+## Pitfalls
+
+- Store source ranges and depths, not copied edge substrings.
+- A pattern can end inside an edge. Returning no match in that case loses a whole subtree of occurrences.
+- An offline builder from SA and LCP does not inherit the online construction time of Ukkonen’s algorithm.
+
+## Practice
+
+1. Show the edge split when the suffixes of ababa$ arrive in sorted order.
+2. Return the deepest branching node and use its depth as the longest repeated substring length.
+3. Compare the memory of an edge-indexed suffix tree against an SA and LCP on a long single-letter text.
+
+## Quiz
+
+<Quiz id="cp-suffix-trees" tags={["strings","suffix-tree","lcp"]} questions={[
+  {"type":"mcq","q":"What creates an internal node?","options":["An LCP depth inside an existing edge","Every lookup","Every copied character"],"answer":0,"explain":"An LCP defines where two suffix paths first branch."},
+  {"type":"mcq","q":"A match ends inside an edge. Where are its occurrences?","options":["The leaves below that edge","Only at the representative suffix","Nowhere"],"answer":0,"explain":"Every descendant suffix includes the matched prefix."},
+]} />

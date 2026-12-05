@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("262");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("263");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 129 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 130 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1617,6 +1617,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/media-and-collaboration-case-studies/design-a-photo-sharing-service/", [
       ["A thumbnail arrives after removal", "Reject the completion"],
+    ], true],
+    ["/cp/advanced-strings/suffix-trees/", [
+      ["Split a compressed edge at the next LCP", "Keep both remaining edge labels"],
     ], true],
   ];
 
