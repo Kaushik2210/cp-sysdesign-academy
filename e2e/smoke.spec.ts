@@ -1483,6 +1483,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/math-basics/gcd-and-lcm/", [
       ["Divide by the gcd before multiplying for the lcm", "Recover the first shared repeat"],
     ], true],
+    ["/cp/math-basics/modular-arithmetic/", [
+      ["Keep both residues after dividing a congruence", "Lift back to the original range"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
