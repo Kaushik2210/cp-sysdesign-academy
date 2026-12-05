@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("265");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("266");
   });
 });
 
@@ -1626,6 +1626,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/dynamic-programming-ii/plug-dp/", [
       ["Allow the last closure and reject a premature loop", "Close the cycle at the final cell"],
+    ], true],
+    ["/sd/data-serving-case-studies/design-a-time-series-storage-engine/", [
+      ["Include a correction that arrives beyond the compaction cut", "Return the newer revision once"],
     ], true],
   ];
 

@@ -1,0 +1,111 @@
+---
+title: "Design a Distributed Time-Series Storage Engine"
+track: sd
+module: data-serving-case-studies
+order: 1
+difficulty: hard
+estMinutes: 40
+prerequisites: ["sd/storage/data-lakes-warehouses","sd/queues-and-streaming/stream-processing-basics"]
+tags: ["storage","time-series","compaction"]
+type: case-study
+furtherReading:
+  - title: "InfluxData, InfluxDB 3 Core internals"
+    url: https://docs.influxdata.com/influxdb3/core/reference/internals/durability/
+---
+
+## Requirements and estimates
+
+Store sensor readings with event time and support range queries and rollups. Acknowledge writes only after a quorum-backed partition log commits. Target p95 range-read latency of 300 ms for one device over an hour. Retain raw data for 30 days and hourly aggregates longer. Accept out-of-order points up to 48 hours late; viewers can distinguish final from provisional aggregates.
+
+100,000 sensors reporting every 10 seconds produce 10,000 points/s. At 40 encoded bytes each, raw data takes 34.56 GB/day and roughly 1.04 TB for 30 days before compression and replicas. A 4× burst means 40,000 points/s. At one hour per device, a normal query reads 360 points. Fleet-wide queries require rollups or separate admission limits.
+
+## API and data model
+
+| Endpoint | Meaning |
+| --- | --- |
+| POST /points | Accept device, timestamp, value and source revision. Retry the same revision with identical contents. |
+| GET /series/range | Read a bounded time range with a single manifest snapshot and an explicit freshness cutoff. |
+| GET /rollups | Return bucket count and sum with the aggregate watermark. Derive average from count and sum. |
+
+The logical key is (tenant, device, timestamp), ordered by time within a device. The source revision defines which correction wins. Hash device keys across write partitions, then group cold files by partition and time bucket. Store time bounds and offset fences in each manifest.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  D[Devices] --> L[Partition log]
+  L --> H[Hot buffer]
+  H --> O[Cold files]
+  H --> Q[Query workers]
+  O --> Q
+  M[Versioned manifest] --> Q`} />
+
+## Compaction and failures
+
+A compactor captures a manifest generation and a log cut. It merges corrected points through that cut, writes a new immutable file, and changes the manifest conditionally. Queries pin the manifest for their duration. Include the hot tail after the cut and deduplicate by logical key and highest revision. Garbage collect old files once no reader references them. Partition expiry is cheap when old files align with retention boundaries; readers still need an explicit expiry policy when a partition contains mixed ages.
+
+| Choice | Benefit | Trade-off |
+| --- | --- | --- |
+| Acknowledge after committed log | Replay accepted points after failures | Adds replication latency |
+| Write small immutable files | Fresh data becomes queryable sooner | More objects and larger manifests |
+| Merge more aggressively | Lower read amplification | Higher write amplification and contention |
+
+Monitor lag between event time and ingest time, revision conflicts, compaction debt and bytes read per returned point. Apply backpressure if a write partition outpaces compaction. Never advance the aggregate watermark across an unprocessed gap.
+
+## Animated walkthrough
+
+<ConceptWalkthrough
+  title="Include a correction that arrives beyond the compaction cut"
+  nodes={[
+  {"id":"n0","label":"Cold file","x":24,"y":25},
+  {"id":"n1","label":"Query","x":50,"y":67},
+  {"id":"n2","label":"Hot tail","x":76,"y":25},
+  ]}
+  frames={[
+  {"title":"Pin the manifest at cut eighty","note":"The cold file covers log offsets through 80. Its reading at event time 12 has revision 1 and value 30.","values":{"n0":"cut 80","n1":"pin","n2":"pending"},"active":["n0"]},
+  {"title":"Read the correction in the tail","note":"Offset 81 carries revision 2 for event time 12. Add it to the merge even though its event time is old.","values":{"n0":"v1: 30","n1":"same key","n2":"v2: 32"},"active":["n2"]},
+  {"title":"Return the newer revision once","note":"Keep revision 2. The read returns a single reading with value 32, regardless of whether the next compaction has started.","values":{"n0":"superseded","n1":"value 32","n2":"winner"},"active":["n1"]},
+  ]}
+/>
+
+## Run and verify
+
+<CodeRunner language="python" code={`def read_range(cold, tail, cut, start, stop):
+    latest = {}
+    for offset, ts, revision, value in cold + [p for p in tail if p[0] > cut]:
+        if not start <= ts < stop:
+            continue
+        old = latest.get(ts)
+        if old is None or revision > old[0]:
+            latest[ts] = (revision, value)
+        elif revision == old[0] and value != old[1]:
+            raise ValueError("conflicting retry")
+    return [(ts, value) for ts, (_, value) in sorted(latest.items())]
+
+cold = [(78,12,1,30), (79,13,1,28)]
+assert read_range(cold, [(81,12,2,32)], 80, 12, 14) == [(12,32),(13,28)]
+assert read_range(cold, [(81,12,1,30)], 80, 12, 13) == [(12,30)]
+assert read_range(cold, [(81,13,2,50)], 80, 12, 13) == [(12,30)]
+assert read_range(cold, [(80,12,3,42)], 80, 12, 13) == [(12,30)]
+try:
+    read_range(cold, [(81,12,1,90)], 80, 12, 13)
+except ValueError:
+    pass
+else:
+    raise AssertionError("conflicting retry must fail")
+print("Tested late corrections, replay, range boundaries and conflicting retries.")
+`} />
+
+## Scope of the model
+
+The demo assumes one device and a complete cold snapshot through the cut. A production query must verify that all required partitions are present before advertising a complete result.
+
+## Practice
+
+1. Estimate raw storage if the interval drops from 10 seconds to two seconds.
+2. Trace recovery after the new file exists but manifest publication fails.
+3. Design an hourly aggregate correction when a late point replaces, rather than adds to, an existing reading.
+
+## Quiz
+
+<Quiz id="sd-design-a-time-series-storage-engine" tags={["storage","time-series","compaction"]} questions={[
+  {"type":"mcq","q":"Which time should decide whether a reading belongs to the requested range?","options":["Event time","Compaction time","Request arrival time"],"answer":0,"explain":"A correction may arrive late while belonging to an older range."},
+  {"type":"mcq","q":"What makes it safe to remove an old cold file?","options":["All manifest readers have released it","One compactor finished writing","The file name sorts last"],"answer":0,"explain":"Readers can hold an older manifest during a query."},
+]} />
