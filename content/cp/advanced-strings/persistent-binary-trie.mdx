@@ -1,0 +1,168 @@
+---
+title: Persistent Binary Trie with Range Maximum XOR
+track: cp
+module: advanced-strings
+order: 2
+difficulty: hard
+estMinutes: 40
+prerequisites: [cp/tries-and-automata/tries-and-xor-queries, cp/range-queries/persistent-segment-trees]
+tags: [trie, xor, persistence, path-copying, range-queries]
+type: lesson
+furtherReading:
+  - title: Driscoll, Sarnak, Sleator, and Tarjan, Making Data Structures Persistent (1989)
+    url: https://www.cs.cmu.edu/~sleator/papers/making-data-structures-persistent.pdf
+  - title: CodeChef XRQRS contest editorial
+    url: https://discuss.codechef.com/t/xrqrs-editorial/9101
+---
+
+## Intuition
+
+Given an array `A` and a query `(l, r, x)`, find the maximum of `x ^ A[i]` over `l <= i < r`. Here the range is zero-based, half-open, and nonempty. Store values and query keys as unsigned integers of the same fixed width `W`.
+
+An ordinary binary trie answers maximum XOR over all its stored values by greedily taking the opposite bit whenever possible. To restrict that walk to a subarray, build a version after each append. The version after `r` appends contains everything in the range plus the first `l` values. A traversal of two prefix versions can subtract the earlier occurrences one branch at a time.
+
+## Build the prefix roots
+
+Let `root[k]` represent the multiset of values in `A[:k]`. The empty version is `root[0]`. Each node stores its two child pointers and the number of **occurrences** below it, including duplicates. Node 0 is a sentinel for an absent subtree, with two zero pointers and count zero.
+
+To build `root[k + 1]`, insert `A[k]` into `root[k]`. Copy the root and the `W` nodes on the inserted key's path, increment the copied counts, and point the copied edges to their new children. Off-path child pointers still refer to the old nodes. Older roots keep their original counts and links because every write goes to a newly allocated node. This is an application of path copying, a persistence technique discussed by Driscoll and colleagues.
+
+Construction takes `O(nW)` time and creates exactly `1 + n(W + 1)` node records, including the sentinel. The root array uses `O(n)` space. A query visits `W` bit levels in `O(W)` time, with `O(1)` extra space and no new nodes.
+
+## Why the branch count difference works
+
+For a bit prefix `p`, let `C(k, p)` be the count at its node in `root[k]`, or zero if absent. Each insertion increments exactly the prefixes of the inserted value, including its full bit string. Therefore `C(k, p)` counts indices `i < k` for which `A[i]` begins with `p`. Subtracting gives:
+
+```text
+C(r, p) - C(l, p) = number of i in [l, r) whose value starts with p
+```
+
+The subtraction counts indices, so two copies of the same key contribute two until their corresponding positions are excluded. A child can exist in the later version with all of its occurrences already present in the earlier one.
+
+Start both cursors at their roots. At every level they represent the same chosen prefix `p`, and its range count is positive. If the query bit is `b`, test prefix `p` followed by `1 - b`. A positive child count difference means at least one range candidate makes the current XOR bit 1. A 1 at bit `j` adds `2^j`, more than the total `2^j - 1` available from all lower bits, so take that branch. If its count difference is zero, the same-bit child has a positive difference because the two child counts partition the current candidates. Move **both** cursors down the chosen branch, keeping the invariant. At the leaf the accumulated XOR is achievable and maximal.
+
+## Worked example
+
+Take `A = [6, 1, 2, 2, 4, 7]`, width 3, and query `(2, 5, 1)`. The range contains `[2, 2, 4]`, and the two roots represent `[6, 1]` and `[6, 1, 2, 2, 4]`. The query key is `001`.
+
+| Bit | Preferred prefix | Later count | Earlier count | Chosen prefix |
+| --- | --- | --- | --- | --- |
+| 2 | `1` | 2 | 1 | `1` |
+| 1 | `11` | 1 | 1 | `10` |
+| 0 | `100` | 1 | 0 | `100` |
+
+The `11` branch contains 6 in both versions, so it offers zero candidates. The chosen value is 4 and the maximum XOR is `001 ^ 100 = 101` in binary, or 5.
+
+<ConceptWalkthrough
+  title="Find the best XOR in [2, 5)"
+  nodes={[
+    {"id":"early","label":"Early","x":24,"y":25},
+    {"id":"xor","label":"XOR","x":50,"y":67},
+    {"id":"late","label":"Late","x":76,"y":25},
+  ]}
+  frames={[
+    {"title":"Try the prefix 1","note":"Later has two keys starting with 1. Earlier has one. The difference is one, so take the opposite bit and set XOR bit 2.","active":["early","late","xor"],"values":{"early":"1","late":"2","xor":"1··"}},
+    {"title":"Skip the prefix 11","note":"Both versions have one key starting with 11. The difference is zero, so follow 10 and leave XOR bit 1 at zero.","active":["early","late","xor"],"values":{"early":"1","late":"1","xor":"10·"}},
+    {"title":"Finish at prefix 100","note":"Only the later version contains 100. Take it and set XOR bit 0. The selected key is 4, giving XOR 5.","active":["late","xor"],"values":{"early":"0","late":"1","xor":"101"}},
+  ]}
+/>
+
+## Experiment
+
+The runner uses integer node IDs. Each node record is `[child_0, child_1, count]`. It compares the trie to direct enumeration over all nonempty ranges and all two-bit query keys for arrays of length 1 through 4.
+
+<CodeRunner language="python" code={`from itertools import product
+
+
+class PrefixXorTrie:
+    def __init__(self, width):
+        if width < 1:
+            raise ValueError("width must be positive")
+        self.width = width
+        self.nodes = [[0, 0, 0]]
+        self.roots = [0]
+
+    def _copy_with_increment(self, old):
+        node = self.nodes[old].copy()
+        node[2] += 1
+        self.nodes.append(node)
+        return len(self.nodes) - 1
+
+    def append(self, value):
+        if not 0 <= value < (1 << self.width):
+            raise ValueError("value does not fit in the trie width")
+
+        old = self.roots[-1]
+        new = self._copy_with_increment(old)
+        self.roots.append(new)
+        for shift in range(self.width - 1, -1, -1):
+            bit = (value >> shift) & 1
+            old = self.nodes[old][bit]
+            child = self._copy_with_increment(old)
+            self.nodes[new][bit] = child
+            new = child
+
+    def max_xor(self, left, right, key):
+        if not 0 <= left < right < len(self.roots):
+            raise ValueError("expected a nonempty range within the array")
+        if not 0 <= key < (1 << self.width):
+            raise ValueError("key does not fit in the trie width")
+
+        early, late = self.roots[left], self.roots[right]
+        answer = 0
+        for shift in range(self.width - 1, -1, -1):
+            same = (key >> shift) & 1
+            opposite = same ^ 1
+            early_opposite = self.nodes[early][opposite]
+            late_opposite = self.nodes[late][opposite]
+            if self.nodes[late_opposite][2] > self.nodes[early_opposite][2]:
+                early, late = early_opposite, late_opposite
+                answer |= 1 << shift
+            else:
+                early, late = self.nodes[early][same], self.nodes[late][same]
+        return answer
+
+
+example = PrefixXorTrie(3)
+for value in (6, 1, 2, 2, 4, 7):
+    example.append(value)
+assert example.max_xor(2, 5, 1) == 5
+print("Worked example:", example.max_xor(2, 5, 1))
+
+checked = 0
+for size in range(1, 5):
+    for values in product(range(4), repeat=size):
+        trie = PrefixXorTrie(2)
+        for value in values:
+            trie.append(value)
+        for left in range(size):
+            for right in range(left + 1, size + 1):
+                for key in range(4):
+                    expected = max(key ^ value for value in values[left:right])
+                    assert trie.max_xor(left, right, key) == expected
+                    checked += 1
+
+print("Queries checked against enumeration:", checked)
+`} />
+
+## Pitfalls
+
+- Convert a one-based inclusive range `[L, R]` to `[L - 1, R)` before indexing the roots.
+- Compare the child **counts** to test branch availability. A later child pointer alone includes values before the range.
+- Pick `W` to cover the query keys as well as the stored values. Dropping a high key bit would drop part of the answer.
+- A range must come from two ordered prefixes of the same append history. In a tree of arbitrary version forks, subtracting counts need not describe a subarray.
+
+## Practice
+
+1. Trace `(1, 4, 7)` on the worked array. Record both child counts at each preferred branch and check the final XOR by enumeration.
+2. Return the selected array value along with the maximum XOR. Explain how to recover it from the answer and key, and test a range with duplicates and a singleton range.
+3. Adapt the same two-root walk to count indices with `(A[i] ^ x) < t`. When a bit of `t` is 1, identify which full subtree can be added immediately. Test `t = 0` and `t = 2^W`.
+4. Support an append followed by a query whose right endpoint is in an older prefix. Check that the old answer is unchanged after each new append.
+
+## Quiz
+
+<Quiz id="cp-advanced-strings-persistent-binary-trie" tags={["trie", "xor", "persistence"]} questions={[
+  { type: "mcq", q: "Which two roots answer a zero-based query on [l, r)?", options: ["root[l] and root[r]", "root[l - 1] and root[r]", "root[l] and root[r - 1]"], answer: 0, explain: "root[k] contains exactly the first k positions. The first l are removed from the first r." },
+  { type: "mcq", q: "The preferred child's later count is 3 and its earlier count is 3. What happens?", options: ["Take the preferred child", "Take the same-bit child", "End the traversal"], answer: 1, explain: "The difference is zero. The current prefix is feasible, so its other child has a positive count difference." },
+  { type: "mcq", q: "Why copy the root and each node on the inserted path?", options: ["Each of their counts changes", "All their children must be copied", "The update deletes earlier prefixes"], answer: 0, explain: "These nodes gain one occurrence. Untouched children can be shared between versions." },
+]} />
