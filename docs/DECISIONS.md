@@ -37,3 +37,5 @@ Format: date — decision — why.
 - 2026-11-27 — Use authored walkthroughs for fixed worked examples and the existing algorithm player for editable inputs. Playback starts by request, reduced motion removes transitions, and the full sequence is available as a transcript. Record lesson coverage without treating one animation as coverage of every concept on that page.
 
 - 2026-12-05 — The problem ladder uses a build-time snapshot of Codeforces titles and ratings so it works on the static site without live requests. Practice cues are collapsed by default to preserve independent attempts. Each cue links to a relevant academy lesson, and content validation checks those lesson IDs.
+
+- 2026-12-05 — Keep existing lesson URLs and module IDs for saved progress. Publish new advanced CP topics in modules 23–26 and the ML platform case studies in SD module 26. On the roadmap, place the ML case studies with applied AI and keep the new LLD lessons in backend and system design.
