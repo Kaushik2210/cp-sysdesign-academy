@@ -1,0 +1,232 @@
+---
+title: "LLD Case Study: Design a Chess Move-Validation Engine"
+track: sd
+module: lld-case-studies
+order: 12
+difficulty: hard
+estMinutes: 45
+prerequisites: ["sd/lld-case-studies/design-tic-tac-toe-game-rules"]
+tags: [lld, case-study, chess, move-validation, invariants]
+type: case-study
+furtherReading:
+  - title: "FIDE Laws of Chess, Articles 1, 3, 5, and 9"
+    url: https://handbook.fide.com/chapter/E012023
+---
+
+## The problem
+
+A chess tactics trainer lets a learner drag a rook sideways. The path is clear, but the rook is shielding its own king from an opposing rook. The trainer needs a rules engine that can explain why the drag fails and leave the position intact. The same engine should support trying an alternate move from that position.
+
+## Requirements and scope
+
+- Accept a move for the side to play. Enforce board bounds, movement geometry, path clearance, and capture rules.
+- Apply each candidate to a private board, then reject it if the mover's king is attacked there. An accepted move returns a new position with the turn switched.
+- The runner supports **kings, rooks, and knights** on a standard 8 × 8 board. It supports single-square king moves, ordinary piece moves and captures, existing check, and pinned pieces. It rejects attempts to capture the opposing king.
+- Load composed positions with exactly one king per side. Reject a snapshot if the king of the side that just moved is under attack, which also prevents adjacent kings. The loader checks these local conditions and leaves historical reachability unverified.
+- Castling, pawns and their special rules, bishops, queens, move notation beyond pairs of squares, and game-end adjudication are outside the runner's scope. This exercise validates moves in the supported positions.
+
+## Architecture and API
+
+A **Position** holds a board and the side to move. **Piece rules** describe where a piece can reach on that board. The **attack query** uses those rules for the opposing pieces, including pinned ones. The **validator** first checks the proposed move against the piece rules, then evaluates king safety on the candidate board.
+
+<Diagram kind="mermaid" code={`flowchart TD
+  Move["Position and proposed move"] --> Local{"Passes local rules?"}
+  Local -->|No| Reject["Reject"]
+  Local -->|Yes| Apply["Copy board and apply move"]
+  Apply --> Safe{"Mover's king safe?"}
+  Safe -->|No| Reject
+  Safe -->|Yes| Accept["Return position with turn switched"]`} caption="The king-safety check uses the board after the capture and relocation have been applied" />
+
+| API | Contract |
+| --- | --- |
+| `Position.from_pieces(pieces, turn)` | Build a position from an algebraic-square-to-piece map. Use `K/R/N` for White, `k/r/n` for Black, and `w` or `b` for the turn. Raise `ValueError` for an invalid snapshot under the loader's checks. |
+| `is_pseudo_legal(position, source, target)` | Check valid square labels, turn ownership, geometry, path clearance, and destination occupancy. Return `False` for a malformed or invalid move. |
+| `try_move(position, source, target)` | Return a new position if the proposed move passes both filters, or `None` on rejection. Inputs use lowercase square labels such as `e2` and `d2`. |
+
+The **legal-move invariant** for this submodel is: a move is legal if it is pseudo-legal **and** the mover's king is unattacked on the resulting board. Pseudo-legal moves may expose a king or leave it in check. Under [FIDE Laws of Chess, Articles 3.1.3 and 3.9](https://handbook.fide.com/chapter/E012023), a piece still attacks squares when a pin would prevent that piece from moving there legally. An attack query therefore uses piece geometry and blockers directly. If it asked whether each opponent move was legal, it would both miss pinned attacks and depend recursively on another king-safety check.
+
+## Worked example
+
+White has a king on e1 and a rook on e2. Black has a king on a8 and a rook on e8. White proposes `e2 → d2`. The destination is empty and the move follows rook geometry, so it passes the first filter. On the candidate board the e-file is open from e8 to e1, so the move fails the king-safety check. White can instead play `e2 → e3`, which keeps a blocker on the e-file.
+
+<ConceptWalkthrough
+  title="A rook move exposes its king"
+  nodes={[
+    { id: "rook", label: "Rook", x: 24, y: 25 },
+    { id: "file", label: "File", x: 50, y: 67 },
+    { id: "king", label: "King", x: 76, y: 25 },
+  ]}
+  frames={[
+    { title: "The rook shields the king", note: "The white rook on e2 blocks the black rook on e8 from attacking the king on e1.", active: ["rook", "file"], values: { rook: "e2", file: "blocked" }, edges: [{ from: "rook", to: "file" }] },
+    { title: "Try the sideways move", note: "The move from e2 to d2 passes the rook rules. On the candidate board, the e-file is open.", active: ["rook", "file"], values: { rook: "d2", file: "open" }, edges: [{ from: "rook", to: "file" }] },
+    { title: "Reject the candidate", note: "The black rook now attacks e1 on the candidate board. Reject the move and keep the original position.", active: ["file", "king"], values: { file: "open", king: "check" }, edges: [{ from: "file", to: "king" }] },
+  ]}
+/>
+
+## Run it
+
+<CodeRunner language="python" timeoutMs={30000} code={`from dataclasses import dataclass
+
+
+def _square(label):
+    if (isinstance(label, str) and len(label) == 2
+            and label[0] in "abcdefgh" and label[1] in "12345678"):
+        return 8 * (int(label[1]) - 1) + "abcdefgh".index(label[0])
+    return None
+
+
+def _color(piece):
+    return "w" if piece.isupper() else "b"
+
+
+def _other(turn):
+    return "b" if turn == "w" else "w"
+
+
+def _king(turn):
+    return "K" if turn == "w" else "k"
+
+
+def _reaches(board, source, target):
+    if source == target:
+        return False
+    start_rank, start_file = divmod(source, 8)
+    end_rank, end_file = divmod(target, 8)
+    dr, df = end_rank - start_rank, end_file - start_file
+    kind = board[source].upper()
+    if kind == "K":
+        return max(abs(dr), abs(df)) == 1
+    if kind == "N":
+        return sorted((abs(dr), abs(df))) == [1, 2]
+    if dr and df:
+        return False
+    # The remaining supported piece is a rook. Only test intervening squares.
+    step = 8 * ((dr > 0) - (dr < 0)) if dr else (df > 0) - (df < 0)
+    return all(board[index] is None for index in range(source + step, target, step))
+
+
+def _attacked(board, target, by_color):
+    return any(
+        piece is not None and _color(piece) == by_color
+        and _reaches(board, source, target)
+        for source, piece in enumerate(board)
+    )
+
+
+@dataclass(frozen=True)
+class Position:
+    board: tuple
+    turn: str
+
+    @classmethod
+    def from_pieces(cls, pieces, turn):
+        if turn not in ("w", "b"):
+            raise ValueError("invalid side to move")
+        board = [None] * 64
+        for label, piece in pieces.items():
+            index = _square(label)
+            if index is None or piece not in ("K", "R", "N", "k", "r", "n"):
+                raise ValueError("invalid square or unsupported piece")
+            board[index] = piece
+        if board.count("K") != 1 or board.count("k") != 1:
+            raise ValueError("expected one king per side")
+        if _attacked(board, board.index(_king(_other(turn))), turn):
+            raise ValueError("the side that just moved is still in check")
+        return cls(tuple(board), turn)
+
+
+def _candidate(position, source, target):
+    start, end = _square(source), _square(target)
+    if start is None or end is None:
+        return None
+    board = position.board
+    mover, occupant = board[start], board[end]
+    if mover is None or _color(mover) != position.turn:
+        return None
+    if occupant is not None and (
+        _color(occupant) == position.turn or occupant.upper() == "K"
+    ):
+        return None
+    if not _reaches(board, start, end):
+        return None
+    return start, end
+
+
+def is_pseudo_legal(position, source, target):
+    return _candidate(position, source, target) is not None
+
+
+def try_move(position, source, target):
+    move = _candidate(position, source, target)
+    if move is None:
+        return None
+    start, end = move
+    board = list(position.board)
+    board[end], board[start] = board[start], None
+    next_turn = _other(position.turn)
+    if _attacked(board, board.index(_king(position.turn)), next_turn):
+        return None
+    return Position(tuple(board), next_turn)
+
+
+pin = Position.from_pieces({"e1": "K", "e2": "R", "a8": "k", "e8": "r"}, "w")
+assert is_pseudo_legal(pin, "e2", "d2")
+assert try_move(pin, "e2", "d2") is None
+assert pin.board[_square("e2")] == "R" and pin.turn == "w"
+safe = try_move(pin, "e2", "e3")
+assert safe is not None and safe.turn == "b"
+assert safe.board[_square("e2")] is None and safe.board[_square("e3")] == "R"
+print("e2-d2: pseudo-legal, rejected for exposing the king")
+print("e2-e3: legal, Black to move")
+
+# Black's e7 knight is pinned by the white rook, but still attacks f5.
+pinned_knight = Position.from_pieces(
+    {"g4": "K", "e1": "R", "e8": "k", "e7": "n"}, "w"
+)
+assert is_pseudo_legal(pinned_knight, "g4", "f5")
+assert try_move(pinned_knight, "g4", "f5") is None
+print("g4-f5: rejected because the pinned knight attacks f5")
+`} />
+
+## State and rule extension points
+
+| Extension | State or rule change |
+| --- | --- |
+| Bishops and queens | Add diagonal rays and compose them with straight rays for the queen. Both movement and attack queries stop at the first blocker. |
+| Pawn moves and promotion | Separate move geometry from attack geometry. Pawn pushes require empty squares, while pawn attacks go diagonally. Add a promotion choice to the move and replace the pawn as part of the candidate transformation. |
+| En passant | Store the eligible target from the preceding double pawn push and clear it on the following move. Remove the captured pawn from its actual square before checking for exposed attacks. |
+| Castling | Track rights independently of current piece locations and revoke them when applicable. Check attacks on the king's starting, crossing, and destination squares and move both pieces together. A final-position check alone misses an attacked transit square. |
+| Game results and history | Reuse move validation to detect whether any legal move exists and combine it with check to distinguish mate from stalemate. Keep position history for repetition and the halfmove count for move-count draw rules. Include side to move, castling rights, and relevant en passant availability in repetition identity. |
+
+## Trade-offs
+
+<TradeOffs caption="Ways to represent and validate positions" rows={[
+  { option: "Copy a 64-square board per candidate", pros: "Easy to inspect and keeps the input position intact", cons: "Allocates on each candidate and rescans for attacks", chooseWhen: "A teaching engine or interactive move validation" },
+  { option: "Make and unmake with an undo record", pros: "Reuses memory across a deep search", cons: "Undo must restore captured pieces, turn, rights, and all other affected state", chooseWhen: "Profiling identifies copies as a search bottleneck" },
+  { option: "Bitboards and precomputed attacks", pros: "Efficient set operations and fast jump-piece lookups", cons: "More complex encoding and occupancy-dependent sliding attacks", chooseWhen: "Move generation throughput is a priority" },
+]} />
+
+## Failure modes
+
+- Checking attacks only on the original board misses discovered attacks after a blocker moves. Evaluate the board after relocation and any capture.
+- Filtering attacks by the opponent's legal moves lets a king enter a square attacked by a pinned piece. Keep attack queries independent of turn and the attacker's king safety.
+- Overwriting the destination in the live board before validation can lose a captured piece on rejection. Copy the board first, or use a fully reversible move record.
+- Treating the 64 squares as one row lets pieces wrap from h-file to a-file. Test geometry in rank and file coordinates before using linear indices to scan a ray.
+
+## Practice
+
+1. Put White's king on e1 and rook on a2, and Black's king on h8 and rook on e8, with White to move. Try `a2 → a3` and `a2 → e2`. Explain why the first fails and the second blocks check.
+2. Add bishops and queens. Test a blocked diagonal in both directions, a legal diagonal capture, and a king move into an attacked diagonal.
+3. Design a `Move` value that can represent an en passant capture or castling. Sketch a regression case where removing the captured en passant pawn opens an attack and another where a castle crosses an attacked square.
+
+## Quiz
+
+<Quiz id="sd-m28-chess-move-validation" tags={["lld", "case-study", "chess"]} questions={[
+  { type: "mcq", q: "A rook move passes the piece rules but exposes its own king. How is it classified?", options: ["Pseudo-legal only", "Fully legal", "Illegal even under the piece rules"], answer: 0, explain: "The move passes the local checks and fails the post-move king-safety check." },
+  { type: "mcq", q: "Can a pinned enemy knight keep your king from entering a square it attacks?", options: ["No, the knight is pinned", "Yes, the square is still attacked", "Only if the knight gives check before you move"], answer: 1, explain: "FIDE includes attacks by pieces that cannot legally move because they would expose their own king." },
+  { type: "mcq", q: "In a full engine, which rule requires testing an attacked transit square as well as the king's destination?", options: ["A rook capture", "Pawn promotion", "Castling"], answer: 2, explain: "The king may not start in check, cross an attacked square, or finish in check when castling." },
+]} />
+
+## Further reading
+
+Read Articles 1.4 and 3 of the FIDE Laws for the prohibition on king capture and the distinction between attacks and legal moves. Articles 5 and 9 define game outcomes and draw rules you can build on top of the validator.
