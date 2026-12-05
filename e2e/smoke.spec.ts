@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("264");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("265");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 131 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 132 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1623,6 +1623,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/dynamic-programming-ii/smawk/", [
       ["Reduce columns and interpolate around one known row", "Scan the two bounded ranges"],
+    ], true],
+    ["/cp/dynamic-programming-ii/plug-dp/", [
+      ["Allow the last closure and reject a premature loop", "Close the cycle at the final cell"],
     ], true],
   ];
 
