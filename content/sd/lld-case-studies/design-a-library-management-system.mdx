@@ -1,0 +1,207 @@
+---
+title: "LLD Case Study: Design a Library Management System"
+track: sd
+module: lld-case-studies
+order: 6
+difficulty: medium
+estMinutes: 45
+prerequisites: ["sd/lld-case-studies/design-a-parking-lot"]
+tags: [lld, case-study, library, transactions, queues]
+type: case-study
+furtherReading:
+  - title: "PostgreSQL documentation: partial unique indexes"
+    url: https://www.postgresql.org/docs/current/indexes-partial.html
+---
+
+## The problem
+
+A library has two copies of the same edition. One can be on loan while the other is on the shelf. If both are out, a member can join a queue for whichever copy is returned first. A checkout desk therefore needs a barcode to record a loan and an edition ID to decide whose turn it is.
+
+## Requirements
+
+- A `Book` describes an edition. Every physical `Copy` has its own barcode and references one book. A `Member` has a stable ID.
+- `place_hold(member, book)` adds a member to the edition's first-in, first-out queue. A member can have one outstanding hold per edition. The head may claim any available copy. Holds in the sample stay active until claimed.
+- `checkout(member, barcode, today)` records a loan for a registered member and an available copy. If the queue is nonempty, only its head may check out that edition. A successful checkout consumes the matching hold and sets a due date 14 days after checkout.
+- `return_copy(loan_id)` closes that exact loan. A duplicate return is harmless, including after the same barcode has been checked out again.
+
+## Entities and ownership
+
+`Library` coordinates circulation and owns every mutation. Book and copy records are immutable. The member directory is a set of IDs in the demo. `Loan` records who borrowed a particular barcode, along with its due date. The active-loan index maps a barcode to its current loan ID, so eligibility requires a single lookup. The loan history retains the original record and serves as the source for looking up old returns. A loan is active exactly when the index points to its ID.
+
+<Diagram kind="mermaid" code={`flowchart TD
+  B["Book edition"] --> C["Physical copies"]
+  B --> H["FIFO hold queue"]
+  M["Member ID"] --> H
+  M --> L["Loan history"]
+  C --> L
+  C --> A["Current loan ID by barcode"]
+  A --> L`} caption="Holds attach to editions. Loans attach to individual copies." />
+
+A checkout validates the copy, validates the queue head, and records the loan before releasing the lock. It consumes the head's hold in that same critical section. Availability is derived from the active-loan index, which avoids keeping a separate status flag in sync. A return looks up the loan and clears the index only when that ID is still current. If the active loan has changed, the older return has no effect.
+
+## Worked example
+
+Copy C1 of the same edition is on loan to Ada. Bea and Cal queue in that order. When Ada returns C1, Bea has first claim. Once Bea checks out C1, the queue advances to Cal, who can claim the next available copy. In the program, C2 is also on loan during these steps.
+
+<ConceptWalkthrough
+  title="Return and claim a copy"
+  nodes={[
+    {id: "copy", label: "C1", x: 24, y: 25},
+    {id: "queue", label: "Queue", x: 50, y: 67},
+    {id: "loan", label: "Loan", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Two members wait", note: "Ada has C1. Bea is first in the edition queue and Cal is second.", active: ["copy", "queue"], values: {copy: "out", queue: "Bea, Cal", loan: "Ada"}, edges: [{from: "copy", to: "loan"}]},
+    {title: "Ada returns C1", note: "Ada's loan closes and C1 becomes available. Bea keeps first claim until she checks out a copy.", active: ["copy", "queue"], values: {copy: "in", queue: "Bea, Cal", loan: "closed"}, edges: [{from: "queue", to: "copy"}]},
+    {title: "Bea checks out C1", note: "The library records Bea's loan and removes Bea's hold. Cal now heads the edition queue.", active: ["queue", "loan"], values: {copy: "out", queue: "Cal", loan: "Bea"}, edges: [{from: "copy", to: "loan"}]},
+  ]}
+/>
+
+## The code
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections import deque
+from dataclasses import dataclass
+from datetime import date, timedelta
+from threading import Lock
+
+
+@dataclass(frozen=True)
+class Book:
+    id: str
+    title: str
+
+
+@dataclass(frozen=True)
+class Copy:
+    barcode: str
+    book_id: str
+
+
+@dataclass(frozen=True)
+class Loan:
+    id: int
+    barcode: str
+    member_id: str
+    due_on: date
+
+
+class Library:
+    def __init__(self, books, copies, member_ids):
+        self._books = {book.id: book for book in books}
+        self._copies = {}
+        for copy in copies:
+            if copy.book_id not in self._books or copy.barcode in self._copies:
+                raise ValueError("invalid book ID or duplicate barcode")
+            self._copies[copy.barcode] = copy
+        self._members = frozenset(member_ids)
+        self._holds = {book_id: deque() for book_id in self._books}
+        self._history = {}
+        self._active = {}
+        self._lock = Lock()
+
+    def _check_member(self, member_id):
+        if member_id not in self._members:
+            raise ValueError("unknown member")
+
+    def place_hold(self, member_id, book_id):
+        self._check_member(member_id)
+        with self._lock:
+            queue = self._holds[book_id]
+            if member_id in queue:
+                return False
+            queue.append(member_id)
+            return True
+
+    def checkout(self, member_id, barcode, today):
+        self._check_member(member_id)
+        with self._lock:
+            copy = self._copies[barcode]
+            queue = self._holds[copy.book_id]
+            if barcode in self._active:
+                raise ValueError("copy already on loan")
+            if queue and queue[0] != member_id:
+                raise ValueError("copy reserved for the first hold")
+            loan = Loan(len(self._history) + 1, barcode, member_id,
+                        today + timedelta(days=14))
+            self._history[loan.id] = loan
+            self._active[barcode] = loan.id
+            if queue:
+                queue.popleft()
+            return loan
+
+    def return_copy(self, loan_id):
+        with self._lock:
+            loan = self._history[loan_id]
+            if self._active.get(loan.barcode) != loan_id:
+                return False
+            del self._active[loan.barcode]
+            return True
+
+
+library = Library(
+    [Book("E1", "Tide Tables")],
+    [Copy("C1", "E1"), Copy("C2", "E1")],
+    ["Ada", "Bea", "Cal"],
+)
+today = date(2026, 4, 1)
+ada = library.checkout("Ada", "C1", today)
+second_copy = library.checkout("Ada", "C2", today)
+assert second_copy.id != ada.id
+assert library.place_hold("Bea", "E1")
+assert library.place_hold("Cal", "E1")
+assert not library.place_hold("Bea", "E1")
+assert library.return_copy(ada.id)
+
+try:
+    library.checkout("Cal", "C1", today)
+except ValueError as error:
+    assert str(error) == "copy reserved for the first hold"
+else:
+    raise AssertionError("Cal skipped Bea's hold")
+
+bea = library.checkout("Bea", "C1", today)
+assert bea.member_id == "Bea" and bea.due_on == date(2026, 4, 15)
+assert not library.return_copy(ada.id)
+try:
+    library.checkout("Cal", "C1", today)
+except ValueError as error:
+    assert str(error) == "copy already on loan"
+else:
+    raise AssertionError("a stale return reopened the copy")
+
+assert library.return_copy(bea.id)
+assert not library.return_copy(bea.id)
+assert library.checkout("Cal", "C1", today).member_id == "Cal"
+print("Library circulation checks passed")
+`} />
+
+With dictionary lookups and deque head operations, checkout and return are expected O(1), excluding lock waits. Duplicate detection during hold placement scans O(H) entries for H holds on that edition. Storage grows with the catalog, the outstanding holds, and the retained loan history.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing circulation state" rows={[
+  {option: "Edition-level holds", pros: "Any returned copy can satisfy the next member", cons: "A queue head who never collects can block an edition", chooseWhen: "Copies are interchangeable"},
+  {option: "Copy-level holds", pros: "Allows a member to reserve a specific item", cons: "A member may wait while another copy sits available", chooseWhen: "Copies have meaningful differences"},
+  {option: "Active-loan index", pros: "Fast availability and exact stale-return detection", cons: "Writes must keep history and the active index consistent", chooseWhen: "The desk needs frequent availability checks"},
+]} />
+
+## Failure modes and extensions
+
+- **Two desks claim the same copy.** Separately checking availability and creating a loan leaves a race. In one process the sample uses a lock. In persistent storage, put hold consumption and loan creation in one transaction. A unique partial index on barcode for open loans can enforce one active loan per copy. Serialize requests for the same edition queue as well, since two desks could claim different copies for the same hold.
+- **Checkout commits but the reply is lost.** A repeated barcode scan could receive “already on loan” with no receipt. Record a desk-supplied request ID and its original loan ID in the transaction. Return the loan on a matching retry and reject reuse of the ID for another checkout.
+- **The queue head never comes.** When adding pickup expiry, start the claim window when a copy becomes available for the member. Serialize expiry and checkout so both agree about who owns the hold at the deadline.
+- **Notifications fail.** Persist a notification intent with the circulation change, then deliver it independently. A failed email can retry without undoing a return or advancing the queue twice.
+
+## Exercises
+
+1. Add `cancel_hold(member, book)`. Place holds for four members, cancel the second, and assert that the survivors are served in original order. Compare a deque scan with the extra state needed for fast cancellation.
+2. Extend loans with a return date. Replay Ada's return after Bea checks out C1 and assert that Ada retains the original return date and Bea remains the current borrower.
+3. Two copies become available together and the hold queue is Bea, Cal, Diya. Design a pickup window for each available copy. Trace what happens when Bea's claim expires and Cal collects in the same minute, and state which transition needs to be atomic.
+
+## Quiz
+
+<Quiz id="sd-m28-library-management" tags={["lld", "library", "transactions"]} questions={[
+  {type: "mcq", q: "Which ID belongs in an edition-level hold?", options: ["A physical barcode", "The book edition ID", "The last loan ID"], answer: 1, explain: "An edition hold can be fulfilled by any available copy of that edition."},
+  {type: "predict", q: "Ada returns C1, Bea checks it out, and Ada's original return arrives again. What is the current loan?", options: ["Ada's loan", "No loan", "Bea's loan"], answer: 2, explain: "The active index points to Bea's loan ID, so Ada's return leaves it alone."},
+  {type: "mcq", q: "Which two changes must commit together when a member claims a held copy?", options: ["Create the loan and consume the hold", "Send an email and extend the loan period", "Edit the book record and remove the barcode"], answer: 0, explain: "An atomic update prevents the hold from disappearing without a loan and prevents a second checkout from using the same hold."},
+]} />
