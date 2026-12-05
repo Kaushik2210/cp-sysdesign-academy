@@ -1495,6 +1495,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/estimation/mistakes-and-presenting/", [
       ["Show when an assumption changes the fleet size", "Name the measurement that resolves the choice"],
     ], true],
+    ["/sd/estimation/numbers-every-engineer-should-know/", [
+      ["Separate round-trip cost from work when batching", "Identify what the batch saved"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
