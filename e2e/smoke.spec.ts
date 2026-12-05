@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("243");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("244");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 118 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 119 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1560,6 +1560,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/advanced-strings/palindromic-trees-eertrees/", [
       ["Count the palindromes ending in aabaa", "Count all suffixes at this endpoint"],
+    ], true],
+    ["/cp/contest-strategy/virtual-contests-and-time-triage/", [
+      ["Park an uncertain problem and return with a plan", "Minute 60: finish the revisit"],
     ], true],
   ];
 
