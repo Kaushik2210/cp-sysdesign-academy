@@ -1,0 +1,198 @@
+---
+title: "Design a Feature Store with Point-in-Time Correctness"
+track: sd
+module: ml-platform-case-studies
+order: 1
+difficulty: hard
+estMinutes: 55
+prerequisites: ["sd/queues-and-streaming/stream-processing-basics", "sd/databases-1/indexes-and-query-plans"]
+tags: [ml-platform, feature-store, event-time, data-leakage, case-study]
+type: case-study
+furtherReading:
+  - title: "Feast point-in-time joins and optional created-time filtering"
+    url: https://github.com/feast-dev/feast/blob/master/docs/getting-started/concepts/point-in-time-joins.md
+  - title: "Feast online and historical feature retrieval"
+    url: https://docs.feast.dev/getting-started/concepts/feature-retrieval
+---
+
+## Requirements
+
+A marketplace scores the risk of a return at checkout. Its model reads a merchant's recent order and cancellation counts. Analysts want to train on past checkouts, including the feature values that serving could have observed at those decisions. A merchant cancellation event can arrive hours after it happened. If a replay includes it in an earlier decision, offline accuracy can look better than live accuracy.
+
+- Serve one versioned vector per merchant at up to 12,000 peak reads/s. Target p99 of 15 ms for retrieval and 99.95% monthly successful reads, including explicit, policy-approved defaults.
+- Publish healthy streaming updates within two minutes for 99% of eligible events, measured from log acceptance to serving visibility. Track source delay separately from processing delay.
+- Build reproducible training sets for up to 180 days of decisions. Preserve every decision row and emit a missing reason when a required feature has no eligible value.
+- Support retries, corrections, compatible schema changes, and audited erasure. Model training and the return-label pipeline are separate services.
+
+## Worked estimates
+
+Assume 10 million active merchant keys across all supported feature views and 200 million source events/day. At 300 bytes/event, the source log grows by 60 GB/day or 10.8 TB over 180 days before compression and replication. Average input is about 2,315 events/s. Provision for roughly 11,600/s at a 5× peak, then load-test heavily skewed merchant keys.
+
+An average of 20 persisted vector revisions per key per day at 200 bytes each adds 40 GB/day or 7.2 TB over 180 days. This is a separate estimate for feature history and assumes coalescing within the freshness budget. The online store keeps one 200-byte vector per key per view version. For 10 million total keys in one active generation, entries use 2 GB of payload. Budget 12 GB for 2× key/storage overhead and three replicas; dual generations during migration double that to 24 GB. At 12,000 reads/s and 500 bytes each on the wire, responses are approximately 6 MB/s. A zonal failure in a three-zone region leaves each surviving zone responsible for roughly 6,000 reads/s under even load.
+
+A training run for 50 million decisions emits about 10 GB of vectors at 200 bytes each. Scans and shuffle dominate that write. A join that pairs every decision with every eligible revision before sorting can generate hundreds of millions of intermediate rows. Partition by event date for pruning, cluster by version and entity, and use a grouped temporal join or bounded time buckets with an explicit lookback. Measure the largest key's working set before sizing executors.
+
+## Contracts and time semantics
+
+Use a shared registry entry for the entity keys, output types, transformation artifact, event-time window, maximum feature age, and default policy. A feature event has an **event time**, the logical effective time of a snapshot, and an **availability time**, the first time that revision became eligible through the serving publication path. Raw ingestion time is tracked separately. A materializer that finishes late can make availability later than ingestion. Stamp visibility from the serving publication path, preserve original values during replication, and treat replicas that lag that path separately in parity checks.
+
+| Contract | Fields and guarantees |
+| --- | --- |
+| Source event | `event_id, merchant_id, event_at, ingested_at, kind`. Deduplicate source IDs, and quarantine conflicting payloads at the same ID. |
+| Feature revision | `view_version, entity_id, event_at, available_at, revision, value`. Append one immutable row per revision. The revision breaks ties at equal event and availability times. |
+| Decision | `decision_id, entity_id, decision_at, view_version, snapshot_id`. Capture the actual served version and snapshot ID, or the default reason, even when a replica is behind. |
+
+```json
+{
+  "path": "/v1/features:batchGet",
+  "request": {"view_version": "merchant_risk:v3", "entities": ["m42"]},
+  "response": {"view_version": "merchant_risk:v3", "rows": [
+    {"entity_id": "m42", "orders_24h": 21, "snapshot_id": "s81", "status": "fresh"}
+  ]}
+}
+```
+
+`POST /v1/training-datasets` takes a decision snapshot ID, a feature view version, an idempotency key, and an output destination. It returns a job ID. Its completed manifest pins input table snapshots, transformation digest, join policy, and missing-rate breakdown. Serving reads the current vector. Historical retrieval resolves each decision's cutoff. For an exact forensic replay, look up the logged snapshot ID or default reason directly.
+
+## Architecture
+
+<Diagram kind="mermaid" code={`flowchart LR
+  S["Checkout events"] --> L["Durable event log"]
+  L --> P["Streaming transforms"]
+  P --> W["Versioned publisher"]
+  W --> O["Online KV"]
+  W --> H["Offline revision history"]
+  O --> R["Feature API and model"]
+  R --> D["Decision and snapshot log"]
+  D --> J["Point-in-time join"]
+  H --> J
+  G["Feature registry"] --> P
+  G --> J
+  J --> M["Training data and manifest"]`} caption="The serving path reads one current record. Training joins each decision to the revision history at its cutoff." />
+
+Use a durable stream checkpoint and idempotent publication. Persist a revision and publication intent before materialization. Apply a compare-and-set on the online key using the ordered tuple `(event_at, available_at, revision)` and feed actual publication metadata back to history. Retries reconcile through revision IDs and the online publication log. Delay dataset publication until the relevant publication-log watermark has closed, and track outbox lag. A correction to an older event should trigger recomputation of affected recent windows. Inserting an old snapshot alone cannot repair an already published newer window.
+
+For a decision at time `t` and maximum age `A`, use the same entity and version, require `t - A <= event_at <= t` and `available_at <= t`, then pick the greatest eligible tuple. The maximum-age boundary is inclusive. In production, clocks need comparable precision and a recorded ordering token for ambiguous same-timestamp writes and reads. The demo assumes an unambiguous clock. Feast documents an event-time TTL relative to each decision timestamp and an optional created-time filter in its current guide. For this case study, the availability field has a stricter meaning tied to serving publication. [Feast point-in-time join guide](https://github.com/feast-dev/feast/blob/master/docs/getting-started/concepts/point-in-time-joins.md)
+
+The following is a reference SQL query for integer UTC minutes, with a 20-minute TTL. Index feature history starting with `(entity_id, view_version, event_minute)`. A warehouse implementation should inspect the physical plan on realistic decision cardinalities.
+
+```sql
+WITH eligible AS (
+  SELECT d.decision_id, f.value,
+         ROW_NUMBER() OVER (
+           PARTITION BY d.decision_id
+           ORDER BY f.event_minute DESC, f.available_minute DESC, f.revision DESC
+         ) AS rn
+  FROM decisions AS d
+  LEFT JOIN feature_history AS f
+    ON f.entity_id = d.entity_id
+   AND f.view_version = d.view_version
+   AND f.event_minute BETWEEN d.decision_minute - 20 AND d.decision_minute
+   AND f.available_minute <= d.decision_minute
+)
+SELECT decision_id, value FROM eligible WHERE rn = 1;
+```
+
+## Walk through a late correction
+
+<ConceptWalkthrough
+  title="What did checkout know?"
+  nodes={[
+    {id: "old", label: "Base", x: 24, y: 25},
+    {id: "cut", label: "Cutoff", x: 50, y: 67},
+    {id: "late", label: "Fix", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Publish the base value", note: "The minute-20 snapshot becomes visible at minute 21 with value 2.", active: ["old"], values: {old: "2"}},
+    {title: "Score at minute 24", note: "Only the base revision was available at the cutoff. The training row gets value 2.", active: ["old", "cut"], values: {old: "2", cut: "24"}, edges: [{from: "old", to: "cut"}]},
+    {title: "Apply the correction", note: "The corrected minute-20 value becomes visible at minute 27. A later checkout can see 3, and the minute-24 row still gets 2.", active: ["cut", "late"], values: {cut: "24", late: "3"}},
+  ]}
+/>
+
+## Python demo
+
+Run the block independently with Python 3. It uses in-memory SQLite so the tests exercise the actual SQL boundary and ordering rules. Integer times stand in for UTC timestamps and revision IDs are scoped to entity, view, and event time.
+
+<CodeRunner language="python" code={`import sqlite3
+
+db = sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE decisions (
+    decision_id TEXT PRIMARY KEY, entity_id TEXT NOT NULL,
+    view_version TEXT NOT NULL, decision_minute INTEGER NOT NULL
+);
+CREATE TABLE feature_history (
+    entity_id TEXT NOT NULL, view_version TEXT NOT NULL,
+    event_minute INTEGER NOT NULL, available_minute INTEGER NOT NULL,
+    revision INTEGER NOT NULL, value INTEGER NOT NULL,
+    PRIMARY KEY (entity_id, view_version, event_minute, revision)
+);
+""")
+db.executemany("INSERT INTO feature_history VALUES (?, ?, ?, ?, ?, ?)", [
+    ("m42", "v3", 20, 21, 1, 2),
+    ("m42", "v3", 20, 27, 2, 3),
+    ("m42", "v3", 20, 27, 3, 4),
+    ("m42", "v3", 23, 45, 1, 8),
+    ("m42", "v3", 29, 29, 1, 9),
+    ("m42", "v4", 22, 22, 1, 99),
+])
+db.executemany("INSERT INTO decisions VALUES (?, ?, ?, ?)", [
+    ("early", "m42", "v3", 20),
+    ("base", "m42", "v3", 24),
+    ("fix", "m42", "v3", 27),
+    ("boundary", "m42", "v3", 49),
+    ("expired", "m42", "v3", 50),
+    ("other", "missing", "v3", 30),
+    ("version", "m42", "v4", 24),
+])
+query = """
+WITH eligible AS (
+  SELECT d.decision_id, f.value,
+         ROW_NUMBER() OVER (
+           PARTITION BY d.decision_id
+           ORDER BY f.event_minute DESC, f.available_minute DESC, f.revision DESC
+         ) AS rn
+  FROM decisions AS d
+  LEFT JOIN feature_history AS f
+    ON f.entity_id = d.entity_id
+   AND f.view_version = d.view_version
+   AND f.event_minute BETWEEN d.decision_minute - 20 AND d.decision_minute
+   AND f.available_minute <= d.decision_minute
+)
+SELECT decision_id, value FROM eligible WHERE rn = 1;
+"""
+actual = dict(db.execute(query))
+expected = {
+    "early": None, "base": 2, "fix": 4, "boundary": 9,
+    "expired": None, "other": None, "version": 99,
+}
+assert actual == expected, actual
+db.close()
+print("7 point-in-time decisions passed:", actual)`} />
+
+## Failures and trade-offs
+
+| Failure | Detection and recovery |
+| --- | --- |
+| Backfill accidentally publishes future knowledge | Require a publication-log join and compare replayed snapshot IDs against sampled decisions. Quarantine the affected dataset version and regenerate its manifest. |
+| Online replica lags after a failover | Monitor visibility lag by zone. Use a bounded stale read only if the model contract allows it. Log the returned snapshot or default so replay can account for the choice. |
+| Hot merchant causes partition lag | Measure per-key lag. Salt event aggregation into partials when the aggregation is mergeable, then combine those partials before publishing the entity's vector. |
+| Registry update crosses an incompatible schema | Publish a new version, dual-materialize, check feature distributions and freshness, and pin each model to its compatible version. |
+| A subject's data is erased | Apply deletion to source-derived history, online keys, and dependent dataset manifests under the retention policy. Revoke affected reproducibility claims explicitly. |
+
+One canonical transformation applied across batch and streaming reduces semantic drift but binds both paths to its supported operators. Separate implementations can meet different runtime constraints and require parity tests on late, duplicated, and out-of-order events. Keeping every revision improves auditability and costs storage and join work. Logging the served snapshot ID gives stronger replay evidence for actual requests, while revision history also supports historical examples that predate prediction logging.
+
+## Interview prompts
+
+1. An event happens at minute 12, lands at 13, and is published at 19. Explain how a decision at 16 differs under ingestion-time and publication-time filtering.
+2. A correction to a 24-hour count arrives three hours late. Trace which snapshots need recomputation and when it is safe to advance the training watermark.
+3. The online store and publication log disagree after a crash. Specify how you would discover which snapshot each decision observed and repair history idempotently.
+
+## Quiz
+
+<Quiz id="sd-m26-feature-store" tags={["feature-store", "event-time"]} questions={[
+  {type: "mcq", q: "A feature is effective at 20 and visible at 27. Can a decision at 24 use it?", options: ["Yes, because 20 is earlier", "No, it was unavailable at 24", "Only after the label arrives"], answer: 1, explain: "Both event time and availability time must satisfy the cutoff."},
+  {type: "mcq", q: "What is the strongest evidence for replaying the exact result of a lagging replica?", options: ["Latest online value", "The raw event ingestion time", "The snapshot ID or default reason recorded on the decision"], answer: 2, explain: "The decision records what serving returned even when a replica lagged."},
+  {type: "mcq", q: "A snapshot at minute 29 is visible on time. With an inclusive TTL of 20, when is the last integer minute it is eligible?", options: ["49", "48", "50"], answer: 0, explain: "At 49 the age is exactly 20 minutes."},
+]} />
+
