@@ -1489,6 +1489,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/math-basics/primes-and-sieve/", [
       ["Stop trial division at the smaller factor boundary", "Conclude without testing eleven"],
     ], true],
+    ["/sd/estimation/estimator-calculator/", [
+      ["Carry an uncertain input through to a storage range", "Multiply both endpoints"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
