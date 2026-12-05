@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("237");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("238");
   });
 });
 
@@ -1542,6 +1542,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/lld-case-studies/design-a-library-management-system/", [
       ["Return and claim a copy", "Bea checks out C1"],
+    ], true],
+    ["/sd/lld-case-studies/design-an-expense-splitter/", [
+      ["From a shared receipt to a partial payment", "Record Ben's payment"],
     ], true],
   ];
 

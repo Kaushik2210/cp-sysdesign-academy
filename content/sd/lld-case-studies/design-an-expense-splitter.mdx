@@ -1,0 +1,214 @@
+---
+title: "LLD Case Study: Design an Expense Splitter"
+track: sd
+module: lld-case-studies
+order: 7
+difficulty: medium
+estMinutes: 45
+prerequisites: ["sd/lld-case-studies/design-a-vending-machine"]
+tags: [lld, case-study, expense-splitting, ledger, idempotency]
+type: case-study
+furtherReading:
+  - title: "Python documentation: decimal arithmetic and exact representation"
+    url: https://docs.python.org/3/library/decimal.html
+---
+
+## The problem
+
+Three friends share a receipt for 1,001 cents. The system must allocate every cent, show how much each person owes or should receive, and account for payments made after the trip. A useful design can rebuild those balances from the events that produced them.
+
+## Requirements and invariants
+
+- Each group has a fixed set of members and one currency. Store amounts as integer minor units, shown here as cents. The demo accepts amounts already converted to cents.
+- One member pays the entire expense. A nonempty subset of members shares it equally. The payer may be outside that subset.
+- Every expense allocates exactly the amount paid. Remainder cents go to participants in ascending member-ID order.
+- Record confirmed payments between group members. A payment can exceed the current net debt, which creates a credit in the opposite direction. A retry with the same event ID and same payload has no second effect. Reusing that ID for a different event raises an error.
+- Positive balances mean the group owes the member. Negative balances mean the member owes the group. The sum of all balances is always zero.
+
+## Model the ledger before the settlement plan
+
+An immutable `Expense` stores the payer, amount, and final shares. An immutable `Payment` stores the sender, recipient, and amount. The `GroupLedger` validates membership and enforces event identity. An expense credits the payer and debits each participant's share. A payment credits the sender's ledger balance and debits the recipient's because the recipient has now received some of what the group owed them.
+
+Use `divmod(amount, participant_count)` for an equal split. Add one cent to the first few shares until the remainder is exhausted. Persist the final shares so a later change in sorting or allocation rules cannot change history. The payment suggestion reads a balance snapshot, pairs a debtor with a creditor, and proposes the smaller outstanding amount. Each proposal zeros at least one balance. The suggestions only become ledger events when the group records a confirmed payment.
+
+<Diagram kind="mermaid" code={`flowchart TD
+  A["Receipt and participants"] --> B["Allocate integer shares"]
+  B --> C["Append expense"]
+  E["Confirmed payment"] --> F["Append payment"]
+  C --> L["Group ledger"]
+  F --> L
+  L --> S["Replay to member balances"]
+  S --> P["Suggest transfers"]`} caption="The ledger stores actual expenses and payments. Suggestions are computed from a snapshot." />
+
+## Worked example
+
+Ana pays 1,001 cents for Ana, Ben, and Cy. Their shares are 334, 334, and 333 cents. Ana's net credit is 667. Ben pays Ana 200 cents, which lowers his debt to 134 and Ana's credit to 467. Cy still owes 333. The two remaining suggestions match those debts to Ana's credit.
+
+<ConceptWalkthrough
+  title="From a shared receipt to a partial payment"
+  nodes={[
+    {id: "ana", label: "Ana", x: 24, y: 25},
+    {id: "ben", label: "Ben", x: 50, y: 67},
+    {id: "cy", label: "Cy", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Start at zero", note: "The group has no recorded expenses or payments. All balances are zero cents.", active: ["ana", "ben", "cy"], values: {ana: "0", ben: "0", cy: "0"}},
+    {title: "Post the receipt", note: "Ana receives a 1,001-cent credit for paying. Ana, Ben, and Cy are debited their shares of 334, 334, and 333 cents.", active: ["ana", "ben", "cy"], values: {ana: "+667", ben: "-334", cy: "-333"}},
+    {title: "Record Ben's payment", note: "Ben pays Ana 200 cents. His debt drops to 134 cents and Ana is still owed 467 cents. The three balances still sum to zero.", active: ["ben", "ana"], values: {ana: "+467", ben: "-134", cy: "-333"}, edges: [{from: "ben", to: "ana"}]},
+  ]}
+/>
+
+## The code
+
+<CodeRunner language="python" timeoutMs={30000} code={`from dataclasses import dataclass
+from threading import Lock
+
+
+@dataclass(frozen=True)
+class Expense:
+    payer: str
+    amount: int
+    shares: tuple
+
+
+@dataclass(frozen=True)
+class Payment:
+    sender: str
+    recipient: str
+    amount: int
+
+
+class GroupLedger:
+    def __init__(self, members):
+        self._members = frozenset(members)
+        self._events = {}
+        self._lock = Lock()
+
+    def _check_amount(self, amount):
+        if type(amount) is not int or amount <= 0:
+            raise ValueError("amount must be positive integer cents")
+
+    def _append(self, event_id, event):
+        with self._lock:
+            if event_id in self._events:
+                if self._events[event_id] != event:
+                    raise ValueError("event ID has a different payload")
+                return False
+            self._events[event_id] = event
+            return True
+
+    def add_expense(self, event_id, payer, amount, participants):
+        self._check_amount(amount)
+        people = sorted(participants)
+        unique = set(people)
+        if (payer not in self._members or not people
+                or len(unique) != len(people)
+                or not unique <= self._members):
+            raise ValueError("invalid payer or participant list")
+        base, extra = divmod(amount, len(people))
+        shares = tuple((person, base + int(index < extra))
+                       for index, person in enumerate(people))
+        return self._append(event_id, Expense(payer, amount, shares))
+
+    def record_payment(self, event_id, sender, recipient, amount):
+        self._check_amount(amount)
+        if (sender == recipient or sender not in self._members
+                or recipient not in self._members):
+            raise ValueError("payment needs two distinct group members")
+        return self._append(event_id, Payment(sender, recipient, amount))
+
+    def balances(self):
+        with self._lock:
+            events = tuple(self._events.values())
+        net = dict.fromkeys(self._members, 0)
+        for event in events:
+            if isinstance(event, Expense):
+                net[event.payer] += event.amount
+                for person, share in event.shares:
+                    net[person] -= share
+            else:
+                net[event.sender] += event.amount
+                net[event.recipient] -= event.amount
+        return net
+
+    def suggest_payments(self):
+        net = self.balances()
+        debtors = [[person, -net[person]] for person in sorted(net)
+                   if net[person] < 0]
+        creditors = [[person, net[person]] for person in sorted(net)
+                     if net[person] > 0]
+        suggestions = []
+        debtor_index = creditor_index = 0
+        while debtor_index < len(debtors) and creditor_index < len(creditors):
+            debtor, debt = debtors[debtor_index]
+            creditor, credit = creditors[creditor_index]
+            amount = min(debt, credit)
+            suggestions.append(Payment(debtor, creditor, amount))
+            debtors[debtor_index][1] -= amount
+            creditors[creditor_index][1] -= amount
+            if debt == amount:
+                debtor_index += 1
+            if credit == amount:
+                creditor_index += 1
+        return suggestions
+
+
+ledger = GroupLedger(["Ana", "Ben", "Cy"])
+assert ledger.add_expense("meal", "Ana", 1001, ["Cy", "Ben", "Ana"])
+assert not ledger.add_expense("meal", "Ana", 1001, ["Ana", "Ben", "Cy"])
+assert ledger.balances() == {"Ana": 667, "Ben": -334, "Cy": -333}
+assert ledger.record_payment("partial", "Ben", "Ana", 200)
+assert not ledger.record_payment("partial", "Ben", "Ana", 200)
+try:
+    ledger.record_payment("partial", "Ben", "Ana", 201)
+except ValueError:
+    pass
+else:
+    raise AssertionError("conflicting event ID was accepted")
+
+assert ledger.balances() == {"Ana": 467, "Ben": -134, "Cy": -333}
+plan = ledger.suggest_payments()
+assert plan == [Payment("Ben", "Ana", 134), Payment("Cy", "Ana", 333)]
+assert sum(ledger.balances().values()) == 0
+for index, payment in enumerate(plan):
+    assert ledger.record_payment("pay-" + str(index), payment.sender,
+                                 payment.recipient, payment.amount)
+assert ledger.balances() == {"Ana": 0, "Ben": 0, "Cy": 0}
+assert ledger.suggest_payments() == []
+
+gift = GroupLedger(["Ana", "Ben", "Cy"])
+assert gift.add_expense("ticket", "Ana", 1, ["Cy", "Ben"])
+assert gift.balances() == {"Ana": 1, "Ben": -1, "Cy": 0}
+print("Expense ledger checks passed")
+`} />
+
+Adding an expense sorts its P participants in O(P log P) time. Replay costs O(M + E + S), where M is member count, E is event count, and S is the total number of stored shares. Building a plan adds O(M log M) time for sorting and O(M) time for matching. With K nonzero balances, a nonempty plan uses at most K − 1 transfers because every step settles at least one balance and the last step settles two. The pairing order can still produce more transfers than an optimal plan.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing how to track balances" rows={[
+  {option: "Replay a recorded ledger", pros: "Auditable history and one source of truth", cons: "Reads get slower as old events accumulate", chooseWhen: "Groups have short histories"},
+  {option: "Ledger plus balance projection", pros: "Fast dashboard reads", cons: "Needs transactionally maintained balances or explicit read lag", chooseWhen: "Large groups read balances often"},
+  {option: "Pairwise debts", pros: "Shows who owes whom for each receipt", cons: "Can leave cycles and more individual debts to pay", chooseWhen: "People must reimburse original payers directly"},
+]} />
+
+## Failure modes and extensions
+
+- **A request succeeds but the response is lost.** Retry with the same group-scoped event ID. A durable store needs a uniqueness rule on that ID. Compare the canonical payload after a conflict so the application can distinguish a retry from a reused ID.
+- **An expense is entered incorrectly.** Append a reversal of the original credit and shares, then add the corrected expense under a fresh ID. A projected balance and its source event should commit together or support reliable replay after interruptions.
+- **A suggestion becomes stale.** Another receipt or payment may change the snapshot before a user acts. Recompute a draft plan after a group revision changes. If money has already moved, record the confirmed movement and let the resulting ledger determine the new balances.
+- **The same members repeatedly absorb remainder cents.** Stable ID ordering makes retries deterministic, but one member can pay many extra cents across tiny expenses. Rotating the starting position can spread the remainder. Keep the selected shares in the event so replays remain exact.
+
+## Exercises
+
+1. Implement a weighted split for weights 2, 2, and 1 over 103 cents. Allocate leftover cents by largest fractional remainder with member ID as the tie-breaker. Assert the resulting shares and their sum using integer arithmetic.
+2. Add signed reversal events. After Ben pays 200 cents, reverse the original meal and replace it with a 900-cent expense. Predict all three balances before running the code. Enforce that the meal can be reversed only once.
+3. Construct five nonzero balances for which matching in member-ID order takes four payments, but a different pairing takes three. Explain what a group gains by accepting a simple deterministic plan instead of searching all possible pairings.
+
+## Quiz
+
+<Quiz id="sd-m28-expense-splitter" tags={["lld", "ledger", "idempotency"]} questions={[
+  {type: "predict", q: "An expense of 1,001 cents is split across A, B, and C in ascending member-ID order. What are the shares?", options: ["333, 334, 334", "334, 334, 333", "333, 333, 333"], answer: 1, explain: "The base is 333 with two cents left. A and B each receive one extra cent."},
+  {type: "mcq", q: "Why save final shares with the expense?", options: ["To allow a new split policy to rewrite old balances", "To make every balance positive", "To replay the exact amounts originally posted"], answer: 2, explain: "Saving the allocation makes the history independent of later rounding or ordering policy changes."},
+  {type: "mcq", q: "A debtor pays 200 cents to a creditor. How do their ledger balances change?", options: ["The debtor increases by 200 and the creditor decreases by 200", "Both decrease by 200", "The debtor decreases by 200 and the creditor increases by 200"], answer: 0, explain: "The debtor owes less and the creditor is owed less, preserving the zero-sum invariant."},
+]} />
