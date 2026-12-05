@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("240");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("241");
   });
 });
 
@@ -1551,6 +1551,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/ml-platform-case-studies/design-a-point-in-time-feature-store/", [
       ["What did checkout know?", "Apply the correction"],
+    ], true],
+    ["/sd/ml-platform-case-studies/design-a-staged-model-deployment/", [
+      ["Healthy service, harmful forecast", "Restore stable routing"],
     ], true],
   ];
 

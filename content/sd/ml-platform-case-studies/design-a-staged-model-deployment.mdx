@@ -1,0 +1,220 @@
+---
+title: "Design a Staged Model Deployment with Delayed Labels and Rollback"
+track: sd
+module: ml-platform-case-studies
+order: 2
+difficulty: hard
+estMinutes: 55
+prerequisites: ["sd/observability/safe-deployments-canaries-and-feature-flags", "sd/queues-and-streaming/delivery-semantics-and-idempotency"]
+tags: [ml-platform, canary, delayed-labels, rollback, case-study]
+type: case-study
+furtherReading:
+  - title: "Amazon SageMaker deployment guardrails"
+    url: https://docs.aws.amazon.com/sagemaker/latest/dg/deployment-guardrails.html
+  - title: "Amazon SageMaker AutoRollbackConfig API"
+    url: https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_AutoRollbackConfig.html
+  - title: "Amazon SageMaker prediction and ground-truth merge"
+    url: https://docs.aws.amazon.com/sagemaker/latest/dg/model-monitor-model-quality-merge.html
+---
+
+## Requirements
+
+A logistics company offers a parcel lateness forecast. At dispatch, its API returns the probability that delivery will miss the promised deadline. The API is healthy within minutes of deploying a model, but a late or on-time label can take up to seven days to settle. You need to control both reliability risk and forecast quality throughout the launch.
+
+- Serve at 2,000 peak predictions/s, p99 under 80 ms, and 99.95% monthly availability. Log the desired and actual release, routing epoch, feature contract, prediction ID, and score used in the response.
+- Accept a release with a validated immutable artifact, feature contract, and signed approval. Progress through offline validation, shadow, 1%, 10%, 25%, and full traffic. Promotion at live stages needs both operational and mature quality evidence.
+- Revert new routing to a known-good release within 60 seconds at p99 from accepted rollback command to observed convergence at active routers. Keep stable capacity and compatible features available throughout the rollback window.
+- Evaluate by prediction-time cohort with same-stage concurrent control. Require overall and critical-segment quality gates for regions and carriers with enough observations. For this design, the forecast is informational, so both arms follow the same dispatch policy.
+
+## Worked estimates
+
+At 600 average predictions/s, traffic is 51.84 million predictions/day. A 1% canary assigns about 518,400 predictions/day before fallback and missing labels. If 20% belong to the evaluated shipping population, 103,680 per day are eligible. At 95% mature label coverage, about 98,500 per day are available for scoring. A carrier representing 0.5% of that population contributes only about 490 labeled canary predictions/day. If the gate needs 5,000 outcomes for that carrier, allow roughly 11 collection days plus seven days for the last cohort to mature. Repeated shipments on the same lane or account can reduce effective sample size. Use sample-size planning and clustered analysis where appropriate.
+
+Prediction records at 400 bytes each use 20.7 GB/day and 622 GB over 30 days before replication. Label records at 150 bytes each add up to 7.8 GB/day if every prediction receives an outcome. At 2,000 peak predictions/s and a measured sustainable rate of 100/s per instance under the latency budget, a stable fleet needs 20 healthy instances or 25 provisioned for 25% headroom relative to that minimum. This excludes extra zonal-failure capacity. A 100%-ready candidate beside stable means roughly 50 instances with the same headroom. A 5% shadow adds 100 peak model calls/s, plus routing overhead. Use a separate queue and capacity limits so shadow cannot exhaust live resources.
+
+## API and data contracts
+
+The control plane persists desired state using compare-and-set. An idempotency key returns the original result when the same command is retried, and a reused key with a different body is rejected. A stale expected epoch returns `409`. The command's acknowledgment and data-plane convergence are recorded separately.
+
+```json
+{
+  "path": "/v1/deployments/parcel-eta:rollback",
+  "request": {
+    "expected_epoch": 17,
+    "idempotency_key": "incident-741",
+    "reason": "candidate quality gate failed"
+  },
+  "response": {
+    "state": "rolling_back",
+    "routing_epoch": 18,
+    "candidate_weight": 0,
+    "stable_release": "eta-r41"
+  }
+}
+```
+
+| Record | Key and required fields |
+| --- | --- |
+| Release | `release_id` with model digest, image digest, pre/postprocessing digest, feature contract, and decision threshold |
+| Prediction | `prediction_id` with dispatch time, promised deadline, stage, assigned arm, actual release, score, slice keys, and fallback reason |
+| Outcome | `prediction_id, outcome_revision` with outcome event time, ingestion time, source, terminal status, and binary missed-deadline label |
+| Gate decision | `release_id, routing_epoch, stage, cohort_range, evaluation_snapshot` with maturity watermark, coverage, sample counts, bounds, and decision |
+
+Log assignment for the first eligible dispatch decision and reuse its prediction ID across retry paths. Keep label updates immutable. Consume the latest accepted label revision as of each evaluation snapshot, deduplicate deliveries, and audit later corrections. The stable join key is independent of the date the label was collected. SageMaker documents a similar prediction-to-label join using a captured inference or event identifier. [SageMaker ground-truth merge documentation](https://docs.aws.amazon.com/sagemaker/latest/dg/model-monitor-model-quality-merge.html)
+
+## Architecture and gates
+
+<Diagram kind="mermaid" code={`flowchart LR
+  G["Release registry"] --> C["Rollout controller"]
+  C --> R["Routers and epoch ACKs"]
+  R --> S["Warm stable fleet"]
+  R --> N["Candidate fleet"]
+  S --> P["Prediction and assignment log"]
+  N --> P
+  T["Delivery ledger"] --> L["Versioned outcome log"]
+  P --> E["Cohort evaluator"]
+  L --> E
+  E --> C
+  R --> A["Operational alerts"]
+  A --> C`} caption="Operational alerts can trigger rollback immediately. Quality decisions use matched outcomes and an explicit maturity watermark." />
+
+1. **Validate offline.** Replay recent time-sliced datasets and check artifact integrity, input-schema compatibility, load performance, calibration, and underrepresented segments.
+2. **Shadow.** Mirror sampled requests asynchronously. Compare feature failures, latency, output distributions, and scores on the same inputs. Drop shadow work when its queue fills. The stable response remains authoritative and shadow executions have no downstream side effects.
+3. **Canary and ramp.** Bucket by parcel ID using a rollout-specific salt. The candidate occupies a prefix of buckets, so an expansion preserves assignment for previously selected parcels. Use the 1%, 10%, and 25% live stages and label comparisons within a fixed stage window. Exclude shadow predictions from live gates. Where traffic can be correlated by merchant or route, cluster confidence intervals at that level. Keep a concurrent stable arm until the final promotion.
+4. **Observe on two clocks.** Within minutes, gate latency, errors, missing features, fallback rate, and prediction-log completeness. Later, require a source watermark covering the evaluation window plus the outcome-settlement interval. A seven-day-old row can still lack a usable label. Require at least 95% matched labels per arm, a bounded difference in coverage across arms, and minimum counts per required slice. Reconcile uncovered outcomes and assess whether missingness depends on the label or arm. Hold promotion when the data cannot support the claim.
+5. **Promote or revert.** For probability quality use Brier loss, the mean squared difference between the returned probability and the binary outcome. Predeclare a noninferiority margin such as +0.01 on candidate-minus-stable loss and require the upper confidence bound below it. A lower confidence bound above the margin supports quality rollback. An interval spanning the margin calls for more evidence. Use prespecified checkpoints or sequential bounds, and plan slice guardrails before rollout.
+
+Report assigned-arm results including fallbacks, since the user experienced those scores. Report a separate diagnostic by actual release and alert on excess fallbacks. The exporter records requests that returned an error in the operational denominator. When a label depends on treatment, for example if a risky shipment gets rerouted only in the candidate arm, the experiment estimates the effect of the combined forecast and dispatch policy. A pure forecast comparison needs a paired shadow evaluation under a fixed policy or an explicitly designed experiment.
+
+## Walk through a rollback
+
+<ConceptWalkthrough
+  title="Healthy service, harmful forecast"
+  nodes={[
+    {id: "live", label: "Canary", x: 24, y: 25},
+    {id: "gate", label: "Labels", x: 50, y: 67},
+    {id: "safe", label: "Stable", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Start at one percent", note: "Operational metrics are green after 30 minutes. The controller keeps the candidate at one percent through the settlement window.", active: ["live"], values: {live: "1%"}},
+    {title: "Close the cohort", note: "Both arms have enough matched labels. Candidate loss exceeds the permitted margin with the required confidence.", active: ["live", "gate"], values: {gate: "Breach"}, edges: [{from: "live", to: "gate"}]},
+    {title: "Restore stable routing", note: "The controller publishes a newer epoch with zero candidate weight. Router acknowledgments and actual release telemetry confirm convergence.", active: ["gate", "safe"], values: {safe: "100%"}, edges: [{from: "gate", to: "safe"}]},
+  ]}
+/>
+
+A rollback switches the entire release tuple, including preprocessing and compatible feature version. A router applies only increasing epochs, acknowledges application, and rejects expired routing leases. A router that cannot refresh its lease drains from the load balancer. Check synthetic requests and real release counts before marking rollback complete. Bound in-flight work with request deadlines. An emergency operator command and an automated alarm use the same epoch mechanism. A stale promotion worker cannot undo a newer rollback. Keep compatible stable artifacts and warm capacity through the delayed-label observation period after promotion. AWS documents alarm-triggered rollback during an endpoint deployment. The controller here deliberately retains its own rollback capability across a longer quality window. [SageMaker AutoRollbackConfig](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_AutoRollbackConfig.html)
+
+## Python demo
+
+Run with Python 3 and no service dependencies. The fixtures represent one fixed stage and use a simplified point-estimate gate to make each state deterministic. Production promotion uses the uncertainty bounds and segment checks described above. The test harness models the routing epoch and write conflict in one process.
+
+<CodeRunner language="python" code={`from dataclasses import dataclass
+from math import isclose
+
+
+@dataclass(frozen=True)
+class Prediction:
+    key: str
+    arm: str
+    day: int
+    score: float
+
+
+def evaluate(predictions, labels, closed_day, operational_ok):
+    if not operational_ok:
+        return "rollback", None
+    cohort = {arm: [] for arm in ("stable", "candidate")}
+    for prediction in predictions:
+        if prediction.day + 7 <= closed_day:
+            cohort[prediction.arm].append(prediction)
+
+    coverage, losses = {}, {}
+    for arm, rows in cohort.items():
+        matched = [row for row in rows if row.key in labels]
+        if not rows or len(matched) < 2:
+            return "hold", None
+        coverage[arm] = len(matched) / len(rows)
+        losses[arm] = sum(
+            (row.score - labels[row.key]) ** 2 for row in matched
+        ) / len(matched)
+
+    if min(coverage.values()) < 0.95:
+        return "hold", None
+    if abs(coverage["candidate"] - coverage["stable"]) > 0.02:
+        return "hold", None
+
+    difference = losses["candidate"] - losses["stable"]
+    return ("rollback" if difference > 0.01 else "promote"), difference
+
+
+@dataclass
+class Route:
+    epoch: int
+    candidate_percent: int
+
+    def update(self, expected_epoch, candidate_percent):
+        if expected_epoch != self.epoch:
+            return False
+        self.epoch += 1
+        self.candidate_percent = candidate_percent
+        return True
+
+
+def main():
+    predictions = [
+        Prediction("s0", "stable", 0, 0.1),
+        Prediction("s1", "stable", 0, 0.9),
+        Prediction("c0", "candidate", 0, 0.4),
+        Prediction("c1", "candidate", 0, 0.6),
+        Prediction("future", "candidate", 3, 0.0),
+    ]
+    labels = {"s0": 0, "s1": 1, "c0": 0, "c1": 1, "future": 1}
+
+    assert evaluate(predictions, labels, 6, True) == ("hold", None)
+    assert evaluate(predictions, labels, 6, False) == ("rollback", None)
+    missing = {key: value for key, value in labels.items() if key != "c0"}
+    assert evaluate(predictions, missing, 7, True) == ("hold", None)
+    action, difference = evaluate(predictions, labels, 7, True)
+    assert action == "rollback" and isclose(difference, 0.15)
+    healthy = [
+        Prediction(row.key, row.arm, row.day, float(labels[row.key]))
+        for row in predictions
+    ]
+    assert evaluate(healthy, labels, 7, True) == ("promote", 0.0)
+
+    route = Route(epoch=17, candidate_percent=1)
+    assert route.update(expected_epoch=17, candidate_percent=0)
+    assert not route.update(expected_epoch=17, candidate_percent=10)
+    assert (route.epoch, route.candidate_percent) == (18, 0)
+    print("8 rollout checks passed; mature loss delta:", round(difference, 2))
+
+
+if __name__ == "__main__":
+    main()`} />
+
+## Failures and trade-offs
+
+| Scenario | Response |
+| --- | --- |
+| Candidate passes latency checks and drifts in a small carrier segment | Freeze or revert traffic using the prespecified slice gate. Widen the observation window or run a separately planned segment experiment when volume is insufficient. |
+| Outcome feed stalls in one region | Hold quality promotion. Page on the regional source watermark, compare per-arm coverage, and replay source events idempotently after recovery. |
+| Rollback leaves a router on the old epoch | Drain the router at lease expiry, verify ready-router acknowledgments, and use model-version telemetry to identify any residual traffic. |
+| Stable model cannot read today's features | Switch the full compatible release tuple. Retain stable materialization and exercise it at load during ramp. |
+| Telemetry is missing during a ramp | Pause on stale gates. If observability loss persists past the operational safety timeout, revert with the independent rollback path. |
+
+A long-lived stable pool makes rollback fast and increases capacity cost. A cold pool saves compute but makes the recovery target depend on image pulls, model loading, and cache warmup. Smaller canaries limit harm and increase the time to learn rare outcomes. Shadowing can collect paired forecasts efficiently under the stable policy, while a live canary captures the user-visible behavior of the candidate and its fallbacks.
+
+## Interview prompts
+
+1. Recalculate the observation window if carrier traffic halves and label coverage drops to 90%. Explain which gate prevents a launch even after enough outcomes arrive.
+2. A promotion command and an emergency rollback race in separate regions. Specify the allowed ordering and how you measure convergence.
+3. How would the evaluation change if the forecast triggered a carrier change? State which outcome is affected and what each experimental arm represents.
+
+## Quiz
+
+<Quiz id="sd-m26-model-rollout" tags={["canary", "delayed-labels"]} questions={[
+  {type: "mcq", q: "The 1% canary passes latency and errors after 30 minutes. What does the rollout controller know?", options: ["Seven-day quality is proven", "The operational gate passed and the quality gate is pending", "The candidate can skip the concurrent control"], answer: 1, explain: "The service signals arrive within minutes. The quality estimate needs mature labels."},
+  {type: "mcq", q: "Which action prevents a stale promotion from overriding rollback?", options: ["Reusing the old epoch", "Waiting for labels to arrive", "Conditioning each update on the expected epoch and applying only newer epochs"], answer: 2, explain: "A committed rollback advances the epoch, so the stale promotion fails its write condition."},
+  {type: "mcq", q: "A cohort is seven days old but label coverage is only 80% in the candidate arm. What should happen?", options: ["Hold and reconcile missingness", "Count missing labels as on time", "Compare only the labels that happened to arrive"], answer: 0, explain: "The age threshold allows evaluation, while the coverage gate protects the comparison."},
+]} />
+
