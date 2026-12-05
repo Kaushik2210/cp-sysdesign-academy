@@ -1474,6 +1474,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/recursion-and-bitmasks/recursion-and-call-stack/", [
       ["Reuse one recursive result when squaring a power", "Multiply once more for the odd exponent"],
     ], true],
+    ["/cp/math-basics/combinatorics-basics/", [
+      ["Remove the overcount from identical letters", "Divide into equally sized groups"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
