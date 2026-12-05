@@ -1,0 +1,125 @@
+---
+title: "Design a Distributed Log Search Pipeline"
+track: sd
+module: data-serving-case-studies
+order: 2
+difficulty: hard
+estMinutes: 40
+prerequisites: ["sd/search-systems/inverted-indexes-and-text-analysis","sd/observability/logs-metrics-and-traces"]
+tags: ["logs","search","object-storage"]
+type: case-study
+furtherReading:
+  - title: "Grafana, Loki overview"
+    url: https://grafana.com/docs/loki/latest/get-started/overview/
+---
+
+## Requirements and estimates
+
+Search recent error logs by time, deployment, and literal text. Show whether results are complete. Limit storage and scan work per tenant. The service redacts classified fields before persistence, maintains seven days of searchable data, and targets two-second p95 for selective recent queries. Disable cross-tenant queries by default.
+
+A fleet producing 50,000 records/s at 400 bytes creates 20 MB/s, or 1.728 TB/day uncompressed. At an assumed 4:1 compression ratio, seven days occupy about 3.024 TB before replicas and index overhead. A ten-minute unfiltered search spans about 12 GB raw. A 1% stream selector cuts the expected candidate bytes to 120 MB raw only if those streams account for 1% of the traffic.
+
+## API and schema
+
+| Endpoint | Contract |
+| --- | --- |
+| POST /logs | Accept a bounded batch with event ID, time, stable labels and redacted body. Return a durable offset after admission. |
+| POST /search | Authorize the tenant, require a time range and limit, and return a cursor and completeness flag. |
+| GET /search/jobs/{id} | Poll an approved background scan that exceeds the interactive budget. |
+
+Partition intake by tenant and stream. Chunk metadata records tenant, stable labels, event-time bounds, checksum and object key. Keep request identifiers as fields rather than stream labels. A cursor pins a query snapshot and descending (event time, event ID) boundary; bind it to the tenant and query.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  A[Collectors] --> I[Intake]
+  I --> L[Durable queue]
+  L --> W[Chunk writers]
+  W --> O[Object store]
+  W --> C[Catalog]
+  C --> Q[Query workers]
+  O --> Q
+  Q --> F[Merge and paginate]`} />
+
+## Failures and trade-offs
+
+| Choice | Benefit | Trade-off |
+| --- | --- | --- |
+| Index stable labels only | Small catalog and cheap writes | Selectors must prune chunks before body scans |
+| Index selected body fields | Speeds repeated diagnostic queries | Index storage and lag increase |
+| Offer partial results explicitly | Useful under a budget or missing shard | Clients must handle incomplete results separately |
+
+Publish the catalog after the chunk is durable. Replay idempotent chunk writes after a crash. Include recent committed buffers if the freshness contract requires them, deduplicating by event ID against persisted chunks. An object read failure or byte-budget exhaustion sets the completeness flag to false. Keep retention and authorization in the query path so delayed object deletion cannot extend visibility.
+
+## Animated walkthrough
+
+<ConceptWalkthrough
+  title="Prune chunks before searching message bodies"
+  nodes={[
+  {"id":"n0","label":"Catalog","x":24,"y":25},
+  {"id":"n1","label":"Query","x":50,"y":67},
+  {"id":"n2","label":"Object scan","x":76,"y":25},
+  ]}
+  frames={[
+  {"title":"Filter the catalog by tenant and time","note":"Look up the target tenant and keep chunks whose time spans intersect the request.","values":{"n0":"time bounds","n1":"keep 3","n2":"pending"},"active":["n0"]},
+  {"title":"Drop an unrelated stream","note":"A service selector eliminates two catalog matches, leaving one candidate chunk.","values":{"n0":"stable label","n1":"keep 1","n2":"read 1"},"active":["n0","n1"]},
+  {"title":"Scan under the byte budget","note":"Consume the surviving chunk and filter the records. If a later candidate cannot fit the budget, mark the response partial.","values":{"n0":"pruned","n1":"explicit flag","n2":"scan budget"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Run and verify
+
+<CodeRunner language="python" code={`from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Chunk:
+    tenant: str
+    service: str
+    rows: tuple
+    bytes: int
+
+def search(chunks, tenant, service, start, stop, token, budget):
+    matches, used, complete = {}, 0, True
+    for c in chunks:
+        if (c.tenant, c.service) != (tenant, service):
+            continue
+        times = [row[0] for row in c.rows]  # Supplied by catalog metadata in production.
+        if max(times) < start or min(times) >= stop:
+            continue
+        if used + c.bytes > budget:
+            complete = False
+            continue
+        used += c.bytes
+        for ts, event_id, body in c.rows:
+            if start <= ts < stop and token in body:
+                matches[event_id] = (ts, event_id, body)
+    return sorted(matches.values(), reverse=True), used, complete
+
+chunks = [
+    Chunk("a","api",((12,"A","error"),(15,"B","normal")),50),
+    Chunk("b","api",((16,"C","error"),),900),
+    Chunk("a","worker",((17,"D","error"),),900),
+    Chunk("a","api",((12,"A","error"),(18,"E","error")),60),
+    Chunk("a","api",((30,"F","error"),),400),
+]
+rows, used, complete = search(chunks,"a","api",10,20,"error",200)
+assert [row[1] for row in rows] == ["E","A"] and used == 110 and complete
+rows, used, complete = search(chunks,"a","api",10,20,"error",50)
+assert [row[1] for row in rows] == ["A"] and used == 50 and not complete
+print("Verified catalog pruning, tenant isolation, deduplication and budget status.")
+`} />
+
+## Scope of the model
+
+The demo scans one snapshot, with nonempty chunks and stable, identical contents per event ID. A production coordinator streams results, bounds its merge heap, and applies an explicit pagination policy to partial scans.
+
+## Practice
+
+1. Estimate byte savings when a selector keeps 2% of bytes rather than 2% of streams.
+2. Trace a retry after object upload succeeds and catalog insertion fails.
+3. Design stable pagination when two records have the same timestamp.
+
+## Quiz
+
+<Quiz id="sd-design-a-log-search-pipeline" tags={["logs","search","object-storage"]} questions={[
+  {"type":"mcq","q":"What should an exhausted scan budget change?","options":["The completeness flag","The event timestamp","The tenant identifier"],"answer":0,"explain":"A partial result has a different contract from a complete search."},
+  {"type":"mcq","q":"Where should request IDs normally live?","options":["Inside records","In every stream label","In the tenant partition key"],"answer":0,"explain":"Unbounded label values fragment the streams."},
+]} />
