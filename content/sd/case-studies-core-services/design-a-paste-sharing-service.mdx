@@ -1,0 +1,146 @@
+---
+title: "Case Study: Design a Paste Sharing Service"
+track: sd
+module: case-studies-core-services
+order: 19
+difficulty: hard
+estMinutes: 42
+prerequisites: [sd/case-studies-core-services/design-a-url-shortener, sd/storage/blob-stores]
+tags: [case-study, object-storage, retention, caching]
+type: case-study
+furtherReading:
+  - title: "Amazon S3 documentation, Managing the lifecycle of objects"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lifecycle-mgmt.html
+---
+
+## Requirements
+
+Build a service where someone submits plain text up to 256 KiB and receives a shareable opaque ID. A paste can be public, unlisted, or restricted to its owner. Readers see an immutable body until the paste expires or the owner deletes it. An unlisted link limits discovery, while private paste reads require authorization. Shared links can be forwarded.
+
+Set a 150 ms p95 target for successful reads of small pastes in the primary region, measured from the gateway. Make expiration visible to readers at the deadline. Physical cleanup can be asynchronous with a separately measured lag target. Full-text search, editing, and permanent retention are out of scope for this design.
+
+## Estimate the dominant costs
+
+Suppose there are one million creations and ten million reads daily, with a mean body of 8 KiB. Creations average about 11.6/s and reads average about 116/s. At a peak factor of five, plan for about 58 writes/s and 579 reads/s. Payload-only write volume is 8.192 GB/day in decimal units. Keeping every paste for seven days requires about 57.3 GB of raw bodies at steady state, before object metadata, replicas, versions, and retained backups.
+
+Reads send 81.92 GB/day to clients under the same mean body size. A 90% **byte** hit ratio on the eligible public traffic would reduce origin body reads for that traffic by 90%. If half the requested bytes are private, and all private reads go to origin, the total origin budget is 45.056 GB/day before fill traffic and retries.
+
+## API and schema
+
+| Endpoint | Contract |
+| --- | --- |
+| `POST /pastes` | Accept body, visibility, and expiry duration. Scope the creation idempotency key by owner, retaining its request hash and result for a documented retry window. |
+| `GET /pastes/{id}` | Return typed metadata and text. Authorize before returning the body. Use a generic unavailable response where existence itself is sensitive. |
+| `DELETE /pastes/{id}` | Require an authorized owner and idempotently mark the row deleted. Return success for repeats from that owner. |
+
+A primary key on paste ID leads to metadata with owner ID, visibility, object key, creation time, expiration time, and state. Index expiry jobs by scheduled time and partition them across workers. Keep the body in object storage unless an observed size distribution or operational constraint favors inline storage. Use unique object keys so a retry or concurrent job cannot overwrite the body of a published paste.
+
+## Architecture
+
+<Diagram kind="mermaid" caption="Separate authoritative visibility from body storage and cleanup" code={`flowchart LR
+  C[Client] --> G[Gateway]
+  G --> R[Read and write service]
+  R --> M[Paste metadata]
+  R --> B[Private object store]
+  M --> Q[Cleanup queue]
+  Q --> J[Cleanup worker]
+  J --> B`} />
+
+The writer reserves an ID with a pending row, uploads the body, and then commits visibility by conditionally changing pending to ready. A cleanup worker checks pending rows past their creation deadline and reconciles incomplete uploads. Readers require ready state, a valid authorization decision, and an expiry strictly in the future.
+
+A revision field lets delete operations reject a stale publication attempt. Keep the object store private and serve private bodies through a trusted path. A long-lived signed URL bypasses an immediate metadata revocation check, so use the trusted serving path when the product promises immediate revocation.
+
+## Trace the read deadline
+
+<ConceptWalkthrough
+  title="Expire the read before cleaning up the body"
+  nodes={[
+    {id: "metadata", label: "Metadata", x: 24, y: 25},
+    {id: "reader", label: "Read gate", x: 50, y: 67},
+    {id: "body", label: "Body", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Serve before the deadline", note: "At second 99 the ready paste is visible. Its expiry is second 100, and the body exists.", active: ["metadata", "reader"], values: {metadata: "expiry 100", reader: "99: allow", body: "present"}},
+    {title: "Reject at the deadline", note: "At second 100 the read gate rejects the paste using metadata. The body can still be present because physical deletion has its own schedule.", active: ["metadata", "reader"], values: {metadata: "expired", reader: "100: deny", body: "present"}},
+    {title: "Clean up storage separately", note: "At second 130 the cleanup worker deletes the body. A reader would already have been denied for 30 seconds.", active: ["body"], values: {metadata: "expired", reader: "still denied", body: "deleted"}},
+  ]}
+/>
+
+If public responses can be cached, keep their TTL within the remaining visibility interval. For an immediate deletion promise, require a fresh decision before serving bytes or use an explicitly bounded revocation policy. Purging caches is an additional path with measurable lag. Ensure user text renders as text and cap body size before storage.
+
+## Run the state transition
+
+<CodeRunner language="python" code={`from dataclasses import dataclass
+
+@dataclass
+class Paste:
+    owner: str
+    expires_at: int
+    private: bool
+    ready: bool = False
+    deleted: bool = False
+    body: str | None = None
+
+    def publish(self, body):
+        if self.deleted or self.ready:
+            return False
+        self.body = body
+        self.ready = True
+        return True
+
+    def read(self, viewer, now):
+        if not self.ready or self.deleted or now >= self.expires_at:
+            return None
+        if self.private and viewer != self.owner:
+            return None
+        return self.body
+
+    def cleanup(self, now):
+        if self.deleted or now >= self.expires_at:
+            self.body = None
+
+p = Paste("ada", 100, False)
+assert p.read(None, 99) is None
+assert p.publish("hello")
+assert p.read(None, 99) == "hello"
+assert p.read(None, 100) is None and p.body == "hello"
+p.cleanup(130)
+assert p.body is None
+
+private = Paste("ada", 400, True)
+assert private.publish("secret")
+assert private.read("bob", 0) is None
+assert private.read("ada", 0) == "secret"
+private.deleted = True
+assert private.read("ada", 0) is None
+private.cleanup(0)
+assert private.body is None
+assert not private.publish("late retry")
+print("Publication, access, expiry and cleanup checks passed")
+`} />
+
+## Failure modes and trade-offs
+
+| Choice | Benefit | Failure to design for |
+| --- | --- | --- |
+| Inline body and metadata in one transaction | Simple atomic publication | Larger rows complicate metadata reads, backups, and retention. |
+| Separate object store and metadata | Lightweight routing and independent body lifecycle | An interrupted write can leave a pending row or an orphan object. |
+| Gate visibility on every read | Clear expiry and revocation semantics | Metadata outage affects reads. Fail closed for private content and measure the impact. |
+| Public cache with a bounded lifetime | Reduces repeated transfers for popular pastes | Earlier deletion may stay visible until cached results are invalidated or expire. State the policy explicitly. |
+
+Monitor stale pending rows, orphan body estimates, expiry-to-deletion lag, and reads denied during authorization outages. A failed cleanup should retry and produce alerts if lag grows. Object lifecycle rules can remove old bodies as a safety net, with the metadata deadline governing application visibility. Include backups and noncurrent versions when stating a physical deletion policy.
+
+## Practice
+
+1. **Choose a storage split.** If 95% of bodies are below 512 bytes, decide whether to inline small bodies. Sketch how a single read endpoint returns a consistent result for inline and external storage.
+2. **Trace a partial write.** Crash just after upload and before publication. Find the row and object states after retry and after pending cleanup.
+3. **Review the deletion promise.** Explain how a 24-hour public cache TTL changes the product contract when a paste expires in 20 minutes. Derive the maximum acceptable TTL.
+
+## Quiz
+
+<Quiz id="sd-paste-service" tags={["case-study", "storage", "retention"]} questions={[
+  {type: "mcq", q: "At the advertised expiry deadline, what decides whether a read is allowed?", options: ["Whether body cleanup has run", "The authoritative metadata visibility check", "Whether the ID has been indexed"], answer: 1, explain: "Cleanup can lag without extending public visibility when the read path checks the deadline."},
+  {type: "mcq", q: "Why retain a pending state before attaching a body?", options: ["It hides metadata while upload is incomplete", "It avoids needing unique IDs", "It ensures a network upload cannot fail"], answer: 0, explain: "Readers see only ready rows, and old pending rows can be reconciled."},
+  {type: "mcq", q: "Which figure determines origin body bandwidth on a cacheable read path?", options: ["The byte hit ratio", "The number of worker processes alone", "The count of sorted IDs"], answer: 0, explain: "A few large misses can dominate origin bytes even with high request hit rates."},
+]} />
+

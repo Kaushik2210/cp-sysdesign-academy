@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("230");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("231");
   });
 });
 
@@ -1521,6 +1521,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/computational-geometry/closest-pair/", [
       ["Find an improving pair inside the median strip", "Tighten the squared-distance bound"],
+    ], true],
+    ["/sd/case-studies-core-services/design-a-paste-sharing-service/", [
+      ["Expire the read before cleaning up the body", "Clean up storage separately"],
     ], true],
   ];
 
