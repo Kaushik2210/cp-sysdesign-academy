@@ -1658,8 +1658,12 @@ test("problem ladder links each rating band to practice and lessons", async ({ p
   await expect(band.getByRole("link", { name: "Xenia and Tree" })).toHaveAttribute(
     "href", "https://codeforces.com/problemset/problem/342/E",
   );
-  await band.getByRole("listitem").filter({ hasText: "Xenia and Tree" }).locator("summary").click();
-  await expect(band.getByRole("link", { name: "Review the lesson for Xenia and Tree" })).toHaveAttribute(
+  const row = band.getByRole("listitem").filter({ hasText: "Xenia and Tree" });
+  const cue = row.locator("summary");
+  await expect(cue).toHaveAccessibleName("Practice cue for Xenia and Tree");
+  await cue.focus();
+  await page.keyboard.press("Enter");
+  await expect(row.getByRole("link", { name: /Centroid decomposition/i })).toHaveAttribute(
     "href", /\/cp\/trees\/centroid-decomposition\/$/,
   );
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);

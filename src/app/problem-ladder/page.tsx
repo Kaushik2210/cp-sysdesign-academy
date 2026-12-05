@@ -49,10 +49,12 @@ export default function ProblemLadderPage() {
                     <span className="font-mono text-sm text-muted-fg">{contest}{index} · {rating}</span>
                   </div>
                   <details className="text-sm text-muted-fg">
-                    <summary className="min-h-11 cursor-pointer py-3">Practice cue</summary>
+                    <summary className="min-h-11 cursor-pointer py-3">
+                      Practice cue<span className="sr-only"> for {title}</span>
+                    </summary>
                     <p>{focus}</p>
                     {lesson && (
-                      <Link href={lesson.href} aria-label={"Review the lesson for " + title} className="inline-flex min-h-11 items-center text-accent underline underline-offset-4">
+                      <Link href={lesson.href} className="inline-flex min-h-11 items-center text-accent underline underline-offset-4">
                         {lesson.title}
                       </Link>
                     )}
