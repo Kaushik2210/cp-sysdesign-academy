@@ -1507,6 +1507,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/complexity-analysis/estimating-from-constraints/", [
       ["Bound sum-of-squares work using both constraints", "Check that the tighter bound is attainable"],
     ], true],
+    ["/cp/complexity-analysis/space-complexity/", [
+      ["Calculate the memory budget for rolling rows", "Check what the output needs"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
