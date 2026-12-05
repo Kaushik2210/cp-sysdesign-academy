@@ -1,0 +1,175 @@
+---
+title: "LLD Case Study: Design Tic-Tac-Toe Game Rules"
+track: sd
+module: lld-case-studies
+order: 10
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/lld-case-studies/design-a-vending-machine"]
+tags: [lld, case-study, tic-tac-toe, state-machine, game-rules]
+type: case-study
+furtherReading:
+  - title: "Harvard CS50 AI, Tic-Tac-Toe problem specification"
+    url: https://cs50.harvard.edu/ai/projects/0/tictactoe/
+---
+
+## The problem
+
+A classroom scoreboard receives moves from two controllers. It needs one rules engine to decide which move counts, whose turn follows, and whether the game has ended. The same engine can serve a terminal program or a graphical client.
+
+## Requirements
+
+- Start with an empty 3 × 3 board. X starts, then X and O alternate.
+- Accept a move only for the current mark, within the board, and on an empty square. An invalid move leaves the board and turn untouched.
+- Win with a full row, column, or diagonal. If the last empty square fills without a win, declare a draw.
+- Make terminal states permanent for that game. Use one game instance per match and assume sequential calls in the demo.
+
+## Model and API
+
+`Game` owns the board and the current turn. An accepted move marks one square, checks for a win, then checks for a draw. If neither applies, it switches the turn. A winning line must include the newly marked square because the previous state had no winning line.
+
+<Diagram kind="mermaid" code={`stateDiagram-v2
+  state "X to move" as XTurn
+  state "O to move" as OTurn
+  state "X wins" as XWins
+  state "O wins" as OWins
+  [*] --> XTurn
+  XTurn --> OTurn: Legal move, game continues
+  OTurn --> XTurn: Legal move, game continues
+  XTurn --> XWins: Three X marks
+  OTurn --> OWins: Three O marks
+  XTurn --> Draw: Board full without a win
+  XWins --> [*]
+  OWins --> [*]
+  Draw --> [*]`} caption="X takes the ninth move if play reaches it. A rejected move leaves the current state intact" />
+
+| API | Contract |
+| --- | --- |
+| `Game()` | Start a new empty game with X to move. |
+| `play(mark, row, col)` | Accept zero-based coordinates and return `IN_PROGRESS`, `X_WON`, `O_WON`, or `DRAW`. Raise `ValueError` for illegal moves and `RuntimeError` after the match ends. |
+| `snapshot()` | Return immutable board rows, the status, and the next mark. The next mark is `None` in a terminal state. |
+
+## Worked example
+
+At the classroom tournament, X saves the upper-right square for the ninth move. In the table, rows are shown top to bottom and `.` denotes an empty square.
+
+| Moment | Board rows | Result |
+| --- | --- | --- |
+| After eight moves | `XO.`, `OXX`, `XOO` | X to move |
+| X plays `(0, 2)` | `XOX`, `OXX`, `XOO` | X wins on the anti-diagonal |
+| O tries `(0, 1)` | `XOX`, `OXX`, `XOO` | Rejected because the game ended |
+
+<ConceptWalkthrough
+  title="A full board can still be a win"
+  nodes={[
+    { id: "open", label: "Open", x: 24, y: 25 },
+    { id: "move", label: "Move", x: 50, y: 67 },
+    { id: "result", label: "Result", x: 76, y: 25 },
+  ]}
+  frames={[
+    { title: "One square remains", note: "Eight legal moves left the top-right square empty. X is next.", active: ["open"], values: { open: "(0, 2)" } },
+    { title: "Place the ninth mark", note: "X plays (0, 2). The board fills and the anti-diagonal now has three X marks.", active: ["move"], values: { move: "X" }, edges: [{ from: "open", to: "move" }] },
+    { title: "Resolve the outcome", note: "The engine checks the winning line first. The terminal result is X wins and there is no next turn.", active: ["result"], values: { result: "X wins" }, edges: [{ from: "move", to: "result" }] },
+  ]}
+/>
+
+## Run it
+
+<CodeRunner language="python" timeoutMs={30000} code={`class Game:
+    def __init__(self):
+        self._board = [[None for _ in range(3)] for _ in range(3)]
+        self._moves = 0
+        self._turn = "X"
+        self._status = "IN_PROGRESS"
+
+    def play(self, mark, row, col):
+        if self._turn is None:
+            raise RuntimeError("game is over")
+        if mark != self._turn:
+            raise ValueError("wrong turn")
+        if type(row) is not int or type(col) is not int:
+            raise ValueError("coordinates must be integers")
+        if not (0 <= row < 3 and 0 <= col < 3):
+            raise ValueError("outside the board")
+        if self._board[row][col] is not None:
+            raise ValueError("square is occupied")
+
+        self._board[row][col] = mark
+        self._moves += 1
+        if self._wins_at(mark, row, col):
+            self._status = f"{mark}_WON"
+            self._turn = None
+        elif self._moves == 9:
+            self._status = "DRAW"
+            self._turn = None
+        else:
+            self._turn = "O" if mark == "X" else "X"
+        return self._status
+
+    def _wins_at(self, mark, row, col):
+        board = self._board
+        if all(cell == mark for cell in board[row]):
+            return True
+        if all(board[i][col] == mark for i in range(3)):
+            return True
+        if row == col and all(board[i][i] == mark for i in range(3)):
+            return True
+        return row + col == 2 and all(board[i][2 - i] == mark for i in range(3))
+
+    def snapshot(self):
+        return tuple(tuple(row) for row in self._board), self._status, self._turn
+
+
+game = Game()
+opening = [(0, 0), (0, 1), (1, 1), (1, 0), (1, 2), (2, 1), (2, 0), (2, 2)]
+for (row, col), mark in zip(opening, "XOXOXOXO"):
+    assert game.play(mark, row, col) == "IN_PROGRESS"
+outcome = game.play("X", 0, 2)
+final = game.snapshot()
+assert outcome == "X_WON" and final[2] is None
+try:
+    game.play("O", 0, 1)
+except RuntimeError:
+    assert game.snapshot() == final
+else:
+    raise AssertionError("a finished game accepted a move")
+
+print(outcome)
+for row in final[0]:
+    print("".join(row))
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Checking for game outcomes" rows={[
+  { option: "Scan all eight lines", pros: "Straightforward and constant work on a 3 × 3 board", cons: "Checks lines that the latest move could not affect", chooseWhen: "A small rules engine or a reference test" },
+  { option: "Scan lines through the move", pros: "Follows directly from the legal transition invariant and scales to O(N) for an N × N full-line game", cons: "Needs separate diagonal membership checks", chooseWhen: "You control all board mutations" },
+  { option: "Keep counts per mark for each line", pros: "O(1) updates and win checks for an N × N full-line game", cons: "Adds O(N) auxiliary counters that must stay in sync", chooseWhen: "Large boards with frequent moves" },
+]} />
+
+An immutable game state is useful for undo or search because separate branches can share earlier states. Copying a whole board on every move adds work. This engine mutates its private board and pays for a copy only when a caller asks for a snapshot.
+
+## Failure modes
+
+- Python accepts negative list indices. Check both coordinate bounds before indexing.
+- Testing board fullness first would turn the ninth-move win into a draw.
+- A rejected move must leave the turn unchanged. Validate the entire move before writing the mark or incrementing the count.
+- Network retries can replay a move after the turn advanced. A networked version can serialize moves per game and store a result per request ID with the state update so retries get the original result.
+
+## Practice
+
+1. Construct a legal draw and an O win. Assert every intermediate status and verify that both terminal snapshots have no next mark.
+2. Implement a reference evaluator that scans every line. Generate all reachable boards from the empty board and compare its results with the engine after every move.
+3. Extend the rules to four in a row on a 6 × 6 board. Count contiguous marks in both directions through the last move, and test a winning run that ends away from a board edge.
+
+## Quiz
+
+<Quiz id="sd-m28-tic-tac-toe-game-rules" tags={["lld", "case-study", "tic-tac-toe"]} questions={[
+  { type: "mcq", q: "The ninth move both fills the board and completes a diagonal. What is the outcome?", options: ["Draw", "Win for the last player", "Replay the move"], answer: 1, explain: "A draw requires a full board without any winner." },
+  { type: "mcq", q: "What happens to the next turn after a move targets an occupied square?", options: ["It switches to the opponent", "It is cleared", "It stays with the current player"], answer: 2, explain: "The move fails before mutating the board, move count, or turn." },
+  { type: "mcq", q: "Why can the engine restrict its win check to lines through the last move?", options: ["Only those lines changed", "Each move touches all eight lines", "Diagonals are checked only on the ninth move"], answer: 0, explain: "The prior position had no winner, and the accepted move changed one cell." },
+]} />
+
+## Further reading
+
+Harvard CS50's specification describes the same terminal outcomes and an immutable move API for game-tree search. Compare that API with the private mutable board and snapshots used here.

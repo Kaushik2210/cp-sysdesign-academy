@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("253");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("254");
   });
 });
 
@@ -1590,6 +1590,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/lld-case-studies/design-an-in-memory-file-system/", [
       ["Resolve the dawn cue", "Replace the file"],
+    ], true],
+    ["/sd/lld-case-studies/design-tic-tac-toe-game-rules/", [
+      ["A full board can still be a win", "Resolve the outcome"],
     ], true],
   ];
 
