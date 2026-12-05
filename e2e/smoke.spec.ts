@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("235");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("236");
   });
 });
 
@@ -1536,6 +1536,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/game-theory-and-counting/fft-and-ntt/", [
       ["Multiply two polynomials by evaluation", "Invert and trim"],
+    ], true],
+    ["/sd/lld-case-studies/design-a-rate-limiter/", [
+      ["Spend, refill, retry", "Admit at the boundary"],
     ], true],
   ];
 

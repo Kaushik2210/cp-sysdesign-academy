@@ -1,0 +1,175 @@
+---
+title: "LLD Case Study: Design a Rate Limiter"
+track: sd
+module: lld-case-studies
+order: 5
+difficulty: medium
+estMinutes: 40
+prerequisites: ["sd/lld-case-studies/design-an-lru-cache", "sd/scalability/rate-limiting-algorithms"]
+tags: [lld, case-study, rate-limiting, token-bucket, concurrency]
+type: case-study
+furtherReading:
+  - title: "RFC 3290, Appendix A: leaky buckets and token buckets"
+    url: https://www.rfc-editor.org/rfc/rfc3290.html#appendix-A
+---
+
+## The problem
+
+A report generator can tolerate short bursts of work from each customer but needs a sustained per-customer limit. Design the admission check called before each report starts. A batch report may cost more than a small export. The caller needs an immediate decision and, when asked to wait, an estimate of when to try again.
+
+## Requirements and invariants
+
+- `acquire(key, cost=1)` returns a decision with an allowance flag and a retry delay in milliseconds. The delay assumes no intervening consumption from that bucket.
+- A new customer starts with a full bucket. Admission spends credits; denial spends zero. Different customers have independent state.
+- Policy consists of a positive integer capacity and a positive integer refill rate in tokens per second. Each request costs a positive integer no greater than capacity.
+- The model runs in one process. The adapter supplies a stable customer key and translates the result into its own response. The clock measures elapsed time and is injectable for tests.
+
+## From policy to state
+
+`TokenBucketLimiter` owns customer state and the lock. Every `Bucket` holds credits and the last observed millisecond. The immutable `Decision` exposes only the result, so callers cannot modify the bucket. Keep time and credits integral: one token is 1,000 credits, and each elapsed millisecond adds `rate` credits. This stores fractional tokens between calls without floating-point drift.
+
+For each request, sample time inside the lock, add elapsed credits, and cap the result at capacity. Store the new timestamp even on denial. Otherwise, a later check would count the same elapsed time twice. On denial, divide the credit deficit by the refill rate and round up. Saving the refilled state and taking the decision are one atomic operation.
+
+<Diagram kind="mermaid" code={`flowchart TD
+  A["acquire: key and cost"] --> B["Lock and sample elapsed time"]
+  B --> C["Refill key bucket up to capacity"]
+  C --> D{"Enough credits?"}
+  D -->|yes| E["Deduct cost and return allowed"]
+  D -->|no| F["Keep credits and return retry delay"]`} caption="The same lock covers refill, admission, and the update for every caller." />
+
+## Worked example
+
+With capacity 2 and refill 2 tokens per second, a request costing 2 tokens leaves an empty bucket. At 250 ms, it has 500 credits, which is half a token. A request costing 1 token must wait 250 ms. At 500 ms the bucket reaches 1,000 credits and admits that request.
+
+<ConceptWalkthrough
+  title="Spend, refill, retry"
+  nodes={[
+    {id: "time", label: "Time", x: 24, y: 25},
+    {id: "bucket", label: "Credits", x: 50, y: 67},
+    {id: "reply", label: "Reply", x: 76, y: 25},
+  ]}
+  edges={[{from: "time", to: "bucket"}, {from: "bucket", to: "reply"}]}
+  frames={[
+    {title: "Spend the opening burst", note: "At time zero a two-token request spends all 2,000 credits. The bucket holds zero credits after admission.", active: ["bucket", "reply"], values: {time: "0 ms", bucket: "0", reply: "allow"}},
+    {title: "Keep the partial refill", note: "After 250 milliseconds the bucket holds 500 credits. The one-token request is denied. The remaining 500 credits take another 250 milliseconds to refill.", active: ["time", "bucket"], values: {time: "250 ms", bucket: "500", reply: "wait"}},
+    {title: "Admit at the boundary", note: "At 500 milliseconds the retry finds exactly 1,000 credits. It spends the entire balance and is admitted.", active: ["bucket", "reply"], values: {time: "500 ms", bucket: "0", reply: "allow"}},
+  ]}
+/>
+
+## The code
+
+<CodeRunner language="python" timeoutMs={30000} code={`from dataclasses import dataclass
+from threading import Lock
+from time import monotonic_ns
+
+
+@dataclass
+class Bucket:
+    credits: int
+    updated_ms: int
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    retry_ms: int
+
+
+class TokenBucketLimiter:
+    def __init__(self, capacity, rate, clock_ms=None):
+        if type(capacity) is not int or capacity <= 0:
+            raise ValueError("capacity must be a positive integer")
+        if type(rate) is not int or rate <= 0:
+            raise ValueError("rate must be a positive integer")
+        self._capacity = capacity
+        self._max_credits = capacity * 1000
+        self._rate = rate
+        self._clock_ms = clock_ms if clock_ms is not None else self._now_ms
+        self._buckets = {}
+        self._lock = Lock()
+
+    @staticmethod
+    def _now_ms():
+        return monotonic_ns() // 1_000_000
+
+    def acquire(self, key, cost=1):
+        if type(cost) is not int or not 1 <= cost <= self._capacity:
+            raise ValueError("cost must be an integer within capacity")
+        required = cost * 1000
+        with self._lock:
+            now = self._clock_ms()
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                bucket = Bucket(self._max_credits, now)
+                self._buckets[key] = bucket
+            now = max(now, bucket.updated_ms)
+            refill = (now - bucket.updated_ms) * self._rate
+            bucket.credits = min(self._max_credits, bucket.credits + refill)
+            bucket.updated_ms = now
+            if bucket.credits >= required:
+                bucket.credits -= required
+                return Decision(True, 0)
+            deficit = required - bucket.credits
+            retry_ms = (deficit + self._rate - 1) // self._rate
+            return Decision(False, retry_ms)
+
+
+clock = [0]
+limiter = TokenBucketLimiter(2, 2, lambda: clock[0])
+assert limiter.acquire("reports", 2) == Decision(True, 0)
+clock[0] = 250
+assert limiter.acquire("reports") == Decision(False, 250)
+assert limiter.acquire("other", 2).allowed
+clock[0] = 499
+assert limiter.acquire("reports") == Decision(False, 1)
+clock[0] = 500
+assert limiter.acquire("reports").allowed
+clock[0] = 400
+assert limiter.acquire("reports") == Decision(False, 500)
+clock[0] = 10_000
+assert limiter.acquire("reports", 2).allowed
+assert limiter.acquire("reports") == Decision(False, 500)
+
+fractional = TokenBucketLimiter(1, 3, lambda: 0)
+assert fractional.acquire("reports").allowed
+assert fractional.acquire("reports") == Decision(False, 334)
+try:
+    limiter.acquire("new", 3)
+except ValueError:
+    pass
+else:
+    raise AssertionError("a request larger than the bucket was accepted")
+
+print("Token bucket checks passed")
+`} />
+
+The hot path is expected O(1) per call with a hash map, excluding time waiting for the lock. Memory is O(K) for K remembered keys. The example checks the exact eligibility boundary, separate buckets, capped refill after idle time, and a retry delay that must round up.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing an admission policy" rows={[
+  {option: "Token bucket", pros: "O(1) state per key and explicit burst budget", cons: "Permits a burst after an idle period", chooseWhen: "The service can absorb a known burst"},
+  {option: "Fixed window counter", pros: "One count per key and simple reporting by period", cons: "Adjacent windows can admit two full quotas close together", chooseWhen: "Quota periods matter more than smoothness"},
+  {option: "Exact sliding log", pros: "Counts admissions in any rolling interval", cons: "Stores recent admissions and must evict expired entries", chooseWhen: "The contract specifies a strict rolling count"},
+]} />
+
+## Failure modes and extensions
+
+- If two threads each read the last token before either deducts it, both could admit. The sample's single lock makes that impossible within one instance. A lock per shard reduces contention across keys, while one hot key still serializes its decisions.
+- Keys accumulate even after customers leave. A cleanup pass can remove a bucket once it would be full under its current policy, provided it checks and deletes inside the same synchronization boundary. Early deletion silently refills part of the customer's budget.
+- A process restart restores full capacity for every customer. Multiple workers also maintain separate budgets. A shared quota needs one atomic store operation for refill and spend. If that store is unavailable, the application must choose which operations to delay and which may run under a separate, bounded local policy.
+- A wall clock correction can distort elapsed time. The sample uses a monotonic clock. The clamp prevents an injected regressing clock from minting credits, and refill resumes once time advances past the stored value.
+
+## Exercises
+
+1. Implement `prune_full()`. With an empty capacity-three bucket refilling at two tokens per second, assert that pruning at 1,499 ms retains the bucket and pruning at 1,500 ms removes it. Explain why recreating the second bucket gives the same decision.
+2. Use `ThreadPoolExecutor` to issue 20 unit requests against one capacity-five bucket at a frozen time. Assert exactly five admissions, then repeat across two independent keys and check both budgets.
+3. A summary report costs one token and an export costs four. Explain how repeated summary requests can postpone an export beyond its retry estimate. Sketch a queue-based policy that gives the export a turn and state the added latency it can impose.
+
+## Quiz
+
+<Quiz id="sd-m28-rate-limiter" tags={["lld", "rate-limiting", "concurrency"]} questions={[
+  {type: "predict", q: "An empty bucket refills at three tokens per second. What delay is returned for a one-token request?", options: ["3 ms", "333 ms", "334 ms"], answer: 2, explain: "At 333 milliseconds there are 999 credits, so the first eligible integer millisecond is 334."},
+  {type: "mcq", q: "Why does a denial still update the refill timestamp?", options: ["To consume the partial balance", "To avoid counting the same elapsed time twice", "To make future retries always succeed"], answer: 1, explain: "The partial refill is already stored, so the next call must refill only from the new timestamp."},
+  {type: "mcq", q: "When can removing a bucket preserve its next decision?", options: ["Whenever a request is denied", "Immediately after an admission", "When the bucket is already effectively full under the same policy"], answer: 2, explain: "A new bucket starts full, which is equivalent to keeping the full bucket and capping its future refill."},
+]} />
