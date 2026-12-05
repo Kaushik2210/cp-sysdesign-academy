@@ -1492,6 +1492,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/estimation/estimator-calculator/", [
       ["Carry an uncertain input through to a storage range", "Multiply both endpoints"],
     ], true],
+    ["/sd/estimation/mistakes-and-presenting/", [
+      ["Show when an assumption changes the fleet size", "Name the measurement that resolves the choice"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
