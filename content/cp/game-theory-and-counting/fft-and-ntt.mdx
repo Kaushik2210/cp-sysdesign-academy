@@ -1,0 +1,207 @@
+---
+title: Polynomial Convolution with FFT and NTT
+track: cp
+module: game-theory-and-counting
+order: 4
+difficulty: hard
+estMinutes: 60
+prerequisites: [cp/math-basics/modular-arithmetic, cp/number-theory-ii/chinese-remainder-theorem]
+tags: [fft, ntt, convolution, polynomials]
+type: lesson
+furtherReading:
+  - title: cp-algorithms, Fast Fourier Transform
+    url: https://cp-algorithms.com/algebra/fft.html
+  - title: AtCoder Library, Convolution
+    url: https://atcoder.github.io/ac-library/master/document_en/convolution.html
+---
+
+## Intuition
+
+If `a[i]` and `b[j]` count choices with scores `i` and `j`, the number of ordered pairs with total score `s` is `sum a[i] × b[s-i]`. This is a **convolution**. Put the counts in polynomial coefficients and the score in the exponent. Evaluating the polynomials at the same points turns polynomial multiplication into independent scalar multiplications. An inverse transform recovers the coefficients.
+
+## Definition
+
+For arrays of lengths `n` and `m`, the product has `n+m-1` coefficients. Choose a power of two `L ≥ n+m-1` and zero-pad both inputs to length `L`. Let `w` be a primitive `L`-th root of unity, so `w^L = 1` and its smaller positive powers differ from 1. The forward transform of `A` evaluates it at `w^k` for `0 ≤ k < L`. The inverse uses `w⁻¹` and scales by `1/L`. The sum of the `L` powers of any nontrivial `L`-th root is zero, while for the root 1 that sum is `L`. Substituting into the inverse formula therefore isolates each coefficient.
+
+### The radix-2 butterfly
+
+Write `A(x) = E(x²) + x O(x²)`, where `E` and `O` contain the even and odd indexed coefficients. The evaluations at `x` and `−x` share the same subproblems. If their subresults are `u = E(x²)` and `v = x O(x²)`, emit `u+v` and `u−v`. At transform length `L`, `w^(L/2) = −1`, so each pair of points is handled by one such butterfly. Recursing gives `O(L log L)` arithmetic work. In an iterative transform, bit-reversing the input indices first places values in the order needed by the bottom-up butterflies.
+
+### Choose the arithmetic
+
+- **FFT** evaluates at complex roots `exp(2πik/L)`. Floating-point error accumulates. Round recovered near-integers only when an error bound or the input constraints justify it.
+- **NTT** evaluates in a prime field. With primitive root `g` and prime `p`, use `w = g^((p-1)/L) mod p` when `L` divides `p-1`. Inverse roots and `L⁻¹` are modular inverses. For `p = 998244353 = 119 × 2^23 + 1` and `g = 3`, the maximum radix-2 length is `2^23` algebraically. Contest time and memory limits can impose much smaller Python limits.
+
+## Worked example
+
+Multiply `A = 1 + 2x` and `B = 3 + 4x`. Their coefficient arrays are `[1, 2]` and `[3, 4]`. Three coefficients are needed, so pad to length 4. At `x = 1` the two evaluations are 3 and 7, giving 21. At `x = −1` they are −1 and −1, giving 1. Over the complex numbers the remaining points are `i` and `−i`, giving product values `−5 + 10i` and `−5 − 10i`. Inverting gives `[3, 10, 8, 0]`, so the convolution is **`[3, 10, 8]`**. The NTT uses field roots and recovers the same coefficients modulo `998244353`.
+
+<ConceptWalkthrough
+  title="Multiply two polynomials by evaluation"
+  nodes={[
+    {id:"a",label:"A",x:24,y:25},
+    {id:"b",label:"B",x:76,y:25},
+    {id:"points",label:"Points",x:24,y:65},
+    {id:"coeff",label:"Coeffs",x:76,y:65},
+  ]}
+  frames={[
+    {title:"Pad to length four",note:"Each input has two coefficients. Their product has three, so pad each input to length four for a radix-2 transform.",active:["a","b"],values:{a:"1, 2",b:"3, 4"}},
+    {title:"Multiply corresponding evaluations",note:"At x = 1, the values 3 and 7 give 21. At x = −1, the values −1 and −1 give 1. Multiply the evaluations at the other two roots in the same way.",active:["a","b","points"],values:{a:"3, −1",b:"7, −1",points:"21, 1"},edges:[{from:"a",to:"points"},{from:"b",to:"points"}]},
+    {title:"Invert and trim",note:"Use all four products in the inverse transform to recover coefficients 3, 10, 8, and 0. Keep the first three.",active:["points","coeff"],values:{coeff:"3,10,8"},edges:[{from:"points",to:"coeff"}]},
+  ]}
+/>
+
+## Code
+
+### Recursive FFT for small integer examples
+
+This version exposes the even/odd split directly. It runs in `O(L log L)` time with `O(L)` peak extra space. It uses rounding for the small coefficients exercised by the demo.
+
+<CodeRunner language="python" code={`from cmath import exp, pi
+from random import Random
+
+
+def fft(values, inverse=False):
+    n = len(values)
+    if n == 1:
+        return values[:]
+    even = fft(values[::2], inverse)
+    odd = fft(values[1::2], inverse)
+    direction = -1 if inverse else 1
+    step = exp(direction * 2j * pi / n)
+    root = 1
+    result = [0] * n
+    for k in range(n // 2):
+        term = root * odd[k]
+        result[k] = even[k] + term
+        result[k + n // 2] = even[k] - term
+        root *= step
+    return result
+
+
+def convolution_fft(a, b):
+    if not a or not b:
+        return []
+    need = len(a) + len(b) - 1
+    size = 1 << (need - 1).bit_length()
+    fa = fft(list(a) + [0] * (size - len(a)))
+    fb = fft(list(b) + [0] * (size - len(b)))
+    values = fft([x * y for x, y in zip(fa, fb)], inverse=True)
+    return [round(value.real / size) for value in values[:need]]
+
+
+assert convolution_fft([], [1]) == []
+assert convolution_fft([-2], [4]) == [-8]
+assert convolution_fft([1, 2], [3, 4]) == [3, 10, 8]
+rng = Random(24)
+for _ in range(100):
+    a = [rng.randint(-20, 20) for _ in range(rng.randint(1, 24))]
+    b = [rng.randint(-20, 20) for _ in range(rng.randint(1, 24))]
+    expected = [0] * (len(a) + len(b) - 1)
+    for i, x in enumerate(a):
+        for j, y in enumerate(b):
+            expected[i + j] += x * y
+    assert convolution_fft(a, b) == expected
+
+print("FFT convolution:", convolution_fft([1, 2], [3, 4]))
+`} />
+
+### Iterative NTT modulo 998244353
+
+Assume a nonempty transform length that is a power of two and divides `p-1`. The convolution wrapper constructs that length and checks the bound. It runs in `O(L log L)` butterfly work and `O(L)` extra space, plus modular exponentiations to set up the stages.
+
+<CodeRunner language="python" code={`from random import Random
+
+MOD = 998244353
+ROOT = 3
+
+
+def ntt(values, inverse=False):
+    size = len(values)
+    j = 0
+    for i in range(1, size):
+        bit = size >> 1
+        while j & bit:
+            j ^= bit
+            bit >>= 1
+        j ^= bit
+        if i < j:
+            values[i], values[j] = values[j], values[i]
+
+    length = 2
+    while length <= size:
+        exponent = (MOD - 1) // length
+        if inverse:
+            exponent = -exponent % (MOD - 1)
+        step = pow(ROOT, exponent, MOD)
+        half = length // 2
+        for start in range(0, size, length):
+            root = 1
+            for i in range(start, start + half):
+                u = values[i]
+                v = values[i + half] * root % MOD
+                values[i] = (u + v) % MOD
+                values[i + half] = (u - v) % MOD
+                root = root * step % MOD
+        length *= 2
+
+    if inverse:
+        inv_size = pow(size, MOD - 2, MOD)
+        for i in range(size):
+            values[i] = values[i] * inv_size % MOD
+
+
+def convolution_ntt(a, b):
+    if not a or not b:
+        return []
+    need = len(a) + len(b) - 1
+    size = 1 << (need - 1).bit_length()
+    if size > 1 << 23:
+        raise ValueError("Transform length exceeds the root order")
+    fa = [x % MOD for x in a] + [0] * (size - len(a))
+    fb = [x % MOD for x in b] + [0] * (size - len(b))
+    ntt(fa)
+    ntt(fb)
+    for i in range(size):
+        fa[i] = fa[i] * fb[i] % MOD
+    ntt(fa, inverse=True)
+    return fa[:need]
+
+
+assert convolution_ntt([1, 2], [3, 4]) == [3, 10, 8]
+assert convolution_ntt([], [1]) == []
+assert convolution_ntt([-1], [2]) == [MOD - 2]
+rng = Random(24)
+for _ in range(150):
+    a = [rng.randint(-MOD, MOD) for _ in range(rng.randint(1, 30))]
+    b = [rng.randint(-MOD, MOD) for _ in range(rng.randint(1, 30))]
+    expected = [0] * (len(a) + len(b) - 1)
+    for i, x in enumerate(a):
+        for j, y in enumerate(b):
+            expected[i + j] = (expected[i + j] + x * y) % MOD
+    assert convolution_ntt(a, b) == expected
+
+print("NTT convolution:", convolution_ntt([1, 2], [3, 4]))
+`} />
+
+## Pitfalls
+
+- Padding to less than `n+m-1` makes high-degree terms wrap to low indices because evaluation at `L`-th roots identifies `x^L` with 1.
+- The inverse needs both inverse roots and normalization by `L`.
+- One NTT prime gives one residue per coefficient. For nonnegative integer coefficients bounded by `B`, CRT recovery needs a product of compatible primes exceeding `B`. For signed coefficients with absolute value at most `B`, use a product exceeding `2B` and take centered representatives.
+- For cross-correlation, reverse one input before convolving and map the coefficient index back to the desired shift.
+
+## Practice
+
+1. Multiply `[2, 0, 1]` by `[1, 3]` by hand and with both runners. Find the minimum radix-2 transform length.
+2. Solve [AtCoder Practice2 F, Convolution](https://atcoder.jp/contests/practice2/tasks/practice2_f). Check the time limit for your implementation language.
+3. Solve [CSES Signal Processing](https://cses.fi/problemset/task/2111/) by reversing one array. Derive which coefficient corresponds to the zero shift.
+4. Given two arrays of scores in `[0, 10^5]`, return all ordered pair counts by total score. Derive an upper bound on a coefficient before choosing the convolution arithmetic.
+
+## Quiz
+
+<Quiz id="cp-m24-fft-ntt" tags={["fft","ntt","convolution"]} questions={[
+  {type:"mcq",q:"What is the smallest radix-2 transform length for input lengths 5 and 6?",options:["8","10","16","32"],answer:2,explain:"The product needs 10 coefficients, and 16 is the next power of two."},
+  {type:"mcq",q:"Which quantity must divide p − 1 for the NTT described here?",options:["The largest input coefficient","The padded transform length","The unpadded product length in every case"],answer:1,explain:"The nonzero residues have multiplicative group order p − 1. The transform needs a root whose order is the padded length."},
+  {type:"mcq",q:"Why pair evaluations at x and −x in a radix-2 butterfly?",options:["They share the same squared argument","They give identical polynomial values","Their product is always one"],answer:0,explain:"The even and odd subpolynomials both use x squared. Only the sign on the odd contribution changes."},
+]} />

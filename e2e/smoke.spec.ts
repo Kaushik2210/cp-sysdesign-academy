@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("234");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("235");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 116 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 117 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1533,6 +1533,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/game-theory-and-counting/matrix-exponentiation-and-gf2/", [
       ["Eliminate a redundant parity equation", "Read the free variable"],
+    ], true],
+    ["/cp/game-theory-and-counting/fft-and-ntt/", [
+      ["Multiply two polynomials by evaluation", "Invert and trim"],
     ], true],
   ];
 
