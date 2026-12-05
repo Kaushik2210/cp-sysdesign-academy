@@ -1486,6 +1486,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/math-basics/modular-arithmetic/", [
       ["Keep both residues after dividing a congruence", "Lift back to the original range"],
     ], true],
+    ["/cp/math-basics/primes-and-sieve/", [
+      ["Stop trial division at the smaller factor boundary", "Conclude without testing eleven"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
