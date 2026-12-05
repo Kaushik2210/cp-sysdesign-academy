@@ -1,0 +1,191 @@
+---
+title: Matrix Exponentiation and Linear Systems over GF(2)
+track: cp
+module: game-theory-and-counting
+order: 3
+difficulty: hard
+estMinutes: 55
+prerequisites: [cp/math-basics/modular-arithmetic, cp/recursion-and-bitmasks/bit-manipulation-basics]
+tags: [matrix-exponentiation, walk-counting, gf2, gaussian-elimination]
+type: lesson
+furtherReading:
+  - title: cp-algorithms, Binary Exponentiation
+    url: https://cp-algorithms.com/algebra/binary-exp.html
+  - title: CSES, Graph Paths I
+    url: https://cses.fi/problemset/task/1723/
+  - title: Library Checker, System of Linear Equations over F₂
+    url: https://judge.yosupo.jp/problem/system_of_linear_equations_mod_2
+---
+
+## Intuition
+
+A fixed linear transition can be applied a billion times by precomputing what 1, 2, 4, and 8 steps do and continuing with powers of two. In a parity system, the arithmetic is even simpler: adding two values is XOR. That same arithmetic lets you combine equations to solve for unknown switches.
+
+## Definition
+
+Use row-state vectors. If the transition matrix is `A`, then `v_next = v × A`. For a directed graph, `A[i][j]` is the number of edges from `i` to `j`. The entry `(A^k)[i][j]` counts walks of exactly `k` edges: matrix multiplication sums over every possible intermediate vertex. Repeated vertices and parallel edges are allowed. The exponent-zero identity represents one empty walk from each vertex to itself.
+
+Binary exponentiation maintains `result × base^remaining = A^k`. When the low bit is set, multiply the result by the base. Then drop that bit and square the base for the next bit. Ordinary matrix powers count walks modulo any positive modulus. With modulus 2, the same powers compute the **parity** of those counts. In **GF(2)**, addition is XOR and multiplication is AND.
+
+For a system `M × x = b` over GF(2), each row is an equation. Pick a pivot in a column, swap it into place, and XOR it into other rows with that column set. Row swaps and row XORs preserve the solution set. Pack each row into a Python integer with coefficient `j` in bit `j` and the right-hand side in bit `n` for `n` variables. A row with only the right-hand-side bit set is a contradiction. Otherwise, rank `r` gives `n-r` free bits and `2^(n-r)` solutions.
+
+## Worked examples
+
+### Three walk steps
+
+Take `A = [[1, 1], [1, 0]]`, with a loop at vertex 0 and an edge in each direction between vertices 0 and 1. Starting at 0 gives row states `[1, 0] → [1, 1] → [2, 1] → [3, 2]`. The two length-3 walks to vertex 1 cancel modulo 2, leaving parity state `[1, 0]`.
+
+### Three parity equations
+
+Take `x0 ^ x1 = 1`, `x1 ^ x2 = 0`, and `x0 ^ x2 = 1`. XOR the first row into the third to obtain a duplicate of the second. XOR the second row into both of the others with an `x1` coefficient. This leaves `x0 ^ x2 = 1`, `x1 ^ x2 = 0`, and `0 = 0`. With `x2` free, the solutions are `(1,0,0)` and `(0,1,1)`.
+
+<ConceptWalkthrough
+  title="Eliminate a redundant parity equation"
+  nodes={[
+    {id:"a",label:"Row A",x:24,y:26},
+    {id:"b",label:"Row B",x:76,y:26},
+    {id:"c",label:"Row C",x:24,y:66},
+    {id:"free",label:"Free bit",x:76,y:66},
+  ]}
+  frames={[
+    {title:"Choose the first pivot",note:"Row A has x0 XOR x1 = 1. Row C also contains x0, so use row A to eliminate it.",active:["a","c"],values:{a:"x0",c:"x0"},edges:[{from:"a",to:"c"}]},
+    {title:"Choose the second pivot",note:"After XORing A into C, row C becomes x1 XOR x2 = 0, the same equation as row B. Use row B to clear x1 from rows A and C.",active:["b","c"],values:{b:"x1",c:"x1"},edges:[{from:"b",to:"c"}]},
+    {title:"Read the free variable",note:"Row C is now 0 = 0. The remaining rows determine x0 and x1 once x2 is chosen, giving two solutions.",active:["c","free"],values:{c:"0 = 0",free:"x2"}},
+  ]}
+/>
+
+## Code
+
+### Power a square transition matrix
+
+For dimension `d` and exponent `k`, dense multiplication takes `O(d^3)` time per product. Powering takes `O(d^3 log(k+1))` multiplication work for positive `k` and `O(d^2)` space, including the identity. For `k = 0`, constructing the identity takes `O(d^2)` time. The demo compares against direct single-step walk DP.
+
+<CodeRunner language="python" code={`from random import Random
+
+
+def mat_mul(left, right, mod):
+    n = len(left)
+    return [
+        [sum(left[i][t] * right[t][j] for t in range(n)) % mod
+         for j in range(n)]
+        for i in range(n)
+    ]
+
+
+def mat_pow(matrix, exponent, mod):
+    if exponent < 0 or mod <= 0:
+        raise ValueError("Expected a nonnegative exponent and positive modulus")
+    n = len(matrix)
+    result = [[int(i == j) % mod for j in range(n)] for i in range(n)]
+    base = [[entry % mod for entry in row] for row in matrix]
+    while exponent:
+        if exponent & 1:
+            result = mat_mul(result, base, mod)
+        exponent >>= 1
+        if exponent:
+            base = mat_mul(base, base, mod)
+    return result
+
+
+graph = [[1, 1], [1, 0]]
+assert mat_pow(graph, 3, 10**9 + 7)[0] == [3, 2]
+assert mat_pow(graph, 3, 2)[0] == [1, 0]
+assert mat_pow(graph, 0, 1) == [[0, 0], [0, 0]]
+assert mat_pow([[1]], 10**18, 2) == [[1]]
+
+rng = Random(24)
+for _ in range(100):
+    n, k, mod = rng.randint(1, 4), rng.randrange(9), rng.choice([2, 7, 100])
+    graph = [[rng.randrange(4) for _ in range(n)] for _ in range(n)]
+    powered = mat_pow(graph, k, mod)
+    for source in range(n):
+        state = [int(j == source) for j in range(n)]
+        for _ in range(k):
+            state = [sum(state[i] * graph[i][j] for i in range(n)) % mod
+                     for j in range(n)]
+        assert powered[source] == state
+
+print("Three-step walk counts from vertex 0:", mat_pow([[1, 1], [1, 0]], 3, 100)[0])
+`} />
+
+### Solve a packed binary system
+
+The solver returns one packed witness and the rank, or `None` for an inconsistent system. The witness sets free bits to zero. With `m` rows and `n` columns, the elimination scans at most `O(mn)` row slots and uses at most `O(m min(m,n))` packed row XORs, each proportional to the number of integer words in an augmented row. Bit access in the Python implementation also uses big-integer operations. Storage consists of `O(m)` packed rows plus pivot indices.
+
+<CodeRunner language="python" code={`from random import Random
+
+
+def solve_gf2(rows, n):
+    """Rows use n coefficient bits followed by one right-hand-side bit."""
+    rows = list(rows)
+    rhs_bit = 1 << n
+    pivots = []
+    for col in range(n):
+        mask = 1 << col
+        rank = len(pivots)
+        pivot = next((i for i in range(rank, len(rows)) if rows[i] & mask), None)
+        if pivot is None:
+            continue
+        rows[rank], rows[pivot] = rows[pivot], rows[rank]
+        for i in range(len(rows)):
+            if i != rank and rows[i] & mask:
+                rows[i] ^= rows[rank]
+        pivots.append(col)
+
+    if rhs_bit in rows:
+        return None
+    solution = 0
+    for row, col in zip(rows, pivots):
+        if row & rhs_bit:
+            solution |= 1 << col
+    return solution, len(pivots)
+
+
+example = [0b1011, 0b0110, 0b1101]
+assert solve_gf2(example, 3) == (0b001, 2)
+assert solve_gf2([0b01, 0b11], 1) is None
+assert solve_gf2([], 3) == (0, 0)
+assert solve_gf2([1], 0) is None
+
+rng = Random(24)
+for _ in range(250):
+    n = rng.randrange(7)
+    rows = [rng.randrange(1 << (n + 1)) for _ in range(rng.randrange(8))]
+    witnesses = [
+        x for x in range(1 << n)
+        if all((row & x).bit_count() % 2 == row >> n for row in rows)
+    ]
+    result = solve_gf2(rows, n)
+    if witnesses:
+        solution, rank = result
+        assert solution in witnesses
+        assert len(witnesses) == 1 << (n - rank)
+    else:
+        assert result is None
+
+witness, rank = solve_gf2(example, 3)
+print("Witness (x0, x1, x2):", tuple((witness >> j) & 1 for j in range(3)))
+print("Number of solutions:", 1 << (3 - rank))
+`} />
+
+## Pitfalls
+
+- Align the transition convention with vector orientation. With a row vector, source vertices index rows and destination vertices index columns.
+- Exact-length walks can revisit vertices. For an existence query, separate Boolean OR/AND multiplication from parity, where two walks can cancel.
+- Preserve parallel-edge multiplicities when building the adjacency matrix.
+- GF(2) pivots always equal 1. Use XOR on the entire augmented row, including the right-hand-side bit.
+
+## Practice
+
+1. Solve [CSES Graph Paths I](https://cses.fi/problemset/task/1723/). Extract one entry of the powered adjacency matrix.
+2. Count length-`k` binary strings with no adjacent ones using a two-state transition. Derive the matrix and verify `k = 0`, 1, and 2.
+3. Model a 3×3 Lights Out board where a press flips a cell and its orthogonal neighbors. Recover a press pattern or prove the given board unsolvable.
+4. Extend the GF(2) solver to return a basis for the homogeneous solutions by setting one free bit at a time and back-solving with zero right-hand sides. Try the [Library Checker task](https://judge.yosupo.jp/problem/system_of_linear_equations_mod_2).
+
+## Quiz
+
+<Quiz id="cp-m24-matrix-gf2" tags={["matrix-exponentiation","gf2"]} questions={[
+  {type:"mcq",q:"Which matrix represents zero transitions?",options:["The adjacency matrix","The identity matrix","The all-zero matrix"],answer:1,explain:"There is exactly one empty walk from a vertex to itself."},
+  {type:"mcq",q:"An entry of A to the kth power modulo 2 equals zero. What follows?",options:["There are no length-k walks","The count of length-k walks is even","There are exactly two walks"],answer:1,explain:"The parity combines walks by XOR, so any even count yields zero."},
+  {type:"mcq",q:"How many solutions can a consistent GF(2) system with six variables and rank four have?",options:["0","2","4","16"],answer:2,explain:"The two free bits give 2² = 4 assignments."},
+]} />
