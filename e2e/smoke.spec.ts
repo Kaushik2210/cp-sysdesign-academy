@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("229");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("230");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 112 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 113 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1518,6 +1518,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/computational-geometry/orthogonal-sweep-line/", [
       ["Choose the event order for closed segments", "Remove the departing segment last"],
+    ], true],
+    ["/cp/computational-geometry/closest-pair/", [
+      ["Find an improving pair inside the median strip", "Tighten the squared-distance bound"],
     ], true],
   ];
 
