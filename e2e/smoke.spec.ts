@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("255");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("256");
   });
 });
 
@@ -1596,6 +1596,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/lld-case-studies/design-ticket-booking-seat-holds/", [
       ["One overlapping seat decides the whole request", "Leo acquires and confirms"],
+    ], true],
+    ["/sd/realtime-and-cache-case-studies/design-a-distributed-cache/", [
+      ["An old fill races a write", "Reject the late fill"],
     ], true],
   ];
 

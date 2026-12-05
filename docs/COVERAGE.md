@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 255 lessons there are 436 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 256 lessons there are 437 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 297 trackable steps and 6 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 298 trackable steps and 6 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -82,7 +82,8 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 16 Observability and reliability | Complete (4: logs, metrics and traces; SLOs, error budgets and burn-rate alerts; safe deployments, canaries and feature flags; backups, disaster recovery and chaos engineering. No incident-management or capacity-testing lesson yet) | 4 |
 | 17 Case studies: core services | Partial (19: URL shortener, distributed key-value store, chat system, notification system, news feed, web crawler, payment system, video streaming, ride-hailing, maps and navigation, social graph and friend recommendations, collaborative editor, email service, web search engine, proximity service, calendar and meeting scheduler, multiplayer game backend, e-learning platform, paste sharing and expiry) | 19 |
 | 18 Case studies: data and transactions | Partial (14: ticket booking, search autocomplete, file storage and sync, metrics and monitoring, distributed message queue, hotel booking, e-commerce checkout and inventory, stock exchange matching engine, ad click aggregation, real-time leaderboard, unique ID generator, distributed job scheduler, feature flag service, data pipeline for analytics; no further case studies planned in this module) | 14 |
-| 19–25 (more Level 3 case studies) | Planned | 0 |
+| 19 Case studies: realtime and caching | Partial (distributed cache placement and stale-fill protection) | 1 |
+| 20–25 (more Level 3 case studies) | Planned | 0 |
 | 26 ML platform case studies | Partial (point-in-time feature storage, staged model deployment, recommendation serving and experiment evaluation) | 3 |
 | 27 Object-oriented design and patterns | Complete (3: SOLID principles in practice, creational and structural patterns, behavioural patterns; examples are in Python, so patterns that dissolve into functions there are called out) | 3 |
 | 28 LLD case studies | Partial (parking lot, LRU cache, vending machine, elevator system, rate limiter, library management, expense splitter, logger, in-memory file system invariants, tic-tac-toe state transitions, ticket booking hold and confirmation rules) | 11 |

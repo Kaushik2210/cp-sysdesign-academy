@@ -1,0 +1,160 @@
+---
+title: "Design a Distributed Cache"
+track: sd
+module: realtime-and-cache-case-studies
+order: 1
+difficulty: hard
+estMinutes: 50
+prerequisites: ["sd/caching/invalidation-and-stampedes", "sd/caching/redis-memcached-and-cdn-caching"]
+tags: [distributed-cache, cache-aside, invalidation, case-study]
+type: case-study
+furtherReading:
+  - title: "Scaling Memcache at Facebook, section 3.2 on leases"
+    url: https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf
+  - title: "Redis Cluster specification, write safety and hash slots"
+    url: https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/
+  - title: "Redis scripting with Lua, atomic execution"
+    url: https://redis.io/docs/latest/develop/programmability/eval-intro/
+---
+
+## Requirements
+
+A grocery marketplace shows aisle and packaging details for millions of items. The catalog database owns the records. The cache serves browsing traffic while keeping an expired value from triggering a burst of database queries. Checkout reads authoritative stock and price through its own path.
+
+- Handle 120,000 peak reads/s and 2,000 changed items/s in one region. Target p99 under 8 ms for cache hits, measured from the catalog caller.
+- Browse responses can reflect an older committed value for up to 30 seconds after a write. Assume authoritative reads from the primary, a conservative clock-skew allowance, and bounded request deadlines. When those assumptions fail, bypass the cache or return unavailable.
+- Coalesce concurrent fills for the same key. The database has a measured read budget of 12,000/s after reserving write capacity. Keep cache failures within that budget.
+
+## Estimates
+
+At a 96% hit rate across both tiers, misses contribute 4,800 reads/s before coalescing. The minimum hit rate at peak is 90% if all misses reach the database and all 12,000 reads/s are available to this path. At 70%, up to 36,000 reads/s contend for capacity, so bypass needs an origin admission limit and load shedding.
+
+For 8 million resident entries at 1 KiB for data plus 256 B of estimated key and metadata overhead, budget 10.24 GB of logical state. If a load test confirms a 1.4× memory multiplier for allocator overhead and headroom, one primary copy needs about 14.34 GB across the fleet. One full replica adds another 14.34 GB. Eight primaries average 1.79 GB and at most 15,000 lookup requests/s each under uniform routing if L1 serves nothing. Size using the hottest shard, replication traffic and tail latency under failover.
+
+## API and schema
+
+| Operation | Contract |
+| --- | --- |
+| `Lookup(key)` | Returns a hit with value, catalog version and hard deadline, a miss with a short-lived fill token, or a busy result with a suggested wait. |
+| `Fill(key, token, version, value)` | Accepts a value only while that exact token is live. A rejected caller rereads or retries within its deadline. |
+| `Invalidate(key)` | Atomically clears the entry and its outstanding token. A duplicate can cause another miss and is safe to retry. |
+| `GET /v1/catalog/items/:id` | Catalog API returns the browse record, authoritative absence or temporary unavailability. This design caches positive results. |
+
+The database stores `item(id, version, payload)` and `outbox(event_id, item_id, version)`. Update both in one database transaction. The cache shard stores `entry(key, version, payload, fresh_until)` and `fill(key, nonce, fill_until)`. Use a hash tag to put the two Redis keys in the same slot. Generate a unique nonce per grant. Expiry, eviction or invalidation of a token causes any late fill with that token to fail. Lookup, conditional fill and invalidation each execute atomically on the key's current primary. [Redis Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/)
+
+## Architecture
+
+<Diagram kind="mermaid" code={`flowchart LR
+  A["Catalog API and L1"] -->|lookup or fill| C["Sharded Redis L2"]
+  A -->|admitted miss| D["Catalog DB primary"]
+  W["Catalog writer"] -->|one transaction| D
+  D -->|outbox replay| I["Invalidation relay"]
+  I -->|clear value and token| C
+  I -->|best-effort eviction hints| A`} caption="Redis coalesces cache fills. The database owns catalog versions and commits an outbox record with each write." />
+
+1. **Read the cache.** On an L2 miss, one caller obtains a token and opens an authoritative read after obtaining it. Other callers wait briefly with jitter, then recheck or shed load. A process-level single-flight can absorb repeat local misses.
+2. **Fill conditionally.** The shard checks the nonce and token deadline before writing. Set the value's hard deadline from token grant time, capped at 30 seconds with a margin for clock skew and response transit. A fill that took two seconds has already spent two seconds of its freshness budget. The reader also checks the deadline before serving.
+3. **Invalidate after commit.** The relay retries outbox delivery until the shard acknowledges. It then broadcasts L1 eviction hints. L1 carries forward the original hard deadline. A missing hint or a delayed L1 install can leave old data until that deadline, so the service measures freshness independently of delivery lag.
+
+## Worked example
+
+At t=0, a reader receives token A and reads item 731 at version 84. At t=1, a catalog edit commits version 85, and at t=2 the relay clears the value and token. At t=3, a second reader receives token B and reads version 85. At t=4, reader A tries to install version 84. The shard sees token B and rejects A. Reader B can still install version 85 with a deadline derived from t=3.
+
+If the relay is delayed beyond t=4, A can fill the old value while A is still valid. In that case the old value is useful only until the hard deadline from t=0 or the later invalidation, whichever comes first. The same bound applies to a copy already in L1.
+
+<ConceptWalkthrough
+  title="An old fill races a write"
+  nodes={[
+    {id: "read", label: "Read", x: 24, y: 25},
+    {id: "edit", label: "Edit", x: 50, y: 67},
+    {id: "cache", label: "Cache", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Read version 84", note: "The first reader holds a short lease while it fetches from the catalog primary.", active: ["read", "cache"], values: {read: "v84"}, edges: [{from: "cache", to: "read"}]},
+    {title: "Commit version 85", note: "The outbox relay revokes the pending fill token after the edit commits.", active: ["edit", "cache"], values: {edit: "v85"}, edges: [{from: "edit", to: "cache"}]},
+    {title: "Reject the late fill", note: "A second reader can use its own token to install version 85. The older reader's token is gone.", active: ["read", "cache"], values: {cache: "v85"}, edges: [{from: "read", to: "cache"}]},
+  ]}
+/>
+
+## Python demo
+
+This deterministic model covers one key on one shard. Its clock is exact and each method models an atomic operation. The assertions cover an expired token, a stale writer and a fresh value's original deadline.
+
+<CodeRunner language="python" code={`from itertools import count
+
+
+class CacheKey:
+    def __init__(self):
+        self.nonces = count(1)
+        self.lease = None
+        self.entry = None
+
+    def read(self, now):
+        if self.entry is None:
+            return None
+        version, deadline = self.entry
+        return version if now < deadline else None
+
+    def grant(self, now):
+        if self.read(now) is not None:
+            return None
+        if self.lease is not None and now < self.lease[1] + 5:
+            return None
+        token = next(self.nonces)
+        self.lease = (token, now)
+        return token
+
+    def invalidate(self):
+        self.lease = None
+        self.entry = None
+
+    def fill(self, now, token, version):
+        if token is None or self.lease is None:
+            return False
+        current_token, granted_at = self.lease
+        if token != current_token or now >= granted_at + 5:
+            return False
+        self.entry = (version, granted_at + 30)
+        self.lease = None
+        return True
+
+
+key = CacheKey()
+old = key.grant(0)
+assert key.grant(1) is None
+key.invalidate()
+fresh = key.grant(3)
+assert not key.fill(4, old, 84)
+assert key.fill(4, fresh, 85)
+assert key.grant(5) is None
+assert key.read(32) == 85
+assert key.read(33) is None
+expired = key.grant(33)
+assert not key.fill(38, expired, 85)
+assert key.grant(38) != expired
+print("Late and expired fills rejected; v85 expired at t=33.")`} />
+
+## Failure modes and trade-offs
+
+| Failure mode | Response |
+| --- | --- |
+| One popular key overloads a shard despite a high global hit rate | Use bounded L1 copies and local request coalescing. For example, a key receiving 18,000 requests/s can dominate a shard even when storage is balanced. Track per-key and per-shard load. |
+| Redis primary fails after acknowledging an invalidation | Redis Cluster can lose acknowledged mutations. Revoke fill rights across the topology change by rotating the cache namespace before serving from the promoted primary. Rebuild under an origin read limit. Preserve deadlines on any L1 copy. |
+| Cache and origin saturate together | Enforce a global origin budget apportioned to callers, cap concurrent fills, and reject excess browse requests with `503`. Warm from the most requested keys at a controlled rate. |
+| Catalog replica falls behind | Fill from the authoritative primary. A lagging replica can return an old snapshot even for a newly issued token and invalidate the freshness argument. |
+
+A single regional L2 simplifies one-key arbitration. Adding L1 cuts network and hot-key load at the cost of stale copies and more memory. A shorter hard lifetime narrows the stale window and increases refill traffic. Fill tokens suppress redundant work and stale sets, while conditional writes add a shard round trip on the miss path. The Facebook paper describes the use of leases for the related stale-set and thundering-herd problems. [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf)
+
+## Practice
+
+1. At 150,000 reads/s and the same origin budget, calculate the required hit rate. Recalculate if 3,000 reads/s must be reserved for background work.
+2. Draw the race in which an L2 reader gets version 84, receives an eviction hint, and only then installs its L1 copy. Show why the hard deadline still works and propose a local version check to eliminate the race.
+3. Sketch a load test that loses one primary while a hot key is expiring. Specify origin admission, measurement intervals, and the conditions for declaring recovery.
+
+## Quiz
+
+<Quiz id="sd-m19-distributed-cache" tags={["distributed-cache", "invalidation"]} questions={[
+  {type: "mcq", q: "A reader holds token A when an edit clears it. Another reader obtains token B. Which fill can succeed?", options: ["Either if it arrives first", "Only the fill with live token B", "Only the fill with older token A"], answer: 1, explain: "The shard compares the submitted nonce with the currently active lease before storing a value."},
+  {type: "mcq", q: "Why does L1 inherit the L2 hard deadline?", options: ["It prevents a copy from extending the stale window", "It makes Redis failover synchronous", "It lets L1 serve indefinitely while L2 is down"], answer: 0, explain: "Restarting the freshness timer at each layer would extend the time an old snapshot can be served."},
+  {type: "mcq", q: "How many reads per second could reach the database at a 70% hit rate and 120,000 reads/s before coalescing?", options: ["4,800", "12,000", "36,000"], answer: 2, explain: "Thirty percent of 120,000 is 36,000, triple the origin's read budget."},
+]} />
