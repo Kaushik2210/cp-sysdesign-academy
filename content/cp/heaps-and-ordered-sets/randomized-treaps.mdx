@@ -1,0 +1,147 @@
+---
+title: "Randomized Treaps and Online Order Statistics"
+track: cp
+module: heaps-and-ordered-sets
+order: 4
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/heaps-and-ordered-sets/order-statistics-with-fenwick-trees"]
+tags: ["treap","data-structures","order-statistics"]
+type: lesson
+furtherReading:
+  - title: "Seidel and Aragon, Randomized Search Trees"
+    url: https://faculty.washington.edu/aragon/pubs/rst96.pdf
+---
+
+## Intuition
+
+A Fenwick tree needs coordinates chosen ahead of time. A treap supports rank queries while new keys arrive online. It combines the search-tree order of keys with the heap order of randomly assigned priorities.
+
+## Definition
+
+Each node’s left subtree has smaller keys and its right subtree has larger keys. The root of each subtree has highest priority among that subtree’s nodes. Split at x to create trees for keys strictly below x and keys at least x. Merge assumes every key in its first tree precedes every key in its second. The root with higher priority wins, then recurses on the child at the boundary. Store subtree sizes and update them when changing a child. With priorities drawn independently of key order, each operation has expected O(log n) time and the tree uses O(n) space. A degenerate tree still takes O(n) time and stack depth. The worked code implements a set of distinct integer keys.
+
+## Worked example
+
+Keys 2 and 8 have priorities 40 and 30, with 2 at the root. Insert key 5 at priority 90. Split the old tree at 5 and join both sides through the new node. In-order order stays 2, 5, 8.
+
+<ConceptWalkthrough
+  title="Insert a high-priority key by splitting the tree"
+  nodes={[
+    {"id":"n0","label":"Left keys","x":24,"y":25},
+    {"id":"n1","label":"Root","x":50,"y":67},
+    {"id":"n2","label":"Right keys","x":76,"y":25},
+  ]}
+  frames={[
+    {"title":"Start with the order by key","note":"Key 2 previously won the heap comparison with key 8. The new key 5 lies between them.","active":["n0","n1"],"values":{"n0":"key 2","n1":"old root 2","n2":"key 8"}},
+    {"title":"Split at the incoming key","note":"The split separates keys below 5 from keys at least 5. Key 2 belongs on the left and 8 on the right.","active":["n0","n2"],"values":{"n0":"below 5","n1":"split at 5","n2":"at least 5"}},
+    {"title":"Place the incoming key above both sides","note":"Priority 90 beats both old priorities. The new tree has root 5, size 3, and median key 5.","active":["n1"],"values":{"n0":"key 2","n1":"root 5","n2":"key 8"}},
+  ]}
+/>
+
+## Run and verify
+
+<CodeRunner language="python" code={`from bisect import bisect_left
+from dataclasses import dataclass
+from random import Random
+
+@dataclass
+class Node:
+    key: int
+    priority: int
+    left: "Node | None" = None
+    right: "Node | None" = None
+    size: int = 1
+
+def size(node):
+    return node.size if node else 0
+
+def pull(node):
+    node.size = 1 + size(node.left) + size(node.right)
+    return node
+
+def split(node, key):
+    if not node:
+        return None, None
+    if node.key < key:
+        node.right, right = split(node.right, key)
+        return pull(node), right
+    left, node.left = split(node.left, key)
+    return left, pull(node)
+
+def merge(left, right):
+    if not left or not right:
+        return left or right
+    if left.priority > right.priority:
+        left.right = merge(left.right, right)
+        return pull(left)
+    right.left = merge(left, right.left)
+    return pull(right)
+
+def locate(root, key):
+    left, remainder = split(root, key)
+    exact, right = split(remainder, key + 1)
+    return left, exact, right
+
+def rank(root, key):
+    count = 0
+    while root:
+        if key <= root.key:
+            root = root.left
+        else:
+            count += size(root.left) + 1
+            root = root.right
+    return count
+
+def select(root, k):
+    if not 0 <= k < size(root):
+        raise IndexError(k)
+    while root:
+        left = size(root.left)
+        if k < left:
+            root = root.left
+        elif k == left:
+            return root.key
+        else:
+            k -= left + 1
+            root = root.right
+
+rng = Random(49)
+# The sequence number guarantees a total order even if random bits collide.
+root, expected = None, set()
+for nonce in range(1000):
+    key = rng.randrange(-70, 71)
+    left, exact, right = locate(root, key)
+    if rng.randrange(2):
+        if exact is None:
+            exact = Node(key, (rng.getrandbits(64) << 10) | nonce)
+        expected.add(key)
+    else:
+        exact = None
+        expected.discard(key)
+    root = merge(merge(left, exact), right)
+    ordered = sorted(expected)
+    assert size(root) == len(ordered)
+    assert rank(root, key) == bisect_left(ordered, key)
+    assert [select(root, k) for k in range(size(root))] == ordered
+print("Treap rank and selection agree with a sorted set after 1,000 edits.")
+`} />
+
+## Pitfalls
+
+- Never use an ordinary merge for overlapping key ranges. Its correctness relies on ordered disjoint inputs.
+- The split at key + 1 isolates equality only because the keys are integers. Use explicit strict and inclusive split variants for general keys.
+- The demo uses a fixed seed for reproducibility and a nonce that fits its ten low bits. For larger runs, store a pair of random priority and unique sequence number instead of reusing that bit packing.
+
+## Practice
+
+1. **Original.** Support duplicate keys with a count at each node and update zero-based selection.
+2. **Original.** Split at two boundaries to erase an entire key range. State the merge precondition at each step.
+3. **Original.** Implement an implicit treap whose split takes a prefix length instead of a key. Explain which size field drives that search.
+
+## Quiz
+
+<Quiz id="cp-ranges-randomized-treaps" tags={["treap","data-structures","order-statistics"]} questions={[
+    {"type":"mcq","q":"What does merge assume?","options":["Every left key is smaller than every right key","The left root has higher priority","Both trees have equal sizes"],"answer":0,"explain":"The key-order invariant is a precondition; priorities decide which root wins."},
+    {"type":"mcq","q":"What bounds update time?","options":["The height of the treap","The width of the key domain","The number of integer bits only"],"answer":0,"explain":"Split and merge traverse paths, whose expected lengths are logarithmic with random priorities."},
+]} />
