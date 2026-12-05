@@ -1,0 +1,118 @@
+---
+title: "Persistent Segment Trees with Path Copying"
+track: cp
+module: range-queries
+order: 5
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/range-queries/segment-trees"]
+tags: ["segment-tree","persistence","range-queries"]
+type: lesson
+furtherReading:
+  - title: "CSES, Range Queries and Copies"
+    url: https://cses.fi/problemset/task/1737
+---
+
+## Intuition
+
+Imagine branching an array into an experiment and a baseline. The experiment changes one value, while both branches must remain queryable. A mutable segment tree would overwrite the baseline. A persistent segment tree allocates a new path and shares every untouched subtree.
+
+## Definition
+
+A version is a pointer to an immutable root. For a point assignment, descend toward the target, make a new leaf, and create a new ancestor on return from each recursive call. An unaffected child pointer can be reused because no update mutates an existing node. Fork an array in O(1) by copying its root pointer. A balanced tree takes O(n) time and space to build, O(log n) per sum query or assignment, and O(log n) new nodes per assignment. After k assignments and v saved roots, memory is O(n + k log n + v).
+
+## Worked example
+
+Start from [2, 4, 6, 8]. Copy its root and assign index 1 to 10 in the copy. The right subtree still sums to 14 in both versions. The old root retains sum 20 and the new root holds 26.
+
+<ConceptWalkthrough
+  title="Fork an array and copy only the update path"
+  nodes={[
+    {"id":"n0","label":"Old root","x":24,"y":25},
+    {"id":"n1","label":"New path","x":50,"y":67},
+    {"id":"n2","label":"Shared right","x":76,"y":25},
+  ]}
+  frames={[
+    {"title":"Keep two references to the first root","note":"The baseline and its fork initially point to the same root of sum 20.","active":["n0"],"values":{"n0":"sum 20","n1":"same root","n2":"sum 14"}},
+    {"title":"Replace the changed leaf and its ancestors","note":"Index 1 changes from 4 to 10. The new leaf and its parent are fresh nodes. The right child is outside the update path.","active":["n1","n2"],"values":{"n0":"unchanged","n1":"leaf 10","n2":"reused"}},
+    {"title":"Read both versions independently","note":"The new root combines left sum 12 and shared right sum 14. The old root can still answer 20.","active":["n0","n1","n2"],"values":{"n0":"sum 20","n1":"sum 26","n2":"sum 14"}},
+  ]}
+/>
+
+## Run and verify
+
+<CodeRunner language="python" code={`from dataclasses import dataclass
+from random import Random
+
+@dataclass(frozen=True)
+class Node:
+    total: int
+    left: "Node | None" = None
+    right: "Node | None" = None
+
+def build(a, lo, hi):
+    if hi - lo == 1:
+        return Node(a[lo])
+    mid = (lo + hi) // 2
+    left, right = build(a, lo, mid), build(a, mid, hi)
+    return Node(left.total + right.total, left, right)
+
+def assign(node, lo, hi, i, value):
+    if hi - lo == 1:
+        return Node(value)
+    mid = (lo + hi) // 2
+    left, right = node.left, node.right
+    if i < mid:
+        left = assign(left, lo, mid, i, value)
+    else:
+        right = assign(right, mid, hi, i, value)
+    return Node(left.total + right.total, left, right)
+
+def query(node, lo, hi, a, b):
+    if a == b or b <= lo or hi <= a:
+        return 0
+    if a <= lo and hi <= b:
+        return node.total
+    mid = (lo + hi) // 2
+    return query(node.left, lo, mid, a, b) + query(node.right, mid, hi, a, b)
+
+base = build([2, 4, 6, 8], 0, 4)
+other = assign(base, 0, 4, 1, 10)
+assert other.right is base.right
+assert (base.total, other.total) == (20, 26)
+
+rng = Random(123)
+for n in [1, 3, 16, 19]:
+    plain = [list(range(n))]
+    roots = [build(plain[0], 0, n)]
+    for _ in range(180):
+        version = rng.randrange(len(roots))
+        i, value = rng.randrange(n), rng.randint(-20, 20)
+        copy = plain[version][:]
+        copy[i] = value
+        plain.append(copy)
+        roots.append(assign(roots[version], 0, n, i, value))
+        read = rng.randrange(len(roots))
+        a, b = sorted(rng.choices(range(n+1), k=2))
+        assert query(roots[read], 0, n, a, b) == sum(plain[read][a:b])
+print("All 720 branched-version queries match full array copies.")
+`} />
+
+## Pitfalls
+
+- Treat nodes as immutable. Assignments return a new root that the caller must save.
+- State the interval convention. The code uses half-open intervals and assumes a nonempty initial array.
+- Count allocations per update. In C++, a node pool can reduce overhead when many versions remain live.
+
+## Practice
+
+1. [Range Queries and Copies](https://cses.fi/problemset/task/1737). Keep one current root pointer per array slot.
+2. **Original.** Return the difference between two versions on a range. If the two roots of a subtree are identical, explain when you can skip it.
+3. **Original.** Record one root per time step. Design an API answering a read at the last update at or before a timestamp.
+
+## Quiz
+
+<Quiz id="cp-ranges-persistent-segment-trees" tags={["segment-tree","persistence","range-queries"]} questions={[
+    {"type":"mcq","q":"Why share an untouched child?","options":["Its nodes are immutable","All children have the same sum","The root has no version ID"],"answer":0,"explain":"Later assignments allocate nodes along a path without mutating the shared child."},
+    {"type":"mcq","q":"What does making a new array copy cost initially?","options":["O(1)","O(n)","O(log n)"],"answer":0,"explain":"Both versions can start by holding the same root pointer."},
+]} />

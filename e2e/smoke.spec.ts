@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("245");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("246");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 120 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 121 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1566,6 +1566,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/contest-strategy/upsolving-editorials-and-rating-bands/", [
       ["A contest miss becomes a scheduled retry", "Retrieve the idea without notes"],
+    ], true],
+    ["/cp/range-queries/persistent-segment-trees/", [
+      ["Fork an array and copy only the update path", "Read both versions independently"],
     ], true],
   ];
 
