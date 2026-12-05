@@ -1,0 +1,163 @@
+---
+title: "Design a Rate-Limiter Service"
+track: sd
+module: realtime-and-cache-case-studies
+order: 3
+difficulty: hard
+estMinutes: 50
+prerequisites: ["sd/networking-and-apis/client-server-and-http", "sd/caching/redis-memcached-and-cdn-caching"]
+tags: [rate-limiting, token-bucket, multi-region, case-study]
+type: case-study
+furtherReading:
+  - title: "RFC 2697, token-bucket model for a three-color traffic marker"
+    url: https://www.rfc-editor.org/rfc/rfc2697
+  - title: "RFC 6585, 429 Too Many Requests"
+    url: https://www.rfc-editor.org/rfc/rfc6585.html#section-4
+  - title: "RFC 9110, Retry-After syntax"
+    url: https://www.rfc-editor.org/rfc/rfc9110.html#name-retry-after
+  - title: "Redis scripting with Lua, atomic execution"
+    url: https://redis.io/docs/latest/develop/programmability/eval-intro/
+  - title: "Redis Cluster specification"
+    url: https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/
+---
+
+## Requirements
+
+A document export API needs to keep its render queues responsive. A small export costs one credit and a large export costs four. Tenants may submit work in two regions. Each tenant has a burst capacity and a sustained refill rate for each export policy.
+
+- Admit or deny before dispatch. Target 240,000 peak admission checks/s across both regions with p99 added admission latency under 5 ms in each healthy region.
+- Enforce the configured burst and rate across both regions during healthy execution under the stated clock assumptions. Allocate rights ahead of time so a healthy region can decide without a cross-region request.
+- Return `429` for a confirmed quota denial. When state is unavailable or a decision times out, return `503` and withhold dispatch. Quota admission and render concurrency are separate controls.
+- Use approximated enforcement across Redis failover. For products that require a hard contractual ceiling across acknowledged-write loss, put the debit behind a linearizable, durably replicated write. The following design serves the export queue's operational quota.
+
+## Estimates
+
+Assume 144,000 checks/s in the busier region and 96,000/s in the other. If 24 primary shards are provisioned as 14 and 10, the means are about 10,300 and 9,600 checks/s per shard. A benchmark target of 15,000 checks/s per primary under the p99 latency budget gives about 1.46× average headroom in the busier region. Test with real tenant skew, authentication and gateway deadlines. One busy tenant and policy still maps to one primary per region.
+
+Three million active regional buckets at 160 B each use about 480 MB of logical memory across both fleets. A single replica per shard doubles that to 960 MB before allocator headroom. At an estimated 300 bytes round trip per admission RPC, 240,000/s represents 72 MB/s before framing, TLS and replication. Denied attempts still count against the limiter's throughput budget.
+
+## API and schema
+
+| Operation | Contract |
+| --- | --- |
+| `CheckAndConsume(tenant, policy_id, cost)` | Returns admitted with regional remaining credit, denied with an optional wait estimate, or unavailable. The gateway derives tenant and cost from the authenticated request and export type. |
+| `UpdatePolicy(policy_id, expected_epoch, allocations)` | Conditionally updates a versioned record. Regional activation requires the prior allocation to be fenced if it transfers rights or changes the quota. |
+| `POST /v1/exports` | Enqueue admitted work. Use `429` with `Retry-After` for a temporary quota denial. A cost above the largest usable regional bucket is an invalid request under this policy. If only the other region can cover that cost at full capacity, route there before the debit. Reject policies whose largest regional share cannot admit every supported export type. |
+
+| Record | Key and values |
+| --- | --- |
+| Policy | `policy_id, epoch` → global burst capacity `B`, refill rate `r`, regional capacities and rates, and route cost table |
+| Bucket | `(tenant, policy_id, epoch)` within a regional cluster → remaining milli-credits and last refill timestamp in milliseconds |
+| Policy rollout | `(policy_id, epoch, region)` → fencing and activation status, used to coordinate cold starts or policy migration |
+
+Expose the regional meaning of remaining credit. A wait estimate describes one bucket and assumes no competing admissions. If the policy grants no refill for a region, omit the wait estimate for a denial there and let routing and policy govern recovery. RFC 6585 permits `Retry-After` on `429` and RFC 9110 defines the delay form as whole seconds. Round a positive millisecond wait up before setting it. [RFC 6585](https://www.rfc-editor.org/rfc/rfc6585.html#section-4), [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#name-retry-after)
+
+## Architecture
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C["Export clients"] --> A["Region A gateway"]
+  C --> B["Region B gateway"]
+  P["Versioned quota control plane"] --> A
+  P --> B
+  A --> RA["Region A bucket shards"]
+  B --> RB["Region B bucket shards"]
+  A -->|admitted| QA["Region A render queue"]
+  B -->|admitted| QB["Region B render queue"]`} caption="Each gateway admits work against a fixed share of a tenant's budget. Render queues enforce their own concurrency limits." />
+
+1. **Partition rights.** Give region `i` capacity `B_i` and refill `r_i`. For any interval of length `T`, its admissions cost at most `B_i + r_i × T` under an exact clock and continuous state. Summing the regional envelopes gives at most `B + r × T` if the shares sum to the global values. With real clocks, measure time error and reserve headroom against a quantified upper bound on clock advance if the envelope is measured against external wall time.
+2. **Refill and debit atomically.** A bounded script reads balance and timestamp on one owner, adds elapsed refill up to the burst capacity, subtracts cost if affordable, and persists the resulting state. Clamp backward time to the stored timestamp to avoid counting an interval twice. Account for clock rollback in the retry estimate or withhold the estimate. Bound numeric configuration and cap elapsed refill before multiplying to keep integer operations exact in Redis Lua. Clock jumps forward can grant credits early, so monitor and withhold admissions when clock uncertainty exceeds budget. [Redis scripting with Lua](https://redis.io/docs/latest/develop/programmability/eval-intro/)
+3. **Expire only after full refill.** With positive rate, use a TTL at least as long as the time from the post-decision balance to a full bucket, including any remaining clock rollback and a conservative margin. An idle bucket can then be recreated full without granting additional credit. A depleted bucket with no refill needs persistent state until migration. Use dedicated memory with eviction disabled, since evicting an underfilled bucket would also grant premature credit.
+4. **Keep the debit and dispatch contract explicit.** After a timeout, the debit might have committed. Return `503` without dispatching and allow the credit to refill. Avoid blind retries of the same RPC after an ambiguous result. If transparent retries are required, store the decision by operation ID atomically with the debit and deduplicate the downstream enqueue using that same ID.
+5. **Coordinate policy changes.** Preload an epoch before activation, reject checks on stale epochs at the shard, and fence old allocations before transferring rights. Keep allocation static during a regional outage. If moving capacity, carry forward the available balance via a fenced handoff or activate receiving buckets empty after confirming the old epoch cannot spend. Creating full buckets at each deployment would grant fresh bursts.
+
+## Worked example
+
+A tenant has a global capacity of 100 credits and a refill rate of 50 credits/s. Assign A a capacity of 70 and rate of 35/s, and B a capacity of 30 and rate of 15/s. At t=0, A admits 68 credits and has 2 left. At t=50 ms it has 3.75 credits, so a four-credit export waits. The missing 0.25 credit takes another 8 ms when rounded up to the next millisecond. At t=58 ms, A admits the export and has 0.03 credit left. If B has used none of its budget, its 30 credits remain available there. The sum of regional envelopes allows up to 150 credits of cost over one second from full buckets.
+
+<ConceptWalkthrough
+  title="A four-credit export meets a regional budget"
+  nodes={[
+    {id: "export", label: "Job", x: 24, y: 25},
+    {id: "a", label: "Region A", x: 50, y: 67},
+    {id: "b", label: "Region B", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Debit the initial burst", note: "Region A starts with 70 credits and spends 68. Region B still holds its own 30 credits.", active: ["a", "b"], values: {a: "2", b: "30"}},
+    {title: "Wait for refill", note: "At 50 ms, Region A has 3.75 credits. The job needs four.", active: ["export", "a"], values: {a: "3.75"}, edges: [{from: "export", to: "a"}]},
+    {title: "Admit at 58 ms", note: "The regional balance reaches 4.03 credits. The atomic debit leaves 0.03.", active: ["export", "a"], values: {a: "0.03"}, edges: [{from: "a", to: "export"}]},
+  ]}
+/>
+
+## Python demo
+
+Each credit is 1,000 units. An integer rate of 35 credits/s adds 35 units per millisecond. The two bucket objects represent independent regional owners. Each call models one serialized decision. The model tests positive-rate policies.
+
+<CodeRunner language="python" code={`class TokenBucket:
+    def __init__(self, burst, credits_per_second):
+        if burst <= 0 or credits_per_second <= 0:
+            raise ValueError("Burst and rate must be positive")
+        self.capacity = burst * 1000
+        self.balance = self.capacity
+        self.rate = credits_per_second
+        self.last_ms = 0
+
+    def consume(self, now_ms, credits):
+        cost = credits * 1000
+        if not 0 < cost <= self.capacity:
+            raise ValueError("Cost must fit this bucket")
+        effective_ms = max(now_ms, self.last_ms)
+        elapsed_ms = effective_ms - self.last_ms
+        self.balance = min(self.capacity, self.balance + elapsed_ms * self.rate)
+        self.last_ms = effective_ms
+        if self.balance >= cost:
+            self.balance -= cost
+            return True, 0
+        missing = cost - self.balance
+        refill_ms = (missing + self.rate - 1) // self.rate
+        return False, effective_ms - now_ms + refill_ms
+
+
+region_a = TokenBucket(70, 35)
+region_b = TokenBucket(30, 15)
+assert region_a.consume(0, 68) == (True, 0)
+assert region_a.consume(50, 4) == (False, 8)
+assert region_b.balance == 30_000
+assert region_a.consume(57, 4) == (False, 1)
+assert region_a.consume(58, 4) == (True, 0)
+assert region_a.balance == 30
+assert region_a.consume(54, 1) == (False, 32)
+assert region_a.balance == 30
+assert region_a.consume(10_000, 70) == (True, 0)
+assert region_a.consume(10_000, 1) == (False, 29)
+try:
+    region_b.consume(10_000, 31)
+except ValueError:
+    pass
+else:
+    raise AssertionError("Impossible cost accepted")
+print("A admitted the four-credit export at 58 ms.")`} />
+
+## Failure modes and trade-offs
+
+| Failure mode | Response |
+| --- | --- |
+| Promoted replica lost acknowledged debits | Expect some extra admissions in this design. Alert on failover, hold traffic for shards with uncertain state if necessary, and keep render concurrency bounded. Lua execution serializes each decision on a primary, while Redis Cluster replication is asynchronous. |
+| Region A hits its share while B is idle | Queue at the client or route eligible work to B before admission. Keep shares fixed during a partition to prevent two owners from spending the same rights. |
+| Gateway times out after submission of a debit | Withhold dispatch and return `503`. Track ambiguous outcomes independently from confirmed quota denials. |
+| One tenant saturates a shard | Enforce ingress concurrency and keep scripts bounded. To split a hot tenant, preallocate burst and refill shares to additional buckets. Independent full-capacity buckets would multiply its budget. |
+
+A token bucket permits a controlled burst and uses constant state per key. A fixed-window counter is simple, but a boundary can allow two whole windows' allowance in quick succession. An exact sliding log offers a different per-window contract and costs storage proportional to the events retained. A single global owner uses spare quota efficiently and adds cross-region latency and availability dependencies. Fixed regional shares give local decisions while leaving some capacity stranded. RFC 2697 uses token buckets for packet classification, which shares the refill principle with this request-admission design. [RFC 2697](https://www.rfc-editor.org/rfc/rfc2697)
+
+## Practice
+
+1. Split a 240-credit burst and 80 credits/s refill at a 75:25 ratio. Compute each regional envelope over 5 seconds and show that their sum fits the global envelope.
+2. Compare a fixed-window limit of 60 requests/minute with a bucket of capacity 60 and refill 1 request/s. Give a two-second arrival trace across a minute boundary and compute admissions under each policy.
+3. Design a policy-epoch migration that moves 20 credits/s between regions during healthy operation. Explain how you prevent overlapping rights and handle a coordinator crash after fencing the old allocation.
+
+## Quiz
+
+<Quiz id="sd-m19-rate-limiter" tags={["rate-limiting", "token-bucket"]} questions={[
+  {type: "mcq", q: "Why must the regional burst capacities also add up to the global capacity?", options: ["A tenant can spend both initial balances in the same interval", "It makes the database clock monotonic", "Refill applies only once a minute"], answer: 0, explain: "Splitting only refill rates would still allow each region to spend a full global burst."},
+  {type: "mcq", q: "How should the gateway report an admission timeout with unknown decision?", options: ["429, because the tenant definitely ran out of credits", "503 and no dispatch", "200 and dispatch a render"], answer: 1, explain: "The outcome is unknown. Withholding dispatch avoids admitting work without a confirmed debit."},
+  {type: "mcq", q: "Why can an evicted underfilled bucket violate the regional envelope?", options: ["It deletes the policy's route cost table", "It delays refill for every other bucket", "A new full bucket can restore credits too early"], answer: 2, explain: "Idle expiration must preserve the time needed to earn a full balance."},
+]} />

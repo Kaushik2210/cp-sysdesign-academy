@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("258");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("259");
   });
 });
 
@@ -1605,6 +1605,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/heaps-and-ordered-sets/randomized-treaps/", [
       ["Insert a high-priority key by splitting the tree", "Place the incoming key above both sides"],
+    ], true],
+    ["/sd/realtime-and-cache-case-studies/design-a-rate-limiter-service/", [
+      ["A four-credit export meets a regional budget", "Admit at 58 ms"],
     ], true],
   ];
 
