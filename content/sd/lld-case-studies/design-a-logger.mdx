@@ -1,0 +1,197 @@
+---
+title: "LLD Case Study: Design a Logger"
+track: sd
+module: lld-case-studies
+order: 8
+difficulty: medium
+estMinutes: 40
+prerequisites: ["sd/lld-case-studies/design-a-vending-machine", "sd/observability/logs-metrics-and-traces"]
+tags: [lld, case-study, logging, observability, backpressure]
+type: case-study
+furtherReading:
+  - title: "Python Logging Cookbook: handlers, queues, and contextual data"
+    url: https://docs.python.org/3/howto/logging-cookbook.html
+---
+
+## The problem
+
+A background job writes routine progress to a local sink and sends errors to a second destination. If the local file fills up, the error destination should still get a chance to receive the record. Design how one logging call becomes zero or more independent delivery attempts, and define what the caller can infer from the result.
+
+## Requirements
+
+- `log(level, message)` uses ordered severity levels. An entry below the logger's minimum level is skipped before reading the clock or constructing a record.
+- Each sink has its own minimum level. All eligible sinks receive the same immutable record, with one timestamp and source name.
+- A sink exception reports a failed delivery attempt. Subsequent eligible sinks are still called. Synchronous delivery is the baseline, and logging itself performs no automatic retries.
+- Configuration is fixed when a logger is created. Sharing the logger between threads requires a thread-safe clock and sinks. Different logging calls can interleave.
+
+## From event to sinks
+
+`Logger` applies the early filter, creates the `LogRecord`, and fans it out in configured route order. A `Route` names a sink, gives its threshold, and holds a callable that accepts a record. The sink chooses how to format and write it. This boundary lets the same record become a compact console line in one destination and structured data in another. The logger returns `Delivery` with successful and failed route names, so callers can count failures without using the failing logger to report itself.
+
+<Diagram kind="mermaid" code={`flowchart TD
+  A["Log call"] --> B{"Pass logger threshold?"}
+  B -->|no| F["Return skipped"]
+  B -->|yes| R["Create one immutable record"]
+  R --> L{"Pass local threshold?"}
+  R --> E{"Pass alert threshold?"}
+  L -->|yes| LS["Local sink"]
+  E -->|yes| ES["Alert sink"]
+  LS --> D["Report per-sink results"]
+  ES --> D`} caption="Global filtering happens once. Each route has its own eligibility and delivery result." />
+
+A return from a sink means the sink accepted the call according to its contract. For example, an in-memory sink may have appended successfully, while a buffered file sink may still need to flush. An exception after a partial write makes the actual outcome uncertain. This is one reason a generic retry can duplicate a record.
+
+## Worked example
+
+The logger accepts INFO and above. The local sink accepts INFO and above, and the alert sink accepts ERROR and above. DEBUG is dropped at the logger. INFO reaches the local sink only. On ERROR, the local sink simulates a write failure and the alert sink receives the record.
+
+<ConceptWalkthrough
+  title="One logger with two thresholds"
+  nodes={[
+    {id: "logger", label: "Log", x: 24, y: 25},
+    {id: "local", label: "Local", x: 50, y: 67},
+    {id: "alert", label: "Alert", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Skip DEBUG", note: "DEBUG is below the global INFO threshold. The logger reads no clock and calls neither sink.", active: ["logger"], values: {logger: "DEBUG", local: "skip", alert: "skip"}},
+    {title: "Deliver INFO locally", note: "INFO passes the global threshold and the local threshold. The alert sink requires ERROR and is skipped.", active: ["logger", "local"], values: {logger: "INFO", local: "ok", alert: "skip"}, edges: [{from: "logger", to: "local"}]},
+    {title: "An ERROR reaches the alert sink", note: "Both routes accept ERROR. The local write raises an exception, so the logger records the failure and continues to the alert sink.", active: ["local", "alert"], values: {logger: "ERROR", local: "fail", alert: "ok"}, edges: [{from: "logger", to: "local"}, {from: "logger", to: "alert"}]},
+  ]}
+/>
+
+## The code
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import IntEnum
+
+
+class Level(IntEnum):
+    DEBUG = 10
+    INFO = 20
+    ERROR = 40
+
+
+@dataclass(frozen=True)
+class LogRecord:
+    timestamp: datetime
+    source: str
+    level: Level
+    message: str
+
+
+@dataclass(frozen=True)
+class Route:
+    name: str
+    minimum: Level
+    write: Callable[[LogRecord], None]
+
+
+@dataclass(frozen=True)
+class Delivery:
+    skipped: bool
+    delivered: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()
+
+
+class Logger:
+    def __init__(self, source, minimum, routes, clock=None):
+        self._source = source
+        self._minimum = minimum
+        self._routes = tuple(routes)
+        if len({route.name for route in self._routes}) != len(self._routes):
+            raise ValueError("route names must be unique")
+        self._clock = clock if clock is not None else self._utc_now
+
+    @staticmethod
+    def _utc_now():
+        return datetime.now(timezone.utc)
+
+    def log(self, level, message):
+        if level < self._minimum:
+            return Delivery(skipped=True)
+        record = LogRecord(self._clock(), self._source, level, message)
+        delivered, failed = [], []
+        for route in self._routes:
+            if level < route.minimum:
+                continue
+            try:
+                route.write(record)
+            except Exception:
+                failed.append(route.name)
+            else:
+                delivered.append(route.name)
+        return Delivery(False, tuple(delivered), tuple(failed))
+
+
+local, alerts, clock_reads = [], [], []
+fixed_time = datetime(2026, 4, 1, 9, tzinfo=timezone.utc)
+
+
+def clock():
+    clock_reads.append(fixed_time)
+    return fixed_time
+
+
+def write_local(record):
+    if record.level == Level.ERROR:
+        raise OSError("local write failed")
+    local.append(record)
+
+
+logger = Logger("reports", Level.INFO, [
+    Route("local", Level.INFO, write_local),
+    Route("alert", Level.ERROR, alerts.append),
+], clock)
+
+assert logger.log(Level.DEBUG, "building query") == Delivery(True)
+assert clock_reads == []
+assert logger.log(Level.INFO, "job started") == Delivery(False, ("local",))
+assert not alerts
+assert local == [LogRecord(fixed_time, "reports", Level.INFO, "job started")]
+assert logger.log(Level.ERROR, "job failed") == Delivery(
+    False, ("alert",), ("local",))
+assert alerts == [LogRecord(fixed_time, "reports", Level.ERROR, "job failed")]
+assert len(local) == 1 and clock_reads == [fixed_time, fixed_time]
+
+first, second = [], []
+fanout = Logger("reports", Level.INFO, [
+    Route("one", Level.INFO, first.append),
+    Route("two", Level.INFO, second.append),
+], clock)
+assert fanout.log(Level.INFO, "same record").delivered == ("one", "two")
+assert first[0] is second[0]
+print("Logger delivery checks passed")
+`} />
+
+A globally skipped call takes O(1) work. An accepted call scans O(R) routes and incurs the sum of the eligible sinks' latencies. The example tests filtering, failure isolation, and shared record identity. The code is synchronous, so it inherits each destination's response time.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a delivery boundary" rows={[
+  {option: "Synchronous fan-out", pros: "Immediate per-sink outcome and simple shutdown", cons: "A slow sink delays the caller and later routes", chooseWhen: "Volume is low and caller feedback matters"},
+  {option: "Bounded queue per slow sink", pros: "Isolates sink latency and caps memory", cons: "Needs a full-queue rule and a flush protocol", chooseWhen: "Call latency matters more than immediate delivery results"},
+  {option: "One worker and queue for all sinks", pros: "One queue to monitor and input order is easy to follow", cons: "A blocked destination delays every other sink", chooseWhen: "Destinations are fast and ordered processing matters"},
+]} />
+
+## Failure modes and extensions
+
+- **Slow or hung sink.** Catching exceptions helps only after a call returns. Apply timeouts in the destination adapter or move slow I/O behind a worker with its own bounded queue. A full queue needs an explicit policy such as dropping and counting lower-severity records, or blocking within a finite latency budget.
+- **Worker shuts down with queued events.** Stop accepting new events, flush until a documented deadline, and report records left behind. Once delivery is asynchronous, distinguish queue acceptance from destination delivery in the caller contract.
+- **A sink calls the same logger when it fails.** The failure can recurse and repeatedly target the broken sink. Use an independent failure counter or a separate diagnostic destination with a bounded emission rate.
+- **Several threads write to one sink.** The logger has no mutable per-call state shared across threads. The sink still needs to synchronize its own writes, or a single worker should own that sink. A caller that requires total event order needs a shared ordering point, such as queue insertion coupled to a sequence number.
+
+## Exercises
+
+1. Implement a JSON formatter for a sink. Assert that a message with an actual newline round-trips through the formatter and parser as one record, and that the level and timestamp remain separate fields.
+2. Add a bounded queue of length two. Freeze its worker and submit INFO, INFO, then ERROR. Implement and test a policy that drops the oldest INFO to retain the ERROR, including what happens when the queue holds only errors.
+3. Write a fake sink that saves a record and then raises. Demonstrate how retrying can duplicate it. Design a stable event ID and sink-side deduplication contract that would allow retries.
+
+## Quiz
+
+<Quiz id="sd-m28-logger" tags={["lld", "logging", "observability"]} questions={[
+  {type: "predict", q: "The logger accepts INFO, the local sink accepts INFO, and the alert sink accepts ERROR. Where does an INFO record go?", options: ["Local only", "Both sinks", "Alert only"], answer: 0, explain: "INFO passes the logger and local thresholds. The alert route is skipped."},
+  {type: "mcq", q: "What does queue acceptance prove in an asynchronous logger?", options: ["The destination has flushed the record", "A worker failed to write the record", "The record entered the queue"], answer: 2, explain: "Destination delivery happens later and needs its own acknowledgment if the caller requires it."},
+  {type: "mcq", q: "Why catch an exception separately for each sink?", options: ["Every sink must be retried immediately", "A failed sink should leave later sinks a chance to deliver", "A sink can never write partially"], answer: 1, explain: "Per-route failure handling continues the fan-out and reports the outcome of each attempted route."},
+]} />
