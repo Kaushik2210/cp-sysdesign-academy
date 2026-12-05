@@ -1,0 +1,122 @@
+---
+title: Deterministic 64-bit Miller–Rabin
+track: cp
+module: number-theory-ii
+order: 4
+difficulty: hard
+estMinutes: 35
+prerequisites: [cp/math-basics/primes-and-sieve, cp/math-basics/fast-exponentiation]
+tags: [number-theory, primality, miller-rabin, modular-exponentiation]
+type: lesson
+furtherReading:
+  - title: Sorenson and Webster, Strong pseudoprimes to twelve prime bases (Theorem 1.1)
+    url: https://arxiv.org/abs/1509.00864
+---
+
+## Intuition
+
+For many scattered 64-bit inputs, sieving up to the largest input is impractical. Trial division can also take billions of candidates for a large prime. Miller–Rabin checks a short chain of modular powers to look for a **witness** that proves an integer is composite.
+
+## The strong test
+
+After handling small values and even numbers, write the odd candidate's predecessor as `n - 1 = 2^s * d`, with `d` odd. For a base `a` coprime to a candidate prime, Fermat's little theorem gives `a^(n - 1) = 1 mod n`. Start at `x = a^d mod n` and repeatedly square. Modulo a prime, the only square roots of 1 are 1 and −1, because `n` must divide either `x - 1` or `x + 1` if it divides their product.
+
+So a prime candidate must start at 1 or hit −1 (the residue `n - 1`) in one of the first `s` entries, including the starting entry. If neither happens, the base proves compositeness. Passing a single base is also possible for a composite, called a **strong pseudoprime** to that base.
+
+### Why this is deterministic
+
+Use the first twelve prime bases, from 2 through 37. Sorenson and Webster found that the smallest composite passing all twelve is `318665857834031151167461`, above `2^64 = 18446744073709551616`. Consequently a candidate in `0 <= n < 2^64` that survives every base is prime. Trial division by the twelve bases handles the bases themselves and ensures the remaining candidates are coprime to each base.
+
+Each base needs `O(log n)` modular multiplications, so there are `O(12 log n)` modular multiplications per query and a constant number of integer variables. This counts arithmetic operations on 64-bit residues. Python's three-argument `pow` performs modular exponentiation directly. Fixed-width ports need a multiplication that preserves the full residue product before reduction.
+
+## Worked example
+
+Test `341` with base 2 by hand. Since `340 = 2^2 * 85`, there are two entries to check. The first is `2^85 mod 341 = 32` because `2^10 = 1024 = 1 mod 341`. The second is `32^2 mod 341 = 1`. The sequence hits 1 from 32, a square root of 1 other than 1 or 340. This is a witness: `341 = 11 * 31`. The implementation catches 341 even earlier in its small-prime scan.
+
+<ConceptWalkthrough
+  title="A base-2 witness for 341"
+  nodes={[
+    {"id":"left","label":"Start","x":24,"y":25},
+    {"id":"center","label":"Square","x":50,"y":67},
+    {"id":"right","label":"Verdict","x":76,"y":25},
+  ]}
+  frames={[
+    {"title":"Compute the first residue","note":"Write 340 = 4 × 85, then compute 2^85 modulo 341.","active":["left"],"values":{"left":"32","center":"—","right":"—"}},
+    {"title":"Square the residue","note":"32 squared is 1024, leaving remainder 1. The first residue was neither 1 nor 340.","active":["left","center"],"values":{"left":"32","center":"1","right":"—"}},
+    {"title":"Reject the candidate","note":"Neither entry was 340, and the chain started at 32. Base 2 proves compositeness.","active":["right"],"values":{"left":"32","center":"1","right":"Composite"}},
+  ]}
+/>
+
+## Experiment
+
+The runner compares the bounded test with trial division on small integers, then checks a known strong pseudoprime to the first eleven prime bases and values near the unsigned limit.
+
+<CodeRunner language="python" timeoutMs={60000} code={`BASES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
+
+
+def is_prime_64(n):
+    if not 0 <= n < 2**64:
+        raise ValueError("expected an unsigned 64-bit integer")
+    if n < 2:
+        return False
+
+    for p in BASES:
+        if n % p == 0:
+            return n == p
+
+    d, s = n - 1, 0
+    while d % 2 == 0:
+        d //= 2
+        s += 1
+
+    for a in BASES:
+        x = pow(a, d, n)
+        if x == 1 or x == n - 1:
+            continue
+        for _ in range(s - 1):
+            x = x * x % n
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def trial_is_prime(n):
+    from math import isqrt
+
+    return n >= 2 and all(n % d for d in range(2, isqrt(n) + 1))
+
+
+assert all(is_prime_64(n) == trial_is_prime(n) for n in range(10_000))
+
+for n, expected in (
+    (341, False),
+    (3_825_123_056_546_413_051, False),
+    (18_446_744_073_709_551_557, True),
+    (2**64 - 1, False),
+):
+    result = is_prime_64(n)
+    assert result == expected
+    print(n, "prime" if result else "composite")
+`} />
+
+## Pitfalls
+
+- The initial residue 1 passes a base. A later 1 only passes if a preceding entry already hit −1.
+- With `s = 1`, the initial residue is the only entry. Checking additional squarings changes the test.
+- The bound is exclusive. A larger integer needs a different guarantee.
+
+## Practice
+
+1. Trace base 2 on 2047, then use trial division to explain why the base's decision is insufficient.
+2. Classify up to 10,000 unsigned 64-bit queries, including 0, 1, primes up to 37, prime squares, and the largest valid input.
+3. For an odd composite coprime to 2 with a base-2 chain that reaches 1 from a residue other than ±1, recover a proper factor using a gcd. Explain why it works.
+
+## Quiz
+
+<Quiz id="cp-m17-miller-rabin" tags={["number-theory","miller-rabin"]} questions={[
+  {"type":"mcq","q":"Which entries can pass a base when s = 1?","options":["Only an initial 1 or n - 1","Any initial odd residue","Any later 1"],"answer":0,"explain":"There is only one entry in the checked chain."},
+  {"type":"mcq","q":"What does a failed base prove?","options":["The number is composite","The number passes other bases","The number is out of range"],"answer":0,"explain":"A prime satisfies the strong test for every coprime base."},
+  {"type":"mcq","q":"Why do twelve passed bases suffice in this lesson?","options":["Twelve is always sufficient","The smallest composite passing all twelve exceeds the input range","Each base checks one bit"],"answer":1,"explain":"The result is tied to these specific bases and the proven bound."},
+]} />
