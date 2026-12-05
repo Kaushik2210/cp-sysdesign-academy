@@ -1,0 +1,192 @@
+---
+title: "Design a Presence Service"
+track: sd
+module: realtime-and-cache-case-studies
+order: 2
+difficulty: hard
+estMinutes: 50
+prerequisites: ["sd/networking-and-apis/real-time-communication", "sd/consensus-and-coordination/leases-locks-and-fencing"]
+tags: [presence, leases, websocket, case-study]
+type: case-study
+furtherReading:
+  - title: "RFC 6455, WebSocket Ping and Pong"
+    url: https://www.rfc-editor.org/rfc/rfc6455.html#section-5.5.2
+  - title: "etcd Lease and Watch APIs"
+    url: https://etcd.io/docs/v3.6/learning/api/
+  - title: "etcd API guarantees, resumable watches and progress notifications"
+    url: https://etcd.io/docs/v3.6/learning/api_guarantees/
+---
+
+## Requirements
+
+A rehearsal app shows who is reachable in a private room. A singer can join from a tablet and a phone, then switch networks without disappearing from the roster. Presence is a signal about active connections. The rehearsal's membership and permissions live in a separate durable service.
+
+- A user is online while at least one authenticated device slot has an unexpired session lease. A close or expiration affects only the matching session. A replacement session gets a new generation.
+- Deliver online transitions within 2 seconds at p99 on a healthy path. Renew every 10 seconds with jitter, use a 30-second lease, and budget another 5 seconds for expiration processing and delivery at p99 on a healthy path. Measure silent-disconnect detection from the last accepted renewal.
+- Provide batch snapshots and resumable, at-least-once updates for authorized room members. During a partition, show unknown when the service loses confidence in a snapshot or stream.
+- Support 1.2 million concurrent sessions and 40,000 peak batch-read requests/s of up to 20 users. Bound work per room and per subscriber.
+
+## Estimates
+
+With 1.2 million sessions refreshing every 10 seconds, expect 120,000 renewals/s before retries. At 192 B of estimated session and timer-index footprint, active entries total about 230 MB logical state. Three replicas take about 691 MB before allocation overhead, logs and aggregate rows. Across 60 independently replicated shards, an even split gives 2,000 renewals/s and 20,000 sessions per shard. Benchmark quorum commits with simultaneous expiry and reconnect traffic. If batches are full, reads can touch 800,000 user states/s before grouping by shard. Budget reads by subject count and group a batch by owner.
+
+Assume 8,000 peak online/offline transitions/s with a transition-weighted mean of 15 connected viewers. That gives 120,000 deliveries/s, or 14.4 MB/s at 120 B per event before WebSocket and TLS framing. A person watched by 20,000 viewers can dominate one fanout worker. Publish once per interested gateway, fan out locally, and cap slow subscriber queues.
+
+## API and schema
+
+| Operation | Contract |
+| --- | --- |
+| `Open(user, slot, expected_generation, open_id)` | Atomically compare the slot's generation, allocate a new one and return its lease deadline. Replaying the same open ID during the retry window returns the original result. |
+| `Renew(user, slot, generation, sequence)` | Extend an active matching lease using the owner's time. Repeated or older sequence numbers cannot extend it. |
+| `Close(user, slot, generation)` | Remove only the matching lease. Closing an absent or superseded generation has no effect. |
+| `POST /v1/presence:batchGet` | Accept up to 20 authorized subjects. Return status, version and observation time, with a shard cursor for each successfully read shard. |
+| `WS /v1/presence/stream` | Subscribe to an authorized subject set using the snapshot's shard cursors. Return versioned transitions or request a fresh snapshot when replay is unavailable. |
+
+| Record | Key and values |
+| --- | --- |
+| Session | `(user, slot)` → `generation, last_sequence, deadline`. An inactive slot can retain a generation high-water mark. |
+| Deadline index | `(shard, deadline, user, slot, generation)`. Each renewal replaces the indexed deadline in the same transaction. |
+| User state | `user` → `online, version`. Versions increase across transitions, including after an offline period. |
+| Change log | `(shard, offset)` → `user, version, online`. Committed with the aggregate update. |
+
+Route all slots for a user to one shard. Use a bounded number of registered slots. Keep generation high-water marks and recently processed open IDs for the relevant retry horizon. If a slot is retired and recreated, allocate a new slot identity. This prevents an old close or open retry from matching a later session.
+
+## Architecture
+
+<Diagram kind="mermaid" code={`flowchart LR
+  D["Devices"] <-->|WebSocket| G["Session gateways"]
+  G -->|open renew close| S["Replicated owner shards"]
+  T["Deadline sweeper"] -->|conditional expiry| S
+  Q["Batch snapshot API"] -->|read state and cursor| S
+  S -->|transactional change log| F["Fanout workers"]
+  F -->|ordered updates and progress| G`} caption="One owner shard serializes a user's sessions. Gateways deliver presence transitions to authorized viewers." />
+
+1. **Turn transport liveness into a lease.** A gateway forwards a new, timely observed heartbeat for the current connection. Use application heartbeats or match a WebSocket Pong to a recent Ping. A socket handle alone provides no proof that the device is reachable. Discard queued heartbeats older than the service's accepted age bound and stop renewing if the gateway loses observations. [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.5.2)
+2. **Evaluate deadlines on the owner.** A transaction checks due leases for that user before applying a renewal, open, close or snapshot. Expiry work uses a compare on both generation and deadline, since renewal can move the deadline without changing generation. Elapsing the last lease commits an offline transition. Use an indexed sweeper for idle users with no incoming calls. Use bounded clock uncertainty across replicas and fence an old owner through quorum leadership. Return unknown or pause lease decisions if the new leader cannot establish time within the required bound.
+3. **Snapshot, then replay.** Read each shard's requested states and its log high-water mark from the same consistent view. Resume strictly after that offset. Store per-shard cursors when all messages through that cursor have been applied, and deduplicate per-user versions. On a replay gap, replace the affected shard's states from a new snapshot before resuming. etcd's revisioned watches offer a related snapshot-and-replay model and cancel watches that request compacted history. [etcd Watch API](https://etcd.io/docs/v3.6/learning/api/)
+4. **Age out uncertain views.** Send progress checkpoints through the same ordered stream. Advertise a healthy checkpoint only when the owner can process renewals, the sweeper is within its lag budget, and the fanout has delivered all relevant events through that checkpoint. A gateway or viewer with expired progress shows unknown until it catches up. A TCP connection can remain open while data-plane progress stalls.
+
+## Worked example
+
+At t=0, tablet slot T opens generation 4 and phone slot P opens generation 9. At t=19 the phone reconnects as generation 10, with deadline t=49. At t=20 a delayed close for generation 9 arrives. The owner discards it. When the tablet expires at t=30, the user stays online because generation 10 is still live. If no later phone heartbeat arrives, the final lease expires at t=49 and the sweeper commits one offline transition. A subscriber who briefly disconnected can replay that transition using the last applied cursor.
+
+<ConceptWalkthrough
+  title="Presence survives a phone reconnect"
+  nodes={[
+    {id: "tablet", label: "Tablet", x: 24, y: 25},
+    {id: "owner", label: "Owner", x: 50, y: 67},
+    {id: "phone", label: "Phone", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Two live sessions", note: "The tablet and phone each have a lease. Viewers receive one online transition.", active: ["tablet", "owner", "phone"], values: {owner: "Online"}, edges: [{from: "tablet", to: "owner"}, {from: "phone", to: "owner"}]},
+    {title: "Phone reconnects", note: "The owner replaces generation 9 with 10. The delayed close for 9 cannot remove 10.", active: ["phone", "owner"], values: {phone: "Gen 10"}, edges: [{from: "phone", to: "owner"}]},
+    {title: "Last lease expires", note: "The tablet lease expires first. The roster switches to offline only when the phone lease also expires.", active: ["owner"], values: {owner: "Offline"}},
+  ]}
+/>
+
+## Python demo
+
+This single-user model compares generation, renewal sequence and deadlines. Each call uses the same exact clock supplied by the test. Calling `sweep` represents expiry processing on the owner.
+
+<CodeRunner language="python" code={`from dataclasses import dataclass
+
+
+@dataclass
+class Session:
+    generation: int
+    sequence: int
+    deadline: int
+
+
+class Presence:
+    def __init__(self):
+        self.sessions = {}
+        self.generations = {}
+        self.transitions = []
+
+    def publish(self):
+        online = bool(self.sessions)
+        previous = self.transitions[-1][1] if self.transitions else False
+        if online != previous:
+            self.transitions.append((len(self.transitions) + 1, online))
+
+    def sweep(self, now):
+        for slot, session in list(self.sessions.items()):
+            if session.deadline <= now:
+                del self.sessions[slot]
+        self.publish()
+
+    def open(self, slot, expected_generation, now):
+        self.sweep(now)
+        current = self.generations.get(slot, 0)
+        if expected_generation != current:
+            return None
+        generation = current + 1
+        self.generations[slot] = generation
+        self.sessions[slot] = Session(generation, 0, now + 30)
+        self.publish()
+        return generation
+
+    def renew(self, slot, generation, sequence, now):
+        self.sweep(now)
+        session = self.sessions.get(slot)
+        if session is None or session.generation != generation:
+            return False
+        if sequence <= session.sequence:
+            return False
+        session.sequence = sequence
+        session.deadline = now + 30
+        return True
+
+    def close(self, slot, generation, now):
+        self.sweep(now)
+        session = self.sessions.get(slot)
+        if session is None or session.generation != generation:
+            return False
+        del self.sessions[slot]
+        self.publish()
+        return True
+
+
+presence = Presence()
+assert presence.open("tablet", 0, 0) == 1
+old = presence.open("phone", 0, 0)
+assert presence.renew("phone", old, 1, 10)
+assert not presence.renew("phone", old, 1, 11)
+assert presence.sessions["phone"].deadline == 40
+new = presence.open("phone", old, 19)
+assert new == old + 1
+assert presence.open("phone", old, 19) is None
+assert not presence.close("phone", old, 20)
+assert not presence.renew("phone", old, 2, 21)
+presence.sweep(30)
+assert list(presence.sessions) == ["phone"]
+assert presence.transitions == [(1, True)]
+assert not presence.renew("phone", new, 1, 49)
+assert presence.transitions == [(1, True), (2, False)]
+print("Transitions:", presence.transitions)`} />
+
+## Failure modes and trade-offs
+
+| Failure mode | Response |
+| --- | --- |
+| Gateway process dies with thousands of sockets | Stop renewals and let leases expire. Jitter reconnects and isolate reconnect traffic from renewals so a spike does not expire healthy sessions. |
+| A timer fires after a renewal moved its deadline | Compare the timer's generation and deadline with the live row in the transaction. Ignore a superseded timer. |
+| A shard or watcher loses progress | Stop marking its view fresh. Rebuild a shard snapshot if replay history is compacted, and measure snapshot recovery separately from steady-state delivery. |
+| One room overwhelms fanout | Share upstream subscriptions by gateway, isolate large rooms in bounded queues, and ask lagging viewers to resnapshot when the queue drops their replay position. |
+
+Shorter leases improve offline detection and require more renewal capacity or tolerate fewer missed heartbeats. Per-device leases preserve multi-device semantics at the cost of higher cardinality. One owner per user avoids reconciling conflicting transitions, while a regional partition can make a remote viewer's state unknown. A durable transition log improves recovery and adds write cost. Keep heartbeats off the fanout stream and publish only the aggregate changes.
+
+## Practice
+
+1. At 1.8 million sessions, calculate the renewal load if the interval falls to 6 seconds. Estimate per-shard renewals with 75 shards and 20% retry traffic.
+2. Work through a heartbeat and an expiry transaction with the same timestamp. Define how the owner breaks the tie and what the client does after rejection.
+3. A viewer's snapshot has cursors 42 and 70 for two shards. The second shard has compacted through 75. Describe how to rebuild that part of the view without replaying stale events or resetting the healthy shard.
+
+## Quiz
+
+<Quiz id="sd-m19-presence" tags={["presence", "leases"]} questions={[
+  {type: "mcq", q: "A phone reconnects with a new generation before an old close arrives. What should the owner do with the old close?", options: ["Apply it to all of the user's sockets", "Apply it to the replacement phone session", "Ignore it because the generation differs"], answer: 2, explain: "Generation fencing lets close affect only the session that issued it."},
+  {type: "mcq", q: "What should the viewer do when the required replay offset has been compacted?", options: ["Take a fresh snapshot and replay after its cursor", "Resume from the latest offset with the existing state", "Treat each subject as offline until the next event"], answer: 0, explain: "A snapshot reconstructs states whose missed transitions can no longer be replayed."},
+  {type: "mcq", q: "When should the tablet's expiry make the user offline?", options: ["Whenever the tablet expires", "When the tablet expires and no other lease is live", "When a single watcher stops receiving events"], answer: 1, explain: "Online is an aggregate over all current session leases."},
+]} />
