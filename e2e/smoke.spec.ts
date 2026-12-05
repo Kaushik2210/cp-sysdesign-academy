@@ -1498,6 +1498,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/estimation/numbers-every-engineer-should-know/", [
       ["Separate round-trip cost from work when batching", "Identify what the batch saved"],
     ], true],
+    ["/sd/estimation/qps-storage-bandwidth/", [
+      ["Distinguish client bandwidth from origin bandwidth", "Budget for a cold cache"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
