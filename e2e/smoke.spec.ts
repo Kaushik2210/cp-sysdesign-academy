@@ -1504,6 +1504,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/complexity-analysis/amortized-analysis/", [
       ["Charge an expensive increment to earlier bit sets", "Charge each clear to a prior set"],
     ], true],
+    ["/cp/complexity-analysis/estimating-from-constraints/", [
+      ["Bound sum-of-squares work using both constraints", "Check that the tighter bound is attainable"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
