@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("267");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("268");
   });
 });
 
@@ -1632,6 +1632,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/data-serving-case-studies/design-a-log-search-pipeline/", [
       ["Prune chunks before searching message bodies", "Scan under the byte budget"],
+    ], true],
+    ["/sd/data-serving-case-studies/design-durable-workflow-orchestration/", [
+      ["Recover after an effect commits before its acknowledgement", "Retry without sending a second notification"],
     ], true],
   ];
 

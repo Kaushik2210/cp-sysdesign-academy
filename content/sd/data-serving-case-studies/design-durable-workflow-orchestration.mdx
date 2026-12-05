@@ -1,0 +1,116 @@
+---
+title: "Design a Durable Workflow Orchestration Service"
+track: sd
+module: data-serving-case-studies
+order: 3
+difficulty: hard
+estMinutes: 40
+prerequisites: ["sd/microservice-patterns/cqrs-and-event-sourcing","sd/distributed-theory/distributed-commit-and-sagas"]
+tags: ["workflows","replay","idempotency"]
+type: case-study
+furtherReading:
+  - title: "Temporal, Workflow Execution overview"
+    url: https://docs.temporal.io/workflow-execution
+---
+
+## Requirements and estimates
+
+A document export flow reserves capacity, renders a file, and notifies its owner. It can pause, survive worker failures, and retry intermediate work. Clients need a stable workflow ID and a read API. Target a start-acknowledgement p95 of 120 ms under ordinary load and a 30-second dispatch SLO for ready activities. Business deadlines and retry budgets are tracked independently.
+
+At 250 workflows/s with 12 events per workflow, the history store writes 3,000 events/s. At 500 bytes per event it retains 129.6 GB/day before replication and indexing. Seven days of active histories would use about 907 GB at that rate. Long-running workflows may need snapshots or segmented runs to bound replay time.
+
+## API and schema
+
+| Endpoint | Contract |
+| --- | --- |
+| POST /workflows | Accept deterministic workflow ID, definition version and input. Identical start retries return the existing run. |
+| POST /workflows/{id}/signals | Deduplicate using caller-scoped signal ID and append at the next history sequence. |
+| GET /workflows/{id} | Return run status and history sequence used for that response. |
+
+A history row uses (workflow ID, run ID, sequence) and stores event type, activity ID, attempt and payload reference. Append using an expected sequence number so only one reducer turn commits. Persist task enqueue with that append through an outbox and retain a dispatch idempotency key.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Client] --> H[History service]
+  H --> O[Task outbox]
+  O --> W[Activity workers]
+  W --> S[Idempotent effect service]
+  W --> H
+  H --> R[Replay reducer]
+  R --> H`} />
+
+## Replay and recovery
+
+Workflow code is a deterministic reducer of event history. Store timer results, random choices and external outcomes as events when they affect decisions. Replay regenerates pending decisions from history; it must suppress side effects already recorded. Activity workers execute effects outside the reducer. Use a stable activity ID as the destination’s idempotency key, independent of attempt number. If the effect destination cannot deduplicate within its own transaction, reconcile or design a compensating action instead of promising exactly-once effects.
+
+| Choice | Benefit | Trade-off |
+| --- | --- | --- |
+| Replay from the beginning | Simple debugging and audit trail | CPU cost grows with history length |
+| Use snapshots and segmented runs | Bound restore latency | Versioning and migration complexity |
+| Retry timed-out effects | Recovery from transient worker failure | Unknown outcomes require idempotency or reconciliation |
+
+If a worker finishes an expired attempt, accept completion only for the current attempt token. Stable effect identity still protects against the expired attempt executing late. Deploy new reducer versions with explicit compatibility tests against recorded histories.
+
+## Animated walkthrough
+
+<ConceptWalkthrough
+  title="Recover after an effect commits before its acknowledgement"
+  nodes={[
+  {"id":"n0","label":"History","x":24,"y":25},
+  {"id":"n1","label":"Effect","x":50,"y":67},
+  {"id":"n2","label":"Attempt","x":76,"y":25},
+  ]}
+  frames={[
+  {"title":"Schedule a stable activity ID","note":"The reducer records notification activity notify-42. The worker receives attempt one.","values":{"n0":"scheduled","n1":"key 42","n2":"attempt 1"},"active":["n0","n2"]},
+  {"title":"Lose the acknowledgement","note":"The destination commits the notification and its idempotency record. A worker crash prevents history from recording completion.","values":{"n0":"pending","n1":"committed","n2":"lost reply"},"active":["n1"]},
+  {"title":"Retry without sending a second notification","note":"Attempt two uses the same activity key. The destination returns the stored result and the worker records completion.","values":{"n0":"completed","n1":"same result","n2":"attempt 2"},"active":["n0","n1","n2"]},
+  ]}
+/>
+
+## Run and verify
+
+<CodeRunner language="python" code={`def decision(history):
+    if ("done", "notify-42") in history:
+        return None
+    return "notify-42"
+
+class Destination:
+    def __init__(self):
+        self.results = {}
+        self.delivered = []
+
+    def notify(self, activity):
+        if activity not in self.results:
+            # Model one atomic destination transaction.
+            self.delivered.append(activity)
+            self.results[activity] = "receipt-1"
+        return self.results[activity]
+
+target = Destination()
+history = [("scheduled", "notify-42")]
+key = decision(history)
+receipt = target.notify(key)
+# The acknowledgement is lost. History remains unchanged.
+assert decision(history) == key and target.delivered == [key]
+assert target.notify(decision(history)) == receipt
+history.append(("done", key))
+assert decision(history) is None
+assert target.delivered == [key]
+print("A replayed activity produced one durable external effect.")
+`} />
+
+## Scope of the model
+
+The snippet models the destination transaction and one serialized workflow only. It does not implement a durable queue, compare-and-set history append, concurrency, or timeout recovery.
+
+## Practice
+
+1. Add one retry timer and define which event advances the virtual clock during replay.
+2. Trace a crash after the activity event is committed but before the queue entry appears.
+3. Design a migration that changes emitted commands while keeping old in-flight histories replayable.
+
+## Quiz
+
+<Quiz id="sd-design-durable-workflow-orchestration" tags={["workflows","replay","idempotency"]} questions={[
+  {"type":"mcq","q":"What should a retry reuse?","options":["The stable activity ID","The same attempt token","A fresh workflow ID"],"answer":0,"explain":"Use an activity identity for effects and a separate token for attempt ownership."},
+  {"type":"mcq","q":"What makes replay safe?","options":["Deterministic decisions and recorded external outcomes","Random fresh values on every replay","Starting activity side effects inside the reducer"],"answer":0,"explain":"Recorded nondeterministic results must produce the same decisions."},
+]} />

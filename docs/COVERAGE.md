@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 267 lessons there are 448 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 268 lessons there are 449 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 309 trackable steps and 6 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 310 trackable steps and 6 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -84,7 +84,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 18 Case studies: data and transactions | Partial (14: ticket booking, search autocomplete, file storage and sync, metrics and monitoring, distributed message queue, hotel booking, e-commerce checkout and inventory, stock exchange matching engine, ad click aggregation, real-time leaderboard, unique ID generator, distributed job scheduler, feature flag service, data pipeline for analytics; no further case studies planned in this module) | 14 |
 | 19 Case studies: realtime and caching | Partial (distributed cache placement and stale-fill protection, multi-device presence and reconnect recovery, distributed rate-limiter service and regional quota budgets) | 3 |
 | 20 Case studies: media and collaboration | Partial (photo publication, derivative processing, and deletion) | 1 |
-| 21 Case studies: data serving and workflows | Partial (time-series storage with revisioned compaction, distributed log search with bounded scans) | 2 |
+| 21 Case studies: data serving and workflows | Partial (time-series storage with revisioned compaction, distributed log search with bounded scans, durable workflows with replay and idempotent activities) | 3 |
 | 22–25 (more Level 3 case studies) | Planned | 0 |
 | 26 ML platform case studies | Partial (point-in-time feature storage, staged model deployment, recommendation serving and experiment evaluation) | 3 |
 | 27 Object-oriented design and patterns | Complete (3: SOLID principles in practice, creational and structural patterns, behavioural patterns; examples are in Python, so patterns that dissolve into functions there are called out) | 3 |
