@@ -1477,6 +1477,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/math-basics/combinatorics-basics/", [
       ["Remove the overcount from identical letters", "Divide into equally sized groups"],
     ], true],
+    ["/cp/math-basics/fast-exponentiation/", [
+      ["Advance Fibonacci pairs with a matrix power", "Compose three steps"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
