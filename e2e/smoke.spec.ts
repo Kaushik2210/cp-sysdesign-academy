@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("261");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("262");
   });
 });
 
@@ -1614,6 +1614,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/lld-case-studies/design-chess-move-validation/", [
       ["A rook move exposes its king", "Reject the candidate"],
+    ], true],
+    ["/sd/media-and-collaboration-case-studies/design-a-photo-sharing-service/", [
+      ["A thumbnail arrives after removal", "Reject the completion"],
     ], true],
   ];
 

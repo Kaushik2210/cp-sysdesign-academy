@@ -1,0 +1,226 @@
+---
+title: "Design a Photo Sharing Service"
+track: sd
+module: media-and-collaboration-case-studies
+order: 1
+difficulty: hard
+estMinutes: 55
+prerequisites: ["sd/storage/blob-stores", "sd/queues-and-streaming/delivery-semantics-and-idempotency"]
+tags: [photo-sharing, media-pipeline, feed, case-study]
+type: case-study
+furtherReading:
+  - title: "Amazon S3 versioning and retrieval by version ID"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/versioning-workflows.html
+  - title: "Amazon S3 event notification ordering and delivery"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html
+  - title: "PostgreSQL transaction isolation, Read Committed"
+    url: https://www.postgresql.org/docs/16/transaction-iso.html#XACT-READ-COMMITTED
+  - title: "AWS transactional outbox pattern and reference implementation"
+    url: https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html
+  - title: "CloudFront viewer-request and origin-request triggers"
+    url: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/lambda-cloudfront-trigger-events.html
+---
+
+## Requirements
+
+A photo-sharing app called Dayframe lets people post one photo at a time to followers and browse a reverse-chronological home feed. Originals stay private. The poster sees processing progress while workers produce a thumbnail and a full-size display image. Followers see the post only after both derivatives pass validation and the post commits as published.
+
+- Target p95 under 10 seconds from accepted upload completion to publication. Target p95 under 200 ms for a 20-item feed page before fetching images and p95 under 5 seconds from publication to feed discovery for active followers.
+- A successful removal immediately stops new feed eligibility and media authorization decisions that begin after its commit. Downloads authorized earlier can finish. Copies already fetched by devices cannot be recalled.
+- Support at-least-once jobs and events. Duplicate or delayed completions must never publish a removed post. Separate logical removal, which gates visibility, from asynchronous erasure of stored media.
+- Scope this design to still images, one metadata home region, and posts visible to the owner and approved followers. Use a fresh permission check for every media request and fail closed if the authority is unreachable.
+
+## Illustrative estimates
+
+At 400,000 accepted photos/day, 3 MB originals take 1.2 TB/day and two derivatives totaling 450 KB add 180 GB/day. Thirty days of ingest represents 41.4 TB of logical storage before replication, removal, and abandoned uploads. At a 40-photo/s peak and 0.35 CPU-seconds per photo for both derivatives, transforms consume 14 CPU cores at saturation. Keeping utilization at 70% takes around 20 cores before retries or zonal redundancy. Benchmark with the actual mix of formats and pixel counts.
+
+At 5,000 peak feed pages/s and 20 candidates per page, hydration evaluates at least 100,000 candidates/s when pages are full, before scanning past removed or inaccessible posts. If a page triggers eight image requests on average, the media gate handles about 40,000 checks/s even when every image is cached at the edge. One post by an author with 2 million followers would require up to 2 million inbox writes with push-only fanout. Keep that author's posts in an author timeline and merge them at read time.
+
+## API and schema
+
+| API | Contract |
+| --- | --- |
+| `POST /v1/posts` | Create a draft and return a post ID plus a short-lived, write-only upload target. A client idempotency key returns the same draft on retry. |
+| `POST /v1/posts/:id/upload-complete` | Bind a verified object version and checksum to the draft. Return `202` for processing. Retrying the same binding returns its status. A different version after binding returns `409`. |
+| `GET /v1/posts/:id` | Show processing progress to the owner. For followers, return the post only after current publication and follow checks pass. |
+| `GET /v1/feed?cursor=...` | Return eligible posts in descending `(published_at, post_id)` order. The opaque cursor identifies a scan boundary. Late fanout may require a refresh at the top. |
+| `GET /v1/media/:post_id/:generation/:variant` | Check current visibility and manifest membership before returning bytes. Use the same authorization path on CDN hits and misses. |
+| `DELETE /v1/posts/:id` | For the owner, commit terminal removal and return `204`. Repeating a successful removal is idempotent. |
+
+| Record | Key and fields |
+| --- | --- |
+| Post | `post_id` → `author_id, state, media_generation, revision, source_version, manifest_id, published_at, removed_at`. States are `draft → processing → published`, with processing also able to enter `failed` and terminal `removed` reachable from any state. |
+| Derivative | `(post_id, media_generation, variant)` → winning immutable object reference, dimensions and checksum. Duplicate jobs may produce separate attempts, but only one validated result per slot wins. |
+| Manifest and outbox | A manifest lists the committed derivative references. `(post_id, revision)` identifies each outbox entry with its event type and data. Store the manifest pointer and published event in the same transaction as the state change. |
+| Graph and timelines | Approved follow edge `(author_id, viewer_id)`. Index by viewer as well. Author timeline keyed by `(author_id, published_at, post_id)`. Viewer inbox keyed for reverse time scans with one entry per viewer and post. |
+
+`media_generation` is the token workers must match when recording results or publishing. `revision` orders externally consumed changes. Publication preserves the generation and advances the revision. Removal advances both, fencing workers and ordering the tombstone after any publication. Post IDs are never reused.
+
+## Architecture
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C["Photo client"] -->|create or remove| A["Post API"]
+  C -->|direct upload| O["Private object storage"]
+  A --> M["Post DB and outbox"]
+  M -->|process event| Q["Job queue"]
+  Q --> W["Derivative workers"]
+  W -->|read originals and write variants| O
+  W -->|conditional completion| M
+  M -->|publish and remove events| F["Feed projector"]
+  F --> I["Viewer inboxes"]
+  C --> R["Feed API"]
+  R --> I
+  R -->|hydrate and check follows| M
+  C --> E["Media gate and CDN"]
+  E -->|authorize before cache lookup| M
+  E -->|authorized cache miss| O`} caption="The post database controls publication and removal. Feed indexes and the CDN accelerate reads behind current visibility checks." />
+
+1. **Bind the original.** A client writes directly to a private, versioned staging bucket. The completion API verifies that the object belongs to the draft and checks version, size and checksum before binding it and appending a processing job in one transaction. A presigned upload can be replayed before it expires. Workers fetch by the bound version ID even if the same key receives another upload. Object-created notifications can wake reconciliation, while the durable processing command comes from the metadata outbox. Storage notifications can repeat or arrive out of order. [S3 presigned uploads](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html), [S3 versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/versioning-workflows.html), [S3 event notifications](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)
+2. **Process without exposing bytes.** Validate by decoding the image under size and pixel limits, apply orientation, strip location metadata, and write private derivatives to immutable attempt-specific keys. Record a validated variant only while the post is processing the same generation. Use unique derivative slots so retries cannot replace winning references. In a short transaction, lock the post row, check state and generation, confirm every required variant, and commit the manifest, author timeline entry and publication event. Removal takes the same row lock, advances generation and revision, and appends a removal event. Blob writes happen outside both transactions. PostgreSQL row locks or a conditional update on that same row serialize the state changes. [PostgreSQL Read Committed](https://www.postgresql.org/docs/16/transaction-iso.html#XACT-READ-COMMITTED)
+3. **Project candidate feeds.** Push post references into active follower inboxes for ordinary authors. For high-fanout authors, pull from their timelines in bounded batches on read. Merge streams by the same stable sort key and deduplicate by post ID. Keep inbox revisions and removal markers to ignore late older events. Retain markers through the maximum replay horizon, or recheck authoritative state when rebuilding from older history. During an author-mode migration, query both paths for the affected window until backfill and delivery catch up.
+4. **Hydrate and authorize.** Batch current post and follow checks in a consistent authoritative read. Scan until the page fills or the scan budget runs out. Advance the cursor past the last examined candidate, including filtered items. The feed can return a short page when candidates are stale. The media gate repeats authorization on each request, even when bytes are cached. Cache bytes by immutable derivative identity after authorization, keep the origin private, and send downstream responses with `Cache-Control: private, no-store` so fresh requests return to the media gate. An origin-only hook would miss cache hits. [CloudFront trigger timing](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/lambda-cloudfront-trigger-events.html)
+
+## Worked example
+
+Mira uploads a rooftop photo as post `p17`. Full-size and thumbnail jobs share generation 7. The full-size bytes and reference have been recorded. The last thumbnail worker writes its private object but pauses before reporting completion.
+
+| Time | Action | Visible result |
+| --- | --- | --- |
+| 12:00:01 | The thumbnail write succeeds. The worker has no publication commit yet. | The owner sees processing. Followers see no post. |
+| 12:00:02 | Mira removes `p17`. The transaction commits `removed` with generation 8 and revision 2. | New feed and media checks exclude the post. Cleanup is queued. |
+| 12:00:03 | The worker reports generation 7, then retries the same message. | Both completions are rejected. No manifest or publish event is committed. The thumbnail attempt is eligible for cleanup. |
+
+If publication wins the row lock first, it can briefly show the post at revision 2. Removal then commits at revision 3. If an inbox projector receives revision 3 before revision 2, its tombstone rejects the delayed publication event. If a stale inbox row survives or an earlier page still shows the photo, fresh hydration and media authorization consult the removed post. Purging bytes remains a separate step.
+
+<ConceptWalkthrough
+  title="A thumbnail arrives after removal"
+  nodes={[
+    {id: "job", label: "Worker", x: 24, y: 25},
+    {id: "post", label: "Post", x: 50, y: 67},
+    {id: "feed", label: "Feed", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Write the thumbnail", note: "The worker stores a private thumbnail for generation 7. The post is still processing.", active: ["job", "post"], values: {job: "Gen 7"}, edges: [{from: "job", to: "post"}]},
+    {title: "Commit removal", note: "The owner removes the post. The metadata transaction advances it to generation 8.", active: ["post"], values: {post: "Gen 8"}},
+    {title: "Reject the completion", note: "The pending completion carries generation 7. It creates no publish event, and followers see no post.", active: ["job", "post", "feed"], values: {feed: "Hidden"}, edges: [{from: "job", to: "post"}]},
+  ]}
+/>
+
+## Python demo
+
+This deterministic model serializes each method like a transaction on one post. A reported variant stands for bytes already written and verified. The projector models an inbox entry with a versioned removal marker. Run both database commit orders, then deliver the events in reverse order with duplicates.
+
+<CodeRunner language="python" code={`REQUIRED = frozenset({"thumbnail", "display"})
+
+
+class Post:
+    def __init__(self):
+        self.state = "processing"
+        self.generation = 7
+        self.revision = 1
+        self.variants = {}
+        self.manifest = None
+        self.outbox = []
+
+    def complete(self, generation, variant, object_key):
+        if self.state != "processing" or self.generation != generation:
+            return False
+        if variant not in REQUIRED:
+            return False
+        self.variants.setdefault(variant, object_key)
+        if REQUIRED.issubset(self.variants):
+            self.manifest = dict(self.variants)
+            self.state = "published"
+            self.revision += 1
+            self.outbox.append((self.revision, self.state))
+        return True
+
+    def remove(self):
+        if self.state == "removed":
+            return
+        self.state = "removed"
+        self.generation += 1
+        self.revision += 1
+        self.manifest = None
+        self.outbox.append((self.revision, self.state))
+
+
+class InboxEntry:
+    def __init__(self):
+        self.revision = 0
+        self.candidate = False
+
+    def apply(self, event):
+        revision, state = event
+        if revision > self.revision:
+            self.revision = revision
+            self.candidate = state == "published"
+
+    def visible(self, post):
+        return self.candidate and post.state == "published"
+
+
+def start_post():
+    post = Post()
+    assert post.complete(7, "display", "display-attempt-1")
+    assert post.complete(7, "display", "display-attempt-2")
+    assert not post.complete(6, "thumbnail", "stale-variant")
+    assert post.state == "processing" and post.manifest is None
+    return post
+
+
+removed_first = start_post()
+removed_first.remove()
+assert not removed_first.complete(7, "thumbnail", "late-thumb")
+assert not removed_first.complete(7, "thumbnail", "late-thumb")
+removed_first.remove()
+assert removed_first.outbox == [(2, "removed")]
+
+published_first = start_post()
+assert published_first.complete(7, "thumbnail", "thumb-attempt-1")
+assert published_first.manifest == {
+    "display": "display-attempt-1", "thumbnail": "thumb-attempt-1"
+}
+assert not published_first.complete(7, "thumbnail", "thumb-attempt-2")
+assert published_first.outbox == [(2, "published")]
+publish = published_first.outbox[0]
+inbox = InboxEntry()
+inbox.apply(publish)
+assert inbox.visible(published_first)
+
+published_first.remove()
+assert inbox.candidate and not inbox.visible(published_first)
+assert published_first.manifest is None
+assert published_first.outbox == [(2, "published"), (3, "removed")]
+tombstone = published_first.outbox[1]
+rebuilt = InboxEntry()
+for event in (tombstone, publish, publish, tombstone):
+    rebuilt.apply(event)
+assert rebuilt.revision == 3 and not rebuilt.candidate
+print("Both commit orders passed. Late completion and late publication stayed hidden.")`} />
+
+## Failure modes and trade-offs
+
+| Failure mode | Response |
+| --- | --- |
+| Worker dies after writing a derivative | Retry from the bound source version. Keep attempt keys immutable. Competing attempts can reuse a committed winner or leave unreferenced objects for collection. |
+| Cleanup races a slow worker | Fence metadata writes on removal. Reconcile objects again after expiring that generation's bounded write authority and draining in-flight writes. For a live generation, retire losing attempts transactionally before deleting them so cleanup cannot race a new manifest reference. Track and retry version-specific deletion, including overwritten upload versions and replicas subject to retention. |
+| Projector falls behind or applies events out of order | Monitor publish-to-discovery lag. Use idempotent outbox replay, revision checks and authoritative hydration. Keep incomplete fanout tasks retryable until all inbox partitions acknowledge. |
+| Media authorization store is down | Fail closed. CDN bytes can remain cached, but the gate withholds them until it can evaluate current visibility. Use a separate cleanup or invalidation path for eventual cache erasure. |
+| Queue grows after a spike of expensive images | Bound jobs per tenant and resource use per decode. Scale on queue age and CPU, enforce admission limits, and keep a failed post visible as failed to its owner while it remains unpublished. |
+
+Precomputing both sizes gives predictable read costs and a complete manifest at publication. It adds storage and makes publication wait for the slower derivative. On-demand resizing reduces work for unseen posts and can create bursts of duplicate decode work on first access. Push feed entries favor fast reads while amplifying writes. Pulling high-fanout timelines shifts work to reads and caps write amplification. A current visibility check on every media request costs an authorization RPC even on cache hits. A signed URL valid until expiry avoids that RPC and changes the removal contract by introducing an access window.
+
+## Practice
+
+1. A third derivative is optional and can finish after publication. Define how to add it without reopening the post or permitting a stale worker to change a removed post's manifest.
+2. An author switches to pull during an inbox backfill. Specify the merge, deduplication, and cursor rules while both sources return overlapping posts. What would you measure before turning off the old path?
+3. A worker issues an object write before removal, but storage acknowledges it after the first cleanup sweep. Trace how the write-authority window, object inventory, and reconciliation close the deletion gap. Identify separate metrics for invisibility and bytes erased.
+
+## Quiz
+
+<Quiz id="sd-m20-photo-sharing" tags={["media-pipeline", "feed"]} questions={[
+  {type: "mcq", q: "A thumbnail worker reports generation 7 after removal committed generation 8. What should happen?", options: ["Publish if the thumbnail exists", "Reject the completion and arrange cleanup", "Roll the post back to processing"], answer: 1, explain: "Only a matching processing generation can publish. Writing an object does not change post visibility."},
+  {type: "mcq", q: "An inbox consumes removal revision 3 before publication revision 2. How should it handle revision 2?", options: ["Recreate the candidate", "Use event arrival time as the ordering key", "Ignore it because its revision is older"], answer: 2, explain: "The removal marker holds the highest applied revision and fences older events."},
+  {type: "mcq", q: "Where must media authorization run to cover a fresh request for an already cached image?", options: ["Before the viewer request can receive cached bytes", "Only on CDN cache misses", "Only when the home feed was generated"], answer: 0, explain: "A cache hit skips the origin. A viewer-side gate can check current visibility on every request."},
+]} />
