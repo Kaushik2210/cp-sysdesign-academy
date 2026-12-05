@@ -46,16 +46,16 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 11 Graphs: shortest paths and connectivity | Partial (11 lessons: Dijkstra, union-find, minimum spanning tree, topological sort, Bellman-Ford, bipartite graphs, bridges, strongly connected components, 2-SAT, maximum flow, min-cost flow; matching and assignment have their own module) | 11 |
 | 12 Range queries and segment trees | Partial (segment tree, Fenwick tree, sparse table, lazy propagation, persistent segment trees, two-dimensional Fenwick range queries) | 6 |
 | 13 Dynamic programming | Partial (10 lessons: 0/1 knapsack, longest increasing subsequence, coin change, edit distance and LCS, grid paths, bitmask DP, interval DP, digit DP, the convex hull trick, divide and conquer optimisation; no Li Chao tree, Knuth optimisation or Aliens trick yet) | 10 |
-| 14 String matching | Partial (4 lessons: KMP, Z-function, Manacher, suffix arrays with LCP; no suffix automaton or palindromic tree yet) | 4 |
+| 14 String matching | Partial (4 lessons: KMP, Z-function, Manacher, suffix arrays with LCP; suffix automaton in module 18 and palindromic tree in module 23) | 4 |
 | 15 Trees and ancestors | Partial (6 lessons: LCA with binary lifting, Euler tours and subtree queries, tree DP and the diameter, rerooting, heavy-light decomposition, centroid decomposition; virtual trees are in module 22; no link-cut trees yet) | 6 |
 | 16 Heaps and ordered sets | Partial (heap internals and k-way merge, two heaps and the running median with lazy deletion, order statistics with Fenwick trees, randomized treaps with rank and selection) | 4 |
 | 17 Number theory II | Partial (extended Euclid and linear congruences, the Chinese remainder theorem for any moduli, binomial coefficients modulo a prime with Lucas and Catalan, deterministic 64-bit Miller–Rabin, Pollard rho factorization, Euler’s totient function, Möbius inversion) | 7 |
-| 18 Tries and string automata | Partial (3 lessons: tries and maximum xor queries, the Aho-Corasick automaton, the suffix automaton; no palindromic tree, suffix tree or persistent tries yet) | 3 |
-| 19 Dynamic programming II | Partial (sum over subsets, broken profile DP for tilings, Knuth's optimisation, the Li Chao tree, the Aliens trick with a concavity proof) | 5 |
+| 18 Tries and string automata | Partial (3 lessons: tries and maximum xor queries, the Aho-Corasick automaton, the suffix automaton; see module 23 for palindromic trees and persistent tries; suffix trees remain planned) | 3 |
+| 19 Dynamic programming II | Partial (sum over subsets, broken profile DP for tilings, Knuth's optimisation, the Li Chao tree, the Aliens trick with a concavity proof; plug DP and SMAWK remain planned) | 5 |
 | 20 Matching and assignment | Partial (4 lessons with runnable Python, practice prompts and quizzes. One embedded judge problem for weighted assignment.) | 4 |
 | 21 Graphs II | Partial (3 lessons with measured runnable Python demos, practice problems and quizzes: Euler paths, Floyd-Warshall with min-plus matrix powers, functional graphs with binary lifting. No visualizers.) | 3 |
 | 22 Advanced trees | Complete for its planned scope (6 lessons: small-to-large merging, Mo's algorithm for arrays and trees, virtual trees, tree isomorphism with hashing, and link-cut trees, with four embedded judge problems; no top trees or Euler tour trees) | 6 |
-| 23 Advanced strings | Partial (palindromic trees and occurrence propagation, persistent binary tries for range XOR) | 2 |
+| 23 Advanced strings | Partial (palindromic trees and occurrence propagation, persistent binary tries for range XOR; suffix trees remain planned) | 2 |
 | 24 Game theory and counting | Partial (Nim and Sprague–Grundy, inclusion–exclusion, matrix powers and GF(2), FFT and NTT) | 4 |
 | 25 Computational geometry | Partial (Orientation and segment intersection, monotone-chain convex hull, orthogonal sweep line, closest pair) | 4 |
 | 26 Contest strategy | Partial (virtual contests and time triage, upsolving, editorials and rating bands) | 2 |
@@ -70,10 +70,10 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 4 Databases I | Complete (4) | 4 |
 | 5 Load balancing | Complete (4) | 4 |
 | 6 Caching | Complete (5) | 5 |
-| 7 Databases II | Complete (5; no interactive hash-ring visualizer yet) | 5 |
+| 7 Databases II | Complete (5; consistent hashing links to the interactive hash-ring sandbox) | 5 |
 | 8 Queues and streaming | Complete (5) | 5 |
 | 9 Storage | Complete (4) | 4 |
-| 10 Scalability and rate limiting | Complete (5; no interactive simulator yet) | 5 |
+| 10 Scalability and rate limiting | Complete (5; the rate limiter links to the interactive simulator) | 5 |
 | 11 Distributed systems theory | Complete (4: consistency models and PACELC, logical and vector clocks, failure detection and gossip, two-phase commit and sagas; no consensus lesson yet, see module 12) | 4 |
 | 12 Consensus and coordination | Complete (4: consensus and majorities, Raft leader election, Raft log replication and safety, leases and fencing tokens; Paxos is described, not walked through; no Raft implementation exercise yet) | 4 |
 | 13 Microservice patterns | Complete (4: service boundaries and availability, retry amplification and circuit breakers, CQRS and event sourcing, evolving APIs and events; no service mesh or API gateway lesson beyond module 5) | 4 |

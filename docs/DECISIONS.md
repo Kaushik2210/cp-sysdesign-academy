@@ -39,3 +39,5 @@ Format: date — decision — why.
 - 2026-12-05 — The problem ladder uses a build-time snapshot of Codeforces titles and ratings so it works on the static site without live requests. Practice cues are collapsed by default to preserve independent attempts. Each cue links to a relevant academy lesson, and content validation checks those lesson IDs.
 
 - 2026-12-05 — Keep existing lesson URLs and module IDs for saved progress. Publish new advanced CP topics in modules 23–26 and the ML platform case studies in SD module 26. On the roadmap, place the ML case studies with applied AI and keep the new LLD lessons in backend and system design.
+
+- 2026-12-05 — Keep persistent data structures beside their existing range-query and string prerequisites. The Aliens trick lesson proves exact recovery on a path before using relaxed counts. New design case studies use deterministic local demos to make handoffs, expiry, and other failure paths reproducible in the static browser runner.
