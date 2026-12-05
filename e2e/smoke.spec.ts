@@ -1501,6 +1501,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/estimation/qps-storage-bandwidth/", [
       ["Distinguish client bandwidth from origin bandwidth", "Budget for a cold cache"],
     ], true],
+    ["/cp/complexity-analysis/amortized-analysis/", [
+      ["Charge an expensive increment to earlier bit sets", "Charge each clear to a prior set"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
