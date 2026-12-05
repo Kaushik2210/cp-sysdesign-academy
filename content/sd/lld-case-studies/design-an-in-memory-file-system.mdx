@@ -1,0 +1,196 @@
+---
+title: "LLD Case Study: Design an In-Memory File System"
+track: sd
+module: lld-case-studies
+order: 9
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/lld-case-studies/design-an-lru-cache"]
+tags: [lld, case-study, file-system, trees, path-resolution]
+type: case-study
+furtherReading:
+  - title: "Python documentation, pathlib and pure paths"
+    url: https://docs.python.org/3/library/pathlib.html#pure-paths
+  - title: "Python documentation, os.path.normpath"
+    url: https://docs.python.org/3/library/os.path.html#os.path.normpath
+---
+
+## The problem
+
+A planetarium's rehearsal editor needs a scratch file system for cue sheets. Starting at the root, each path component selects a child of the current directory. Two shows can each have a file called `opening.cue` because the containing directory defines the scope of that name.
+
+## Requirements
+
+- Store directories and immutable byte strings in one process. A process restart loses the tree.
+- Accept absolute paths with slash separators. Allow `/` for the root. Reject empty components, trailing slashes on non-root paths, `.`, and `..`. Compare names case-sensitively.
+- Give files and directories one shared namespace per parent. Require an existing directory for every parent. Limit the demo to sequential calls, without symlinks, permissions, or host disk access.
+
+## Model and API
+
+A `Directory` maps names to children. A `File` carries bytes. `FileSystem` owns the root and keeps nodes private so callers cannot bypass path validation or mutate a directory through a returned reference.
+
+<Diagram kind="mermaid" code={`flowchart TD
+  Root["/"] --> Shows["shows"]
+  Shows --> Dawn["dawn"]
+  Shows --> Dusk["dusk"]
+  Dawn --> DawnCue["opening.cue"]
+  Dusk --> DuskCue["opening.cue"]`} caption="Each directory resolves names within its own child map" />
+
+| API | Contract |
+| --- | --- |
+| `mkdir(path)` | Create one directory. Raise `FileExistsError` if the target name is already used, including the root. |
+| `write_file(path, data)` | Create a file or replace its bytes. Raise `IsADirectoryError` if the target is a directory. |
+| `read_file(path)` | Return immutable bytes. Raise `IsADirectoryError` for a directory. |
+| `ls(path)` | Return a new list of child names in lexical order. Raise `NotADirectoryError` for a file. |
+
+An absent component raises `FileNotFoundError`. Traversing through a file raises `NotADirectoryError`. A malformed path raises `ValueError`. These rules belong to the scratch file system. Python's `normpath` collapses syntax that this API rejects, and its behavior depends on the platform.
+
+## Worked example
+
+The editor writes `fade in` at `/shows/dawn/opening.cue` and `blackout` at `/shows/dusk/opening.cue`. Updating the dawn cue to `blue wash` changes just the entry in the dawn directory. An attempt to create `/shows/dawn/opening.cue/alt` fails when traversal needs to treat the cue file as a directory.
+
+<ConceptWalkthrough
+  title="Resolve the dawn cue"
+  nodes={[
+    { id: "shows", label: "shows", x: 24, y: 25 },
+    { id: "dawn", label: "dawn", x: 50, y: 67 },
+    { id: "cue", label: "cue", x: 76, y: 25 },
+  ]}
+  frames={[
+    { title: "Start at the root", note: "The root child map resolves shows to a directory.", active: ["shows"] },
+    { title: "Find dawn", note: "The shows child map resolves dawn. The sibling dusk directory has a different child map.", active: ["dawn"], edges: [{ from: "shows", to: "dawn" }] },
+    { title: "Replace the file", note: "The dawn map replaces opening.cue with the new bytes. The dusk cue still contains blackout.", active: ["cue"], values: { cue: "blue wash" }, edges: [{ from: "dawn", to: "cue" }] },
+  ]}
+/>
+
+## Run it
+
+<CodeRunner language="python" timeoutMs={30000} code={`from dataclasses import dataclass, field
+
+
+@dataclass
+class Directory:
+    children: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class File:
+    data: bytes
+
+
+class FileSystem:
+    def __init__(self):
+        self._root = Directory()
+
+    def _parts(self, path):
+        if path == "/":
+            return []
+        if not path.startswith("/"):
+            raise ValueError(path)
+        parts = path[1:].split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            raise ValueError(path)
+        return parts
+
+    def _directory(self, node, path):
+        if not isinstance(node, Directory):
+            raise NotADirectoryError(path)
+        return node
+
+    def _walk(self, parts, path):
+        node = self._root
+        for part in parts:
+            children = self._directory(node, path).children
+            if part not in children:
+                raise FileNotFoundError(path)
+            node = children[part]
+        return node
+
+    def _parent(self, parts, path):
+        return self._directory(self._walk(parts[:-1], path), path)
+
+    def mkdir(self, path):
+        parts = self._parts(path)
+        if not parts:
+            raise FileExistsError(path)
+        parent = self._parent(parts, path)
+        name = parts[-1]
+        if name in parent.children:
+            raise FileExistsError(path)
+        parent.children[name] = Directory()
+
+    def write_file(self, path, data):
+        if not isinstance(data, bytes):
+            raise TypeError("expected bytes")
+        parts = self._parts(path)
+        if not parts:
+            raise IsADirectoryError(path)
+        parent = self._parent(parts, path)
+        name = parts[-1]
+        if isinstance(parent.children.get(name), Directory):
+            raise IsADirectoryError(path)
+        parent.children[name] = File(data)
+
+    def read_file(self, path):
+        node = self._walk(self._parts(path), path)
+        if isinstance(node, Directory):
+            raise IsADirectoryError(path)
+        return node.data
+
+    def ls(self, path):
+        node = self._walk(self._parts(path), path)
+        return sorted(self._directory(node, path).children)
+
+
+fs = FileSystem()
+fs.mkdir("/shows")
+fs.mkdir("/shows/dusk")
+fs.mkdir("/shows/dawn")
+fs.write_file("/shows/dawn/opening.cue", b"fade in")
+fs.write_file("/shows/dusk/opening.cue", b"blackout")
+fs.write_file("/shows/dawn/opening.cue", b"blue wash")
+assert fs.ls("/shows") == ["dawn", "dusk"]
+assert fs.read_file("/shows/dawn/opening.cue") == b"blue wash"
+assert fs.read_file("/shows/dusk/opening.cue") == b"blackout"
+try:
+    fs.mkdir("/shows/dawn/opening.cue/alt")
+except NotADirectoryError:
+    pass
+else:
+    raise AssertionError("a file cannot contain child entries")
+print(fs.ls("/shows"), fs.read_file("/shows/dawn/opening.cue"))
+`} />
+
+## Trade-offs
+
+Path parsing and walking cost expected O(L), for path length L, under ordinary hash-map behavior. Listing k children adds O(k log k) name comparisons. Replacing a file swaps in an already-immutable byte string. For frequent appends to large files, chunked storage avoids repeatedly copying the whole file and adds bookkeeping for reads.
+
+<TradeOffs caption="Namespace representations" rows={[
+  { option: "Tree with child maps", pros: "Direct child listing and a natural directory boundary", cons: "Every lookup walks the path", chooseWhen: "Directory grouping is central to the API" },
+  { option: "Flat map keyed by full path", pros: "One hash-map lookup after parsing the full key", cons: "Directory listing scans keys unless you maintain another index", chooseWhen: "Mostly exact-path reads" },
+]} />
+
+## Failure modes
+
+- Resolving a missing parent must fail before any writes. Auto-creating parents would hide misspelled directory names under this contract.
+- Writing a file over a directory could discard an entire subtree. Check the destination type before assigning to the child map.
+- A process crash loses all writes. If persistence becomes a requirement, define when a write is acknowledged and how recovery works.
+- With threads, two callers could both pass an existence check. A simple extension locks the entire lookup and mutation, and uses the same lock for reads and listings.
+
+## Practice
+
+1. Add `remove(path)` for files and empty directories. Show how it handles the root, an absent entry, and a directory with children.
+2. Add a rename across directories. Specify what happens if the destination exists or if the caller tries to move a directory below itself. Test that a rejected move leaves both locations intact.
+3. Add a byte quota. Track the size delta on overwrite and test replacing a large file with a smaller one and rejecting an oversized replacement.
+
+## Quiz
+
+<Quiz id="sd-m28-in-memory-file-system" tags={["lld", "case-study", "file-system"]} questions={[
+  { type: "mcq", q: "Where must a child name be unique?", options: ["Across the full tree", "Within its parent directory", "Within every directory at the same depth"], answer: 1, explain: "Each parent has its own child map. A file and directory in that parent share the same namespace." },
+  { type: "mcq", q: "If /shows/dawn/opening.cue is a file, what does reading /shows/dawn/opening.cue/alt raise?", options: ["NotADirectoryError", "IsADirectoryError", "FileExistsError"], answer: 0, explain: "Traversal needs opening.cue to be a directory before it can look up alt." },
+  { type: "mcq", q: "What happens when write_file targets an existing directory?", options: ["It replaces the directory", "It writes a hidden child", "It raises IsADirectoryError"], answer: 2, explain: "The target type check runs before changing the child map." },
+]} />
+
+## Further reading
+
+Compare the lesson's literal path rules with the lexical operations and platform-specific behavior in the Python path documentation linked above. In particular, trace the examples for dot components and repeated separators.

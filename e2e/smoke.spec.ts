@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("252");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("253");
   });
 });
 
@@ -1587,6 +1587,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/number-theory-ii/mobius-inversion/", [
       ["Count coprime pairs up to 10", "Finish with the remaining weights"],
+    ], true],
+    ["/sd/lld-case-studies/design-an-in-memory-file-system/", [
+      ["Resolve the dawn cue", "Replace the file"],
     ], true],
   ];
 
