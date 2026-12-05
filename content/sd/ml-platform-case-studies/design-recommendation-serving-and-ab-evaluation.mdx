@@ -1,0 +1,213 @@
+---
+title: "Design Recommendation Serving and A/B Evaluation"
+track: sd
+module: ml-platform-case-studies
+order: 3
+difficulty: hard
+estMinutes: 60
+prerequisites: ["sd/search-systems/vector-search-and-ann", "sd/observability/slos-error-budgets-and-alerting"]
+tags: [ml-platform, recommendations, ranking, experimentation, case-study]
+type: case-study
+furtherReading:
+  - title: "Google recommendation systems architecture"
+    url: https://developers.google.com/machine-learning/recommendation/overview/types
+  - title: "Google recommendation system scoring"
+    url: https://developers.google.com/machine-learning/recommendation/dnn/scoring
+  - title: "Microsoft Research study on diagnosing sample ratio mismatch"
+    url: https://www.microsoft.com/en-us/research/publication/diagnosing-sample-ratio-mismatch-in-online-controlled-experiments-a-taxonomy-and-rules-of-thumb-for-practitioners/
+---
+
+## Requirements
+
+Design the home feed for a video service with 10 million eligible items and 5 million daily active users. The current ranker optimizes clicks. A candidate ranker aims to increase sustained viewing without increasing hides or disadvantaging small creators. The experiment must remain interpretable when retrieval times out, the front end retries, or only some returned cards are actually seen.
+
+- Return up to 20 playable, policy-eligible items per page at p99 within 120 ms and 99.95% monthly availability. A safe partial page counts as available and has its own quality metric.
+- Personalize from long-term interests and recent session signals. Support anonymous or cold-start feeds using eligible regional trends. Catalog takedowns must reach the final eligibility layer within 60 seconds.
+- Randomize signed-in users stably across sessions and devices. Instrument assignment, delivery, rendered exposure, and engagement at their respective boundaries. Anonymous traffic is outside this experiment.
+- Optimize the share of assigned users who achieve at least one qualified play from the home feed within seven days of first assignment. Define a qualified play as at least 30 seconds of valid playback. Guardrails cover hides per assigned user, serving latency, fallback rate, and creator exposure concentration.
+
+## Worked estimates
+
+Five million daily users at eight feed requests/day implies 40 million requests/day, about 463/s on average and 3,700/s at an 8× peak. Retrieval nominates at most 400 distinct items. After deduplication and eligibility filtering, cap expensive scoring at 200 items/request. Peak scorer demand is approximately 740,000 item scores/s. If a load-tested accelerator worker sustains 40,000 item scores/s under the batch deadline, need at least 19 active workers, or 24 with about 25% extra capacity relative to that minimum. Allow extra failure capacity separately. At 200 B of rank features per item, the score path reads about 148 MB/s of features at peak before cache hits or protocol overhead. Batch and co-locate hot item features.
+
+Ten million item embeddings with 128 dimensions at float32 require 5.12 GB of raw vectors per full copy. Budget about 20.5 GB total assuming index overhead brings each copy to 2× payload and two replicas are needed. Profile real index memory and search recall. At 20 cards per request, up to 800 million cards are returned per day. If half are actually rendered and each impression averages 180 B, the log is about 72 GB/day before replication, compression, or engagement events.
+
+An illustrative request budget is 15 ms for routing and user context, 30 ms for parallel retrieval, 20 ms for batched features, 30 ms for scoring, 15 ms for re-ranking and response, and 10 ms of slack. These are deadline allocations. Validate the end-to-end p99 with concurrent load and correlated dependency slowdowns.
+
+## API and event contracts
+
+`GET /v1/home?limit=20&cursor=...` derives the user and region from authenticated context. Bind a signed, expiring cursor to the viewer, experiment epoch, and feed session. Carry the embedding/catalog generation used for pagination or restart the page sequence when it expires. Apply current eligibility checks to every page even when the cursor preserves older ranking state. Retry the same accepted page request with the same request and impression tokens.
+
+```json
+{
+  "request_id": "r17",
+  "cursor": "opaque-signed-token",
+  "items": [
+    {"item_id": "video-42", "position": 1, "impression_token": "opaque-i71"}
+  ]
+}
+```
+
+| Event | Required fields and effect |
+| --- | --- |
+| Assignment | Unique `experiment_epoch, unit_id` with arm, enrollment time, eligibility snapshot, and allocation version. Persist before any variant-specific serving work. |
+| Delivery | `request_id` with epoch, unit, assigned arm, actual serving bundle, catalog generation, fallback reason, and final slate IDs. |
+| Exposure | `impression_id` with request ID, item ID, position, and rendered time. Validate the signed token and deduplicate retries. Log the first qualifying render for that token. |
+| Playback | `play_id` with impression ID, valid watch duration, and event time. Maintain a deduplicated playback aggregate and match it to a verified exposure in the attribution window. |
+
+A client that never renders a card still belongs to its assigned arm. Use server delivery as a diagnostic denominator, client exposure to audit the actual UI behavior, and assignment for the primary analysis. Track client telemetry coverage by app version and arm so instrumentation failures do not pass as zero engagement.
+
+## Architecture and serving path
+
+<Diagram kind="mermaid" code={`flowchart LR
+  U["Home feed request"] --> A["Sticky assignment"]
+  A --> G["Parallel candidate sources"]
+  I["Versioned ANN index"] --> G
+  G --> F["Merge and eligibility"]
+  F --> S["Batch scorer"]
+  K["Online item and user features"] --> S
+  S --> R["Policy and diversity re-ranker"]
+  R --> C["Client renders feed"]
+  A --> E["Assignment and delivery log"]
+  R --> E
+  C --> P["Exposure and playback log"]
+  P --> J["User-level experiment analysis"]
+  E --> J`} caption="Serving can degrade within its deadline. Experiment assignment stays tied to the original user and epoch." />
+
+Retrieval fans out concurrently to approximate nearest neighbor search, recent-session similarity, and regional trends. Cap each source's contribution and preserve its provenance so a popular source cannot fill the entire slate. Deduplicate IDs, apply an early eligibility filter, and use a single ranker to score the merged pool. Scores from different retrieval models may have different scales. Reserve candidate positions for relevant new or underrepresented content where the product calls for exploration. Re-rank by policy, recent exposure, and a creator cap. Apply a final playability and takedown check using a small, fresh deny overlay independent of the embedding index. If the hard eligibility state is unavailable beyond its age bound, serve a verified safe slate or an empty result.
+
+Google documents candidate generation, scoring, and re-ranking as separate stages. The separation lets this design use a cheap broad retrieval step and a more expensive scorer on a bounded pool. [Google recommendation systems overview](https://developers.google.com/machine-learning/recommendation/overview/types)
+
+Candidate caches include region, identity or cohort as appropriate, embedding generation, and the retrieval configuration. Personalized response caches also need experiment epoch and arm, plus short expiry and a fresh eligibility check. If the candidate scorer times out, return the assigned arm's configured fallback, log the actual serving path, and keep the assignment. A test that drops those requests measures a selected subset of the candidate arm.
+
+## A/B evaluation that survives the serving path
+
+1. **Fix the population and clock.** Use the first eligible home request as enrollment, choose a sticky user-level assignment from a salted hash, and retain the allocation version. Both arms receive the same pre-assignment eligibility check. Freeze the seven-day outcome window per user and wait for the exposure and playback watermarks to close it. An eligible, fully observed user with no qualified play contributes zero.
+2. **Check the experiment before estimating effect.** Verify that assignment counts match expected proportions within allocation strata, that users do not straddle arms, and that exposure and playback joins have reasonable arm-level completeness. Sample ratio mismatch (SRM) can reveal logging, eligibility, or assignment defects. A mismatch warrants investigation before a ship decision. Count each randomization unit once. For a 50/50 allocation with 10,000 controls and 9,000 treatments, the expected count is 9,500 per arm and the Pearson statistic is about 52.63 with one degree of freedom. Check whether the imbalance begins at assignment or appears later in delivery or exposure. [Microsoft Research on diagnosing SRM](https://www.microsoft.com/en-us/research/publication/diagnosing-sample-ratio-mismatch-in-online-controlled-experiments-a-taxonomy-and-rules-of-thumb-for-practitioners/)
+3. **Size and interpret the comparison.** With an 8% baseline, 0.5 percentage-point minimum detectable lift, two-sided 5% significance, and 80% power, a normal approximation gives `2 × 0.08 × 0.92 × (1.96 + 0.84)^2 / 0.005^2`, about 46,200 users per arm. Use a fixed analysis horizon with complete follow-up, or predeclare a sequential method. For 50,000 users per arm and observed rates of 8.0% and 8.6%, the absolute lift is 0.60 percentage points. The approximate unpooled 95% interval is +0.26 to +0.94 percentage points. Report those alongside the 7.5% relative lift and compare every prespecified guardrail against its tolerance.
+4. **Account for shared-system effects.** User-level randomization limits cross-device contamination. Treatment can still crowd out creators' exposure in ways that change supply for everyone. When interference matters, consider a cluster or time-based experiment and model its effective sample size. Keep competing feed experiments mutually exclusive where they change the same policy or deliberately design a factorial test.
+
+Offline recall-at-K and ranked relevance metrics are useful for finding regressions and tuning candidate sizes on a time-split dataset. Logged clicks are conditioned on what the old feed displayed and in which position. Randomized online assignment supplies a causal comparison for the product outcome under the observed experiment conditions.
+
+## Walk through one assigned user
+
+<ConceptWalkthrough
+  title="Keep assignment through fallback"
+  nodes={[
+    {id: "arm", label: "Arm", x: 24, y: 25},
+    {id: "feed", label: "Feed", x: 50, y: 67},
+    {id: "play", label: "Play", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Enroll the user", note: "The signed-in user is assigned to B on the first eligible request. The assignment is committed before retrieval starts.", active: ["arm"], values: {arm: "B"}},
+    {title: "Render a fallback card", note: "The B scorer times out. Delivery logs the fallback bundle and the client records a signed impression when the card renders.", active: ["arm", "feed"], values: {arm: "B", feed: "Safe"}, edges: [{from: "arm", to: "feed"}]},
+    {title: "Count one qualified play", note: "Playback reaches 35 seconds. The joined result is one success for the B user. A retried event adds zero extra successes.", active: ["feed", "play"], values: {arm: "B", play: "35 s"}, edges: [{from: "feed", to: "play"}]},
+  ]}
+/>
+
+## Python demo
+
+Run with Python 3. The example uses a tiny catalog, exact in-memory scoring, a creator cap, and an intent-to-treat experiment aggregate. Inputs represent one mature experiment epoch whose telemetry watermarks have closed. It ignores a play with an unknown impression and counts a user once even when multiple qualified plays arrive. Higher-level eligibility and attribution policy are represented by the input records.
+
+<CodeRunner language="python" code={`from collections import Counter
+from hashlib import sha256
+from math import erfc, isclose, sqrt
+
+
+def assign(user, experiment):
+    key = f"{experiment}:{user}".encode()
+    bucket = int.from_bytes(sha256(key).digest()[:8], "big")
+    return ("A", "B")[bucket % 2]
+
+
+def rank(sources, scores, creators, blocked, limit):
+    candidates = set().union(*sources) - blocked
+    ordered = sorted(candidates, key=lambda item: (-scores[item], item))
+    slate, by_creator = [], Counter()
+    for item in ordered:
+        if len(slate) == limit:
+            break
+        creator = creators[item]
+        if by_creator[creator] < 1:
+            slate.append(item)
+            by_creator[creator] += 1
+    return slate
+
+
+def qualified_users(impressions, plays):
+    return {
+        impressions[impression]
+        for impression, seconds in plays
+        if impression in impressions and seconds >= 30
+    }
+
+
+def compare(assignments, successes):
+    members = Counter(assignments.values())
+    if not members["A"] or not members["B"]:
+        raise ValueError("both arms need assigned users")
+    n = members["A"] + members["B"]
+    expected = n / 2
+    chi_square = sum((members[arm] - expected) ** 2 / expected for arm in ("A", "B"))
+    p_srm = erfc(sqrt(chi_square / 2))
+    wins = Counter(assignments[user] for user in successes if user in assignments)
+    rates = {arm: wins[arm] / members[arm] for arm in ("A", "B")}
+    return rates, p_srm
+
+
+def main():
+    scores = {"v1": 0.8, "v2": 0.9, "v3": 0.7, "v4": 1.0}
+    creators = {"v1": "c1", "v2": "c1", "v3": "c2", "v4": "c3"}
+    sources = [{"v1", "v2", "v4"}, {"v2", "v3"}]
+    assert rank(sources, scores, creators, {"v4"}, 3) == ["v2", "v3"]
+    assert rank(sources, scores, creators, {"v4"}, 0) == []
+    users = [f"u{i}" for i in range(40)]
+    original = {user: assign(user, "test-7") for user in users}
+    assert original == {user: assign(user, "test-7") for user in reversed(users)}
+    assert set(original.values()) == {"A", "B"}
+
+    # Small hand-built fixture: b1 saw a fallback item and still belongs to B.
+    assignments = {"a1": "A", "a2": "A", "b1": "B", "b2": "B"}
+    impressions = {"i1": "b1", "i2": "a1", "i3": "b1"}
+    plays = [("i1", 35), ("i1", 35), ("i3", 42), ("i2", 29), ("unknown", 60)]
+    successes = qualified_users(impressions, plays)
+    assert successes == {"b1"}
+    rates, p_srm = compare(assignments, successes)
+    assert rates == {"A": 0.0, "B": 0.5}
+    assert isclose(p_srm, 1.0)
+
+    imbalanced = {f"a{i}": "A" for i in range(100)}
+    imbalanced.update({f"b{i}": "B" for i in range(60)})
+    assert compare(imbalanced, set())[1] < 0.01
+    print("8 serving and experiment checks passed:", rates)
+
+
+if __name__ == "__main__":
+    main()`} />
+
+## Failures and trade-offs
+
+| Failure | Detection and recovery |
+| --- | --- |
+| ANN deploy uses vectors from mismatched encoders | Bundle query-encoder and index generations. Verify compatibility and sampled recall before atomic pointer promotion, and keep compatible generations through cursor expiry. |
+| Candidate causes scorer timeouts | Bound batching time, isolate ranker pools, and serve eligible fallback items. Track both assignment-based results and actual scorer/fallback cohorts for diagnosis. |
+| Client variant selectively drops render events | Compare assignment, delivery, exposure joins, and playback telemetry by client build. Pause the readout and backfill from reliable logs when the missing data can be reconstructed. |
+| Fallback cache leaks treatment across arms | Key cached variant-dependent data by arm and epoch. Check assigned versus observed bundle in delivery logs, purge the affected cache, and restart measurement if exposure was contaminated. |
+| Removed item persists in the ANN index | Filter through the independent takedown overlay at response time. Measure removal propagation and periodically compact stale index entries. |
+
+Increasing retrieval width can improve recall while raising feature bandwidth and p99. Use a cheap first pass or source-specific quotas when score capacity is tight. A personalized cache lowers load but slows response to new session behavior and complicates experiment isolation. A common fallback reduces incident blast radius and can dilute treatment effect during faults. Report the assigned experience as the main comparison and check whether fault rates make an otherwise promising change unshippable.
+
+## Interview prompts
+
+1. A blended ranker increases qualified plays, and the top 1% of creators double their share of exposures. Define a guardrail and discuss how the experiment could detect longer-run supply effects.
+2. Assignment is 50/50, but confirmed client impressions are 60/40. Trace the event boundaries and state what evidence would distinguish a rendering effect from telemetry loss.
+3. ANN p99 doubles during an index rebuild. Design a routing and fallback strategy that keeps the request within budget and preserves the experiment's assigned population.
+
+## Quiz
+
+<Quiz id="sd-m26-recommendation-ab" tags={["recommendations", "experimentation"]} questions={[
+  {type: "mcq", q: "A user assigned to B sees a fallback card and completes a valid 35-second play. Which arm gets the primary success?", options: ["B", "A", "Neither until the ranker returns"], answer: 0, explain: "Intent-to-treat follows original assignment through fallback."},
+  {type: "mcq", q: "Where should the service enforce current takedowns for items from a cached candidate list?", options: ["At the next full ANN rebuild", "In the final eligibility layer before returning the slate", "In the experiment warehouse"], answer: 1, explain: "Final eligibility uses the fresh deny overlay even when upstream candidates are stale."},
+  {type: "mcq", q: "A 50/50 assignment shows an unexplained sample ratio mismatch. What comes next?", options: ["Ship if treatment lift is large", "Randomly discard excess users", "Investigate eligibility, assignment, and logging before interpreting lift"], answer: 2, explain: "The mismatch can indicate a data-quality issue that invalidates the comparison."},
+]} />
+
