@@ -1480,6 +1480,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/math-basics/fast-exponentiation/", [
       ["Advance Fibonacci pairs with a matrix power", "Compose three steps"],
     ], true],
+    ["/cp/math-basics/gcd-and-lcm/", [
+      ["Divide by the gcd before multiplying for the lcm", "Recover the first shared repeat"],
+    ], true],
   ];
 
   for (const [path, walkthroughs, checkDiagram] of lessons) {
