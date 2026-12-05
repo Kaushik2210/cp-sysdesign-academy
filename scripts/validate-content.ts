@@ -40,6 +40,7 @@ const routes = new Set<string>([
   "/review/",
   "/paths/",
   "/patterns/",
+  "/problem-ladder/",
   "/templates/",
   "/glossary/",
   "/market/",

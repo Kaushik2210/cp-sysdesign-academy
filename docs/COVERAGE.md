@@ -26,7 +26,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | Mock interview tool | Complete | Timer, phase prompts, rubric self-scoring and history; no AI grader, scores are self-reported |
 | Numbers cheat sheet | Complete | Latency scale, powers of two, sizes, rules of thumb, 3 estimators |
 | Trade-off cheat sheets | Complete | 14 side-by-side sheets, each validated to cover exactly its options |
-| Problem ladder | Planned | |
+| Problem ladder | Complete | 25 Codeforces problems in six bands from 800 to 2400+, with a practice cue and academy lesson per problem. |
 | PDF per module | Partial | print CSS only |
 
 ## Track 1: Competitive Programming

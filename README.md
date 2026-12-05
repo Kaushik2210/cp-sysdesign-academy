@@ -73,7 +73,7 @@ docs/      PLAN, DECISIONS, COVERAGE, AUTHORING
 
 ## Roadmap
 
-See [`docs/COVERAGE.md`](docs/COVERAGE.md) for module-by-module status. Planned: the remaining CP levels 2-3, SD case studies and LLD, template library, pattern library and problem ladder.
+See [`docs/COVERAGE.md`](docs/COVERAGE.md) for module-by-module status. The problem ladder includes 25 rated Codeforces problems with practice cues and related lessons. Planned work includes the remaining CP levels 2–3, SD case studies and LLD, and expansions to the template and pattern libraries.
 
 ## Contributing
 

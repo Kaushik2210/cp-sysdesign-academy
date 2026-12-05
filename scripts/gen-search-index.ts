@@ -204,6 +204,15 @@ docs.push({
   text: "Latency numbers every engineer should know, powers of two, common sizes and estimators for traffic, storage, bandwidth and availability.",
 });
 
+docs.push({
+  id: "problem:problem-ladder",
+  kind: "problem",
+  title: "Problem ladder",
+  href: "/problem-ladder/",
+  tags: "Codeforces rated competitive programming practice",
+  text: "A practice progression from rating 800 through 2400+ with optional cues and related academy lessons.",
+});
+
 fs.mkdirSync("public", { recursive: true });
 fs.writeFileSync("public/search-index.json", JSON.stringify(docs));
 console.log(`search index: ${docs.length} documents`);

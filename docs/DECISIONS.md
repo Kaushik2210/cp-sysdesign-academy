@@ -35,3 +35,5 @@ Format: date — decision — why.
 
 - 2026-11-27 — The full-track checklists follow published module and lesson order automatically. Curated paths name published modules explicitly, and validation rejects stale or duplicate names. Checkmarks stay keyed by lesson so existing progress carries over when a checklist grows.
 - 2026-11-27 — Use authored walkthroughs for fixed worked examples and the existing algorithm player for editable inputs. Playback starts by request, reduced motion removes transitions, and the full sequence is available as a transcript. Record lesson coverage without treating one animation as coverage of every concept on that page.
+
+- 2026-12-05 — The problem ladder uses a build-time snapshot of Codeforces titles and ratings so it works on the static site without live requests. Practice cues are collapsed by default to preserve independent attempts. Each cue links to a relevant academy lesson, and content validation checks those lesson IDs.

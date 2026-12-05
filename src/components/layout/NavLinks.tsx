@@ -10,6 +10,7 @@ export const NAV: { href: string; label: string }[] = [
   { href: "/sd/", label: "System Design" },
   { href: "/mock/", label: "Mock" },
   { href: "/patterns/", label: "Patterns" },
+  { href: "/problem-ladder/", label: "Problem ladder" },
   { href: "/visualizers/", label: "Visualizers" },
   { href: "/sandbox/", label: "Sandbox" },
   { href: "/cheatsheets/", label: "Cheat sheets" },

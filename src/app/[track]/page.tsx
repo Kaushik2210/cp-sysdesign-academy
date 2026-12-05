@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Clock, Layers3 } from "lucide-react";
 import { getModules } from "@/lib/content/loader";
@@ -47,6 +48,11 @@ export default async function TrackPage({ params }: { params: Promise<{ track: s
             <Clock size={16} aria-hidden /> about {Math.round(minutes / 60)} hours of lessons
           </p>
         </div>
+        {track === "cp" && (
+          <Link href="/problem-ladder/" className="mt-4 inline-flex min-h-11 items-center font-medium text-accent underline underline-offset-4">
+            Browse the problem ladder
+          </Link>
+        )}
       </header>
       {levels.map((level, li) => (
         <section key={level} className="mt-12">
