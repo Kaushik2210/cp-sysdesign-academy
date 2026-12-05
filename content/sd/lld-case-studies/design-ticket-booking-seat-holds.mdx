@@ -1,0 +1,194 @@
+---
+title: "LLD Case Study: Design Ticket Booking Seat Holds"
+track: sd
+module: lld-case-studies
+order: 11
+difficulty: hard
+estMinutes: 45
+prerequisites: ["sd/lld-case-studies/design-a-rate-limiter"]
+tags: [lld, case-study, ticket-booking, seat-holds, concurrency, expiry]
+type: case-study
+furtherReading:
+  - title: "PostgreSQL 18 documentation, row locks and deadlocks"
+    url: https://www.postgresql.org/docs/18/explicit-locking.html
+  - title: "PostgreSQL 18 documentation, current date and time"
+    url: https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT
+  - title: "Python documentation, time.monotonic"
+    url: https://docs.python.org/3/library/time.html#time.monotonic
+---
+
+## The problem
+
+A community theater lets buyers reserve adjacent seats while they finish checkout. A temporary hold gives one buyer a deadline. At that deadline the seats become eligible for another buyer, even if a cleanup worker has yet to run.
+
+## Requirements
+
+- Model a fixed seat inventory for one performance. A request reserves a nonempty set of known, distinct seats together or takes none.
+- Take timestamps from an injected service clock. A hold is live while `now < expires_at` and expired at equality. Start the TTL when the service checks availability under its lock.
+- Confirm a live hold only for its owner. Confirmation books every seat in it. Repeating a successful confirmation returns the same booking ID, even after the original deadline.
+- Execute each operation atomically within one process. The example keeps records in memory and leaves payments and cancellations outside its API.
+
+## Model and API
+
+Each seat points to its latest hold. A hold stores its ID, buyer, immutable seat list, and deadline. The booking map records which holds became bookings. To decide if a seat can be taken, inspect the hold that currently owns it. A booked hold always blocks acquisition, and an unbooked hold only blocks until its deadline.
+
+<Diagram kind="mermaid" code={`stateDiagram-v2
+  [*] --> Available
+  Available --> Held: Acquire all requested seats
+  Held --> Available: Deadline reached
+  Held --> Booked: Owner confirms before deadline
+  Booked --> Booked: Same confirmation replayed`} caption="Expiry is a logical transition. A later acquisition can replace the seat pointer without waiting for a sweep" />
+
+| API | Contract |
+| --- | --- |
+| `hold(buyer, seats, ttl_seconds)` | Validate the requested IDs and positive integer TTL. Return a hold record, or raise `SeatUnavailable` if any requested seat is unavailable. Invalid input raises `ValueError`. |
+| `confirm(buyer, hold_id)` | Return the booking ID. Raise `KeyError` for an unknown ID, `PermissionError` for the wrong buyer, and `SeatUnavailable` for an expired hold. |
+
+Buyer IDs are supplied by the caller in the demo. A real service derives the buyer from the authenticated request. The ID identifies one attempt to hold a seat set and is distinct from the seat IDs, which can be reused by later holds.
+
+## Worked example
+
+Mira holds D4 and D5 at time 20 for six seconds. At 25, Leo requests D5 and D6. D5 is still held, so Leo gets neither seat. At 26, Leo retries and acquires both. Mira's confirmation now fails at the deadline. Leo confirms at 27, then gets the same booking ID when he retries at 40.
+
+<ConceptWalkthrough
+  title="One overlapping seat decides the whole request"
+  nodes={[
+    { id: "mira", label: "Mira", x: 24, y: 25 },
+    { id: "seat", label: "D5", x: 50, y: 67 },
+    { id: "leo", label: "Leo", x: 76, y: 25 },
+  ]}
+  frames={[
+    { title: "Mira holds two seats", note: "At time 20, Mira holds D4 and D5. Her deadline is 26.", active: ["mira", "seat"], values: { seat: "held" }, edges: [{ from: "mira", to: "seat" }] },
+    { title: "Leo's request fails as a group", note: "At 25, Leo asks for D5 and D6. D5 is still held. D6 stays available because the request is all or nothing.", active: ["seat", "leo"], values: { seat: "busy" }, edges: [{ from: "leo", to: "seat" }] },
+    { title: "Leo acquires and confirms", note: "At 26, Mira's hold expires. Leo acquires D5 and D6 as a new hold, then books them at 27. Mira's old hold ID cannot book either seat.", active: ["seat", "leo"], values: { seat: "booked" }, edges: [{ from: "leo", to: "seat" }] },
+  ]}
+/>
+
+## Run it
+
+<CodeRunner language="python" timeoutMs={30000} code={`from dataclasses import dataclass
+from itertools import count
+from threading import Lock
+from time import monotonic
+
+
+class SeatUnavailable(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Hold:
+    id: int
+    buyer: str
+    seats: tuple[str, ...]
+    expires_at: float
+
+
+class SeatInventory:
+    def __init__(self, seat_ids, clock=monotonic):
+        self._seat_holds = dict.fromkeys(seat_ids)
+        self._holds = {}
+        self._bookings = {}
+        self._ids = count(1)
+        self._clock = clock
+        self._lock = Lock()
+
+    def hold(self, buyer, seats, ttl_seconds):
+        requested = tuple(seats)
+        if not requested or len(set(requested)) != len(requested):
+            raise ValueError("choose distinct seats")
+        if type(ttl_seconds) is not int or ttl_seconds <= 0:
+            raise ValueError("TTL must be a positive integer")
+
+        with self._lock:
+            if any(seat not in self._seat_holds for seat in requested):
+                raise ValueError("unknown seat")
+            now = self._clock()
+            for seat in requested:
+                previous = self._seat_holds[seat]
+                if previous is not None and (
+                    previous.id in self._bookings or now < previous.expires_at
+                ):
+                    raise SeatUnavailable(seat)
+            hold = Hold(next(self._ids), buyer, requested, now + ttl_seconds)
+            self._holds[hold.id] = hold
+            for seat in requested:
+                self._seat_holds[seat] = hold
+            return hold
+
+    def confirm(self, buyer, hold_id):
+        with self._lock:
+            hold = self._holds[hold_id]
+            if buyer != hold.buyer:
+                raise PermissionError("hold belongs to another buyer")
+            if hold_id in self._bookings:
+                return self._bookings[hold_id]
+            if self._clock() >= hold.expires_at:
+                raise SeatUnavailable("hold expired")
+            booking_id = f"booking-{hold_id}"
+            self._bookings[hold_id] = booking_id
+            return booking_id
+
+
+now = [20]
+inventory = SeatInventory(["D4", "D5", "D6"], clock=lambda: now[0])
+mira = inventory.hold("Mira", ["D4", "D5"], 6)
+now[0] = 25
+try:
+    inventory.hold("Leo", ["D6", "D5"], 6)
+except SeatUnavailable:
+    print("Leo gets neither seat at 25")
+else:
+    raise AssertionError("overlapping request succeeded")
+
+now[0] = 26
+leo = inventory.hold("Leo", ["D5", "D6"], 6)
+try:
+    inventory.confirm("Mira", mira.id)
+except SeatUnavailable:
+    print("Mira's hold expired at 26")
+else:
+    raise AssertionError("expired hold was confirmed")
+
+now[0] = 27
+booking = inventory.confirm("Leo", leo.id)
+now[0] = 40
+assert inventory.confirm("Leo", leo.id) == booking
+print("Leo's booking:", booking)
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Ways to enforce exclusive holds" rows={[
+  { option: "One lock per performance in memory", pros: "A single critical section protects a whole seat group", cons: "Serializes even disjoint requests and loses state on restart", chooseWhen: "One process or a teaching model" },
+  { option: "Database transaction with row locks", pros: "Durable changes and concurrent updates to disjoint seats", cons: "Lock ordering, time semantics, and transaction retries need care", chooseWhen: "Multiple service instances share seat inventory" },
+  { option: "Expiry worker plus inline deadline checks", pros: "Reclaims stale records while requests can reuse seats immediately", cons: "Adds a worker and requires checking that it still owns the seat before clearing a stale pointer", chooseWhen: "Expiry history grows and needs a retention policy" },
+]} />
+
+In the demo, acquiring k seats takes expected O(k) time under ordinary hash-map behavior. Confirmation updates one booking record in expected O(1) time because all seats in the group reference the same hold. Every operation runs under the same lock, and the monotonic clock guarantees that a replaced expired hold cannot become live again. Hold and booking records accumulate in this model.
+
+## Failure modes
+
+- If competing requests check availability outside the lock, both could claim an overlapping seat. Apply the entire check-and-write operation under one lock or transaction.
+- A late cleanup can clear a newer hold if it operates by seat ID alone. Update only when the seat pointer still matches the old hold ID.
+- A server response can vanish after confirmation commits. Keep the booking result keyed by hold ID. For retries of `hold` itself, a production API can also store an idempotency key scoped to the buyer and reject reuse with a different request payload.
+- In a durable design, acquire seat row locks in a consistent order and keep the transaction short. In PostgreSQL, `CURRENT_TIMESTAMP` reflects transaction start. If the rule measures time after lock acquisition, sample `clock_timestamp()` once after acquiring the necessary locks and use that value for the full decision. Treat an aborted transaction as a failed attempt and retry the entire transaction.
+- Payment can complete after expiry. A live seat check is still required before booking. Define how to void an authorization or refund a captured payment when confirmation fails.
+
+## Practice
+
+1. Add `release(buyer, hold_id)`. Specify repeat calls, confirmed holds, and the effect of a late release after another buyer acquires a seat from the old hold.
+2. Write a concurrency test that starts two buyers together with overlapping seat sets. Check that the loser leaves its exclusive seat available to a third buyer.
+3. Sketch the database rows and transaction for a group hold and confirmation. Describe the lock order and the result when a request waits for a lock until its target hold has expired.
+
+## Quiz
+
+<Quiz id="sd-m28-ticket-booking-seat-holds" tags={["lld", "case-study", "seat-holds"]} questions={[
+  { type: "mcq", q: "A hold expires at 26. What happens when its owner first tries to confirm at 26?", options: ["Confirmation succeeds", "The hold is expired", "It depends on the cleanup worker"], answer: 1, explain: "The live interval excludes the deadline. Confirmation checks the clock itself." },
+  { type: "mcq", q: "Why validate the whole seat group before assigning any seat?", options: ["To guarantee callers get the full group or no seats", "To keep confirmation IDs sorted", "To make seat deadlines different"], answer: 0, explain: "A conflict on a later seat must leave every requested seat as it was." },
+  { type: "mcq", q: "Which check prevents a late cleanup from clearing a replacement hold?", options: ["Compare buyer names", "Check that the seat number still exists", "Compare the current hold ID with the expired hold ID"], answer: 2, explain: "The seat ID is reused. The hold ID identifies the specific assignment the cleanup is allowed to remove." },
+]} />
+
+## Further reading
+
+Use the PostgreSQL locking documentation to trace what happens when two transactions want the same seats. Read its clock definitions alongside Python's monotonic clock documentation to see how the time source affects an expiry decision.
