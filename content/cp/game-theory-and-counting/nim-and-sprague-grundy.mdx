@@ -1,0 +1,130 @@
+---
+title: Nim and the Sprague–Grundy Theorem
+track: cp
+module: game-theory-and-counting
+order: 1
+difficulty: hard
+estMinutes: 40
+prerequisites: [cp/recursion-and-bitmasks/bit-manipulation-basics, cp/graphs/topological-sort]
+tags: [game-theory, nim, sprague-grundy, xor]
+type: lesson
+furtherReading:
+  - title: cp-algorithms, Sprague–Grundy theorem and Nim
+    url: https://cp-algorithms.com/game_theory/sprague-grundy-nim.html
+  - title: CSES, Competitive Programmer’s Handbook
+    url: https://cses.fi/book/book.pdf
+---
+
+## Intuition
+
+In normal-play Nim, a turn removes any positive number of stones from one heap. A player with no legal move loses. For heaps of sizes 1, 2, and 3, the second player can always restore a balance that the first player breaks. The balance is bitwise XOR: `1 ^ 2 ^ 3 = 0`.
+
+## Definition
+
+Let `s` be the XOR of the current heap sizes. Changing a heap from `h` to `h'` changes the total to `s ^ h ^ h'`. When `s = 0`, every legal move gives a nonzero total because `h ≠ h'`. When `s ≠ 0`, choose a heap `h` with a 1 at the highest set bit of `s`. Such a heap exists because that bit has odd parity. Set `h' = h ^ s`. The highest changed bit goes from 1 to 0, so `h' < h` and the new XOR is zero. With the all-empty position as a losing base case, this proves the Nim rule.
+
+A **finite impartial normal-play game** has the same legal moves for either player in a given state, ends after finitely many moves, and makes the player with no move lose. Its Grundy value is `g(v) = mex({g(w) : v → w})`, where `mex` is the smallest missing nonnegative integer. A terminal state has value zero. Evaluate a game DAG in reverse topological order.
+
+The **Sprague–Grundy theorem** identifies a state of value `g` with a Nim heap of size `g` when combining independent games. Each turn changes exactly one component. To see the XOR rule, mex guarantees that a move cannot preserve the chosen component's value and that every smaller value is reachable. A zero XOR therefore always changes to a nonzero XOR. For a nonzero XOR `s`, the highest-bit argument finds a component whose value `g` can be reduced to `g ^ s`. More generally, if the combined XOR is `s` and `t < s`, choose a component with a 1 at the highest changed bit of `s ^ t` and reduce its value to `g ^ s ^ t`. This reaches every smaller XOR, so the combined mex is `s`.
+
+## Worked example
+
+In a subtraction game with allowed moves of 1 or 3 stones, the values from heap size 0 through 4 are `[0, 1, 0, 1, 0]`. In particular, both options from size 4 lead to value 1, so its mex is 0. With independent heaps of sizes 3 and 4, the XOR is 1. Remove 3 from the first heap to leave sizes 0 and 4, both with Grundy value 0.
+
+<ConceptWalkthrough
+  title="Find a winning subtraction move"
+  nodes={[
+    {id:"a",label:"Heap A",x:25,y:27},
+    {id:"b",label:"Heap B",x:75,y:27},
+    {id:"s",label:"XOR",x:50,y:65},
+  ]}
+  edges={[{from:"a",to:"s"},{from:"b",to:"s"}]}
+  frames={[
+    {title:"Compute the local values",note:"From heap size 3, both moves reach value 0, giving mex 1. From size 4, both reach value 1, giving mex 0.",active:["a","b"],values:{a:"g = 1",b:"g = 0"}},
+    {title:"Combine the values",note:"The two independent heaps have total XOR 1, so the current player can force a win.",active:["a","b","s"],values:{a:"g = 1",b:"g = 0",s:"1"}},
+    {title:"Leave zero XOR",note:"Remove all 3 stones from heap A. Both heaps now have value 0, so the opponent faces a losing position.",active:["a","s"],values:{a:"g = 0",b:"g = 0",s:"0"}},
+  ]}
+/>
+
+## Code
+
+The table takes `O(Hk)` time and `O(H + k)` space for maximum heap size `H` and `k` distinct positive moves. Finding a winning move takes `O(p × k)` worst-case time across `p` heaps. The demo independently solves small two-heap positions by searching legal moves.
+
+<CodeRunner language="python" code={`from functools import lru_cache, reduce
+from operator import xor
+
+
+def grundy_table(limit, moves):
+    grundy = [0] * (limit + 1)
+    for size in range(1, limit + 1):
+        seen = {grundy[size - move] for move in moves if move <= size}
+        mex = 0
+        while mex in seen:
+            mex += 1
+        grundy[size] = mex
+    return grundy
+
+
+def winning_move(heaps, moves, grundy):
+    total = reduce(xor, (grundy[size] for size in heaps), 0)
+    if total == 0:
+        return None
+    for index, size in enumerate(heaps):
+        target = grundy[size] ^ total
+        if target < grundy[size]:
+            for move in moves:
+                if move <= size and grundy[size - move] == target:
+                    return index, move
+    raise AssertionError("A winning move must exist")
+
+
+for moves in [(1, 3), (2, 5), (1, 3, 4)]:
+    table = grundy_table(12, moves)
+
+    @lru_cache(None)
+    def wins(a, b):
+        return (
+            any(not wins(a - move, b) for move in moves if move <= a)
+            or any(not wins(a, b - move) for move in moves if move <= b)
+        )
+
+    for a in range(13):
+        for b in range(13):
+            move = winning_move((a, b), moves, table)
+            assert (move is not None) == wins(a, b)
+            if move is not None:
+                index, stones = move
+                after = [a, b]
+                after[index] -= stones
+                assert not wins(*after)
+
+moves = (3, 1)
+table = grundy_table(4, moves)
+assert table == [0, 1, 0, 1, 0]
+assert winning_move([3, 4], moves, table) == (0, 3)
+print("Grundy values:", table)
+print("Winning move (heap index, stones):", winning_move([3, 4], moves, table))
+`} />
+
+## Pitfalls
+
+- A subtraction rule limits legal moves, so use the XOR of Grundy values. Raw heap sizes work for ordinary Nim.
+- Mex of the empty set is zero. Even a nonempty heap can be terminal when every allowed subtraction is too large.
+- The game model matters. A turn that changes two components breaks independence. Last-move-loses rules and positions that can cycle require different analysis.
+- A periodic pattern observed in a prefix is evidence to investigate. For a fixed subtraction set, prove repetition by finding two equal windows of length equal to the largest allowed move.
+
+## Practice
+
+1. For ordinary Nim on heaps `[7, 9, 12]`, find a winning move using the highest set bit.
+2. Compute Grundy values through size 12 with subtraction set `{1, 3, 4}`. Find a winning move for heaps of sizes 6 and 8, or prove the position losing.
+3. Write a reverse-topological Grundy evaluator for an explicit DAG, then use it on three tokens moving independently along its edges.
+4. Solve [CSES Grundy's Game](https://cses.fi/problemset/task/2207/). A move splits one heap into two unequal heaps. Use the XOR of the two children's values in the mex and investigate how to handle the published input range.
+
+## Quiz
+
+<Quiz id="cp-m24-nim" tags={["game-theory","nim","sprague-grundy"]} questions={[
+  {type:"mcq",q:"What is mex of {0, 2, 3}?",options:["0","1","2","4"],answer:1,explain:"One is the smallest missing nonnegative integer."},
+  {type:"mcq",q:"Three independent components have values 2, 5, and 7. Who wins?",options:["First player","Second player"],answer:1,explain:"2 XOR 5 XOR 7 equals zero."},
+  {type:"mcq",q:"Which ordinary Nim move leaves heaps 1, 4, and 7 with zero XOR?",options:["Reduce 7 to 5","Reduce 4 to 2","Reduce 1 to 0","Reduce 7 to 0"],answer:0,explain:"The XOR is 2. Changing 7 to 7 XOR 2 = 5 leaves 1 XOR 4 XOR 5 = 0."},
+]} />
+

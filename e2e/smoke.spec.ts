@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("231");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("232");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 113 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 114 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1524,6 +1524,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/case-studies-core-services/design-a-paste-sharing-service/", [
       ["Expire the read before cleaning up the body", "Clean up storage separately"],
+    ], true],
+    ["/cp/game-theory-and-counting/nim-and-sprague-grundy/", [
+      ["Find a winning subtraction move", "Leave zero XOR"],
     ], true],
   ];
 
