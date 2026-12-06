@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("279");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("280");
   });
 });
 
@@ -1679,6 +1679,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/data-serving-case-studies/design-a-lakehouse-table-catalog/", [
       ["Pin a reader to its starting snapshot", "Finish the read against version one"],
       ["Rebase an append after a commit race", "Publish all three files after rebasing"],
+    ], true],
+    ["/sd/regional-reliability-case-studies/design-a-multi-region-write-failover/", [
+      ["Fence the old region before accepting new writes", "Reject a request at epoch seven"],
+      ["Report the asynchronous recovery gap", "Reconcile the ambiguous range"],
     ], true],
   ];
 
