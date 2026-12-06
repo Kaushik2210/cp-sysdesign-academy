@@ -1,0 +1,114 @@
+---
+title: "Design a Filtered Vector Search Service"
+track: sd
+module: data-serving-case-studies
+order: 5
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/search-systems/vector-search-and-ann","sd/ai-systems/retrieval-augmented-generation"]
+tags: ["vector-search","ann","retrieval"]
+type: case-study
+furtherReading:
+  - title: "pgvector documentation, filtering and indexes"
+    url: https://github.com/pgvector/pgvector#filtering
+---
+
+## Requirements and capacity
+
+Return up to ten authorized documents ranked by embedding similarity. Support tenant and category filters, updates and deletions, plus a staged embedding-model migration. Use illustrative targets of 100 ms p95 for retrieval after embedding, 95% mean recall@10 against an exact baseline, and 60-second indexing lag. Ten million 768-dimensional float32 vectors use 30.72 GB for vector values alone. Two replicas need 61.44 GB, excluding the index graph, records and deployment overlap. Allocate a deadline for fan-out and track missing shards independently of ANN recall.
+
+## Contract and design
+
+| Interface | Contract |
+| --- | --- |
+| `POST /search` | Accept a query and category filter, derive tenant and permissions server-side, return results and coverage status. |
+| Document event | Write document ID, revision, authorization metadata, and deletion status. |
+| Index record | Key by tenant, document ID and model version. Keep source revision with the vector. |
+
+Use the same embedding model, preprocessing, and metric for the query and its index. Route by authorized tenant to keep broad queries from scanning unrelated tenants. For narrow predicates, filter first and score the eligible set exactly when its size fits the deadline. For broader predicates, gather a bounded ANN candidate set, filter, then refill if needed. Fetch canonical data and authorize before delivery. Explicitly distinguish short results and shard coverage from measured retrieval recall. Underfilled results can occur when an approximate scan stops early, but they can also reflect a genuinely small eligible set.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Client] --> API[Search API]
+  API --> E[Query encoder]
+  E --> P[Query planner]
+  P --> I[Vector shards]
+  I --> R[Rank and authorize]
+  R --> S[Response]
+  W[Document events] --> B[Index builders]
+  B --> I`} />
+
+<ConceptWalkthrough
+  title="Recover filtered results by refilling candidates"
+  nodes={[{"id":"n0","label":"Candidate","x":24,"y":25},{"id":"n1","label":"Filter","x":50,"y":67},{"id":"n2","label":"Results","x":76,"y":25}]}
+  frames={[
+    {"title":"Inspect the top two candidates","note":"The highest raw scores come from two documents in the other category.","values":{"n0":"a, b","n1":"keep C","n2":"empty"},"active":["n0","n1"]},
+    {"title":"Scan beyond the first batch","note":"The next two documents are both eligible.","values":{"n0":"c, d","n1":"keep C","n2":"c, d"},"active":["n0","n2"]},
+    {"title":"Stop when two eligible hits are found","note":"With this candidate order the refill reaches the exact filtered top two.","values":{"n0":"done","n1":"keep C","n2":"2 of 2"},"active":["n2"]},
+  ]}
+/>
+
+## Quality and failure modes
+
+Build a sampled exact baseline with the same eligible set, distance, tie order and document snapshot. Recall@k is the fraction of exact top-k IDs found, using the exact result count if there are fewer than k eligible IDs. Report an empty eligible set separately. Slice results by filter selectivity, rate of deletes and tenant size. Reranking reorders retrieved candidates and cannot recover omitted documents. For index migrations, dual-write current versions, backfill with revision protection, compare shadow queries, and switch a model-plus-index alias together.
+
+| Retrieval plan | Useful when | Bottleneck |
+| --- | --- | --- |
+| Exact over filtered rows | Small verified set | Linear scoring cost |
+| ANN with bounded refill | Larger set with moderate filtering | Candidate misses and variable latency |
+| Dedicated tenant partition | Large tenant has isolated workload | Small partitions and skew complicate operations |
+
+<ConceptWalkthrough
+  title="Pin the embedding model during migration"
+  nodes={[{"id":"n0","label":"Old alias","x":24,"y":25},{"id":"n1","label":"New index","x":50,"y":67},{"id":"n2","label":"Query","x":76,"y":25}]}
+  frames={[
+    {"title":"Serve with the original model","note":"The active alias picks one encoder and its compatible index.","values":{"n0":"model A","n1":"building","n2":"A with A"},"active":["n0","n2"]},
+    {"title":"Shadow the new pipeline","note":"Score the same filtered queries separately with model B and index B.","values":{"n0":"model A","n1":"shadow B","n2":"compare"},"active":["n1","n2"]},
+    {"title":"Switch encoder and index together","note":"Pin the selected pair for the query lifetime.","values":{"n0":"rollback","n1":"active B","n2":"B with B"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+A wide query has healthy aggregate recall, but one narrow category underfills. Propose a test set and planner threshold to isolate the problem. Explain how to handle a delete received during a rebuild. The demo uses a deterministic candidate prefix to isolate filtering from ANN approximation.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+candidates = [
+    ("a", "other", 0.99), ("b", "other", 0.97),
+    ("c", "C", 0.94), ("d", "C", 0.91), ("e", "C", 0.80),
+]
+
+def exact(rows, category, k):
+    eligible = (row for row in rows if row[1] == category)
+    return [doc for doc, _, _ in sorted(eligible, key=lambda row: (-row[2], row[0]))[:k]]
+
+def bounded_fill(candidate_order, category, k, budget):
+    accepted = []
+    seen = set()
+    for doc, group, _ in candidate_order[:budget]:
+        if group == category and doc not in seen:
+            accepted.append(doc)
+            seen.add(doc)
+            if len(accepted) == k:
+                break
+    return accepted
+
+baseline = exact(candidates, "C", 2)
+assert baseline == ["c", "d"]
+assert bounded_fill(candidates, "C", 2, 2) == []
+assert bounded_fill(candidates, "C", 2, 3) == ["c"]
+assert bounded_fill(candidates, "C", 2, 4) == baseline
+missing_c = [row for row in candidates if row[0] != "c"]
+returned = bounded_fill(missing_c, "C", 2, 5)
+assert len(returned) == 2
+assert len(set(returned) & set(baseline)) / len(baseline) == 0.5
+print("A full result list can still have 50% recall against the exact baseline.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-vector-search-service" tags={["vector-search","ann","retrieval"]} questions={[
+  {"type":"mcq","q":"What can exact reranking fix?","options":["Ordering within the retrieved candidates","Any missing candidate","An encoder and index model mismatch"],"answer":0,"explain":"Reranking only scores candidates that retrieval returned."},
+  {"type":"mcq","q":"Which baseline measures filtered recall?","options":["Exact scoring on the same eligible snapshot","Unfiltered ANN on any snapshot","Largest candidate list"],"answer":0,"explain":"Match the authorization, predicate, snapshot and ranking definition."},
+]} />
