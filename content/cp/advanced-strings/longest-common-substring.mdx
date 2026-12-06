@@ -1,0 +1,180 @@
+---
+title: "Longest Common Substring with Generalized Suffix Arrays"
+track: cp
+module: advanced-strings
+order: 4
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/string-matching/suffix-array"]
+tags: ["strings", "suffix-array", "lcp"]
+type: lesson
+furtherReading:
+  - title: "Kasai et al., Linear-Time Longest-Common-Prefix Computation"
+    url: https://users.ime.usp.br/~cris/aulas/19_1_6957/KasaiLAAP2001-LCP.pdf
+---
+
+## Intuition
+
+Given two strings A and B, find a longest contiguous string that occurs in both. A substring starting at position i is a prefix of the suffix starting at i. So the answer is the longest common prefix (LCP) of any suffix from A and any suffix from B. Sorting all suffixes together lets us find that maximum with one scan.
+
+## Build the generalized suffix array
+
+Join the documents as `A + sepA + B + sepB`. Use two distinct delimiters that never occur in the documents. Tag a suffix by the document containing its start position. Delimiter-starting suffixes have no document.
+
+A cross-document prefix match stops when either suffix reaches its delimiter. If just one suffix reaches a boundary, its delimiter differs from the other document's character. If both reach their boundaries at the same time, the two delimiters differ. The Python demo reserves integer tokens 0 and 1 for the delimiters and maps each character to `ord(ch) + 2`, so even punctuation and Unicode input can appear in either document.
+
+Let `sa[r]` be the start position of the suffix at sorted rank r. Let `lcp[r]` be its LCP with `sa[r - 1]` for r greater than zero, with `lcp[0] = 0`. Scan consecutive ranks in the full array and consider only pairs whose starts belong to opposite documents. For the best pair, slice the shared prefix from its A start. If there is no positive match, return the empty string. Any one of the longest matches is a valid answer.
+
+### Why adjacent pairs suffice
+
+Fix a longest common substring P. Every suffix beginning with P belongs to one contiguous interval in lexicographic order. That interval contains at least one A suffix and one B suffix. Every suffix in it starts with a document character, because P is nonempty. There must therefore be a consecutive A/B or B/A pair somewhere in the interval. Its LCP is at least the length of P, and every cross-document LCP is itself a common substring, so the maximum over consecutive opposite-document pairs gives the optimum.
+
+## Worked example
+
+For A = `banana` and B = `ananas`, write the delimiters as `#` and `$`, both ordered before letters. The walkthroughs use document-local offsets. The demo stores offsets into the combined sequence.
+
+<ConceptWalkthrough
+  title="Join and tag the documents"
+  nodes={[
+    {"id":"a","label":"A","x":22,"y":28},
+    {"id":"b","label":"B","x":78,"y":28},
+    {"id":"text","label":"Combined text","x":50,"y":69},
+  ]}
+  frames={[
+    {"title":"Start with two documents","note":"A common substring has a starting offset in each document.","values":{"a":"banana","b":"ananas"},"active":["a","b"]},
+    {"title":"Reserve distinct delimiters","note":"Neither delimiter occurs in the input. When both suffixes reach a boundary together, the different delimiters stop the match.","values":{"a":"banana#","b":"ananas$"},"active":["a","b"]},
+    {"title":"Join the text and tag starts","note":"Combined starts 0 through 5 belong to A, and 7 through 12 belong to B. Starts 6 and 13 have no document.","values":{"text":"banana#ananas$"},"active":["text"]},
+  ]}
+/>
+
+<ConceptWalkthrough
+  title="Scan the suffixes beginning with ana"
+  nodes={[
+    {"id":"left","label":"Earlier suffix","x":23,"y":28},
+    {"id":"right","label":"Later suffix","x":77,"y":28},
+    {"id":"best","label":"Best so far","x":50,"y":69},
+  ]}
+  frames={[
+    {"title":"Skip the first pair","note":"A[3:] and A[1:] share ana, but both belong to A.","values":{"left":"A: ana#…","right":"A: anana#…","best":"—"},"active":["left","right"]},
+    {"title":"Record the cross-document match","note":"A[1:] and B[0:] share anana. The next comparison is # against s, so their LCP is 5.","values":{"left":"A: anana#…","right":"B: ananas$","best":"anana"},"active":["left","right","best"]},
+    {"title":"Keep the best across the scan","note":"B[0:] and B[2:] share ana within B. A longer match would have to use all six characters of both documents, but the documents differ.","values":{"left":"B: ananas$","right":"B: anas$","best":"anana"},"active":["best"]},
+  ]}
+/>
+
+## Run and verify
+
+The demo builds the suffix array by prefix doubling. In each round it sorts pairs of ranks for consecutive blocks of the current width, then assigns new ranks for blocks twice as wide. Kasai's algorithm builds the LCP array in linear time by carrying a lower bound to the next text position. If the previous match had length h greater than one, advancing both starts by one preserves their order and leaves at least h minus one shared characters. The immediate predecessor shares at least that much.
+
+For N tokens including the delimiters, tuple sorting takes O(N log² N) time across all doubling rounds. Kasai and the scan each take O(N) time, and the algorithm uses O(N) auxiliary space.
+
+<CodeRunner language="python" timeoutMs={15000} code={`from itertools import product
+
+def suffix_array(tokens):
+    n = len(tokens)
+    sa = list(range(n))
+    ranks = tokens[:]
+    width = 1
+
+    while width < n:
+        def key(start):
+            second = start + width
+            return ranks[start], ranks[second] if second < n else -1
+
+        sa.sort(key=key)
+        next_ranks = [0] * n
+        for left, right in zip(sa, sa[1:]):
+            next_ranks[right] = next_ranks[left] + (key(left) != key(right))
+        ranks = next_ranks
+        if ranks[sa[-1]] == n - 1:
+            break
+        width *= 2
+
+    return sa
+
+def lcp_array(tokens, sa):
+    n = len(tokens)
+    inverse = [0] * n
+    for rank, start in enumerate(sa):
+        inverse[start] = rank
+
+    lcp = [0] * n
+    matched = 0
+    for start in range(n):
+        rank = inverse[start]
+        if rank == 0:
+            matched = 0
+            continue
+
+        previous = sa[rank - 1]
+        while (start + matched < n and previous + matched < n
+               and tokens[start + matched] == tokens[previous + matched]):
+            matched += 1
+        lcp[rank] = matched
+        matched = max(0, matched - 1)
+
+    return lcp
+
+def longest_common_substring(a, b):
+    tokens = [ord(ch) + 2 for ch in a] + [0]
+    tokens += [ord(ch) + 2 for ch in b] + [1]
+    owners = [0] * len(a) + [None] + [1] * len(b) + [None]
+    sa = suffix_array(tokens)
+    lcp = lcp_array(tokens, sa)
+
+    best_start, best_length = 0, 0
+    for rank in range(1, len(sa)):
+        left, right = sa[rank - 1], sa[rank]
+        left_owner, right_owner = owners[left], owners[right]
+        if left_owner is None or right_owner is None or left_owner == right_owner:
+            continue
+        if lcp[rank] > best_length:
+            best_start = left if left_owner == 0 else right
+            best_length = lcp[rank]
+
+    return a[best_start:best_start + best_length]
+
+def brute_force_length(a, b):
+    return max(
+        (end - start
+         for start in range(len(a))
+         for end in range(start + 1, len(a) + 1)
+         if a[start:end] in b),
+        default=0,
+    )
+
+assert longest_common_substring("banana", "ananas") == "anana"
+cases = [
+    ("", ""), ("", "abc"), ("abc", ""),
+    ("abc", "xyz"), ("aaaa", "aaa"), ("ab", "ab"),
+    ("abXYcd", "cdXYab"), ("x#$🙂", "#$🙂y"),
+]
+binary = ["".join(chars) for size in range(7)
+          for chars in product("ab", repeat=size)]
+for a, b in cases + list(product(binary, repeat=2)):
+    answer = longest_common_substring(a, b)
+    assert answer in a and answer in b and len(answer) == brute_force_length(a, b), (a, b, answer)
+
+print("banana / ananas ->", longest_common_substring("banana", "ananas"))
+print("Verified", len(cases) + len(binary) ** 2, "pairs against the brute-force oracle.")
+`} />
+
+The oracle enumerates every nonempty substring of A and tests membership in B. It returns only the greatest valid length. Checking both membership and length allows the suffix-array solution to pick any maximizer when several answers tie.
+
+## Pitfalls
+
+- Reusing a delimiter can count a boundary as part of a match. With identical inputs `ab` and `ab`, both suffixes would match through the shared delimiter.
+- An LCP cell describes its two original neighbors. If you remove entries from the suffix array, the LCP of the new neighbors is the minimum over the intervening original LCP cells.
+- Keep the LCP indexing convention consistent. Here the pair at ranks r − 1 and r uses `lcp[r]`.
+
+## Practice
+
+1. Trace the best cross-document LCP for `aaaa` and `aaa`. Identify the first token comparison that stops that match.
+2. Return the length and both document-local starting offsets for a winning pair. Derive the local offset for a B suffix from its position in the combined text.
+
+## Quiz
+
+<Quiz id="cp-advanced-strings-longest-common-substring" tags={["strings", "suffix-array", "lcp"]} questions={[
+  {"type":"mcq","q":"Why must the delimiters differ even when both are absent from the documents?","options":["To place the documents in separate halves of the suffix array","To stop the LCP when both suffixes reach their boundaries together","To give the documents equal lengths"],"answer":1,"explain":"If both suffixes reach their boundaries at the same offset, identical delimiters would match and inflate the LCP."},
+  {"type":"mcq","q":"Why does the scan find an optimum even when two occurrences of an optimal substring have nonadjacent suffixes?","options":["Kasai stores the LCP for every pair","Every pair of opposite-document suffixes has the same LCP","Suffixes beginning with the optimal substring form one interval with a change of document tag"],"answer":2,"explain":"The interval contains both document tags, so a consecutive pair at a tag change shares the optimal prefix."},
+  {"type":"mcq","q":"The demo returns a different string from another solver. What should the oracle check?","options":["The result occurs in both inputs and has the brute-force maximum length","The result equals the first substring found by brute force","The result occurs in either input and has positive length"],"answer":0,"explain":"Different substrings can tie for the maximum. Membership in both documents and the optimal length establish correctness."},
+]} />

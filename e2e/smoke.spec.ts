@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("274");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("275");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 134 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 135 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1659,6 +1659,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/data-serving-case-studies/design-a-webhook-delivery-service/", [
       ["Commit the event beside the business change", "Plan a delivery from the outbox"],
       ["Retry after the recipient commits", "Acknowledge the duplicate without repeating the effect"],
+    ], true],
+    ["/cp/advanced-strings/longest-common-substring/", [
+      ["Join and tag the documents", "Join the text and tag starts"],
+      ["Scan the suffixes beginning with ana", "Keep the best across the scan"],
     ], true],
   ];
 
