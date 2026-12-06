@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("270");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("271");
   });
 });
 
@@ -1643,6 +1643,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/dynamic-programming-ii/dag-dp/", [
       ["Count routes in dependency order", "Add the final contribution"],
       ["Keep negative path scores", "Accept the better negative path"],
+    ], true],
+    ["/sd/data-serving-case-studies/design-a-change-data-capture-pipeline/", [
+      ["Transfer from snapshot to change stream", "Apply the buffered update"],
+      ["Replay a delete after a crash", "Keep the row deleted during replay"],
     ], true],
   ];
 

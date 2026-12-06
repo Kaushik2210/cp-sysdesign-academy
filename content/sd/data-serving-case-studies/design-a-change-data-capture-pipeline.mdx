@@ -1,0 +1,109 @@
+---
+title: "Design a Change Data Capture Pipeline"
+track: sd
+module: data-serving-case-studies
+order: 4
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/databases-2/replication","sd/case-studies-data-and-transactions/design-a-data-pipeline"]
+tags: ["cdc","replication","streaming"]
+type: case-study
+furtherReading:
+  - title: "Debezium PostgreSQL connector"
+    url: https://debezium.io/documentation/reference/stable/connectors/postgresql.html
+---
+
+## Requirements and capacity
+
+Replicate a transactional product catalog into a serving index. Bootstrap existing rows, apply creates, updates and deletes, and recover from worker crashes. Target a five-second p95 commit-to-index lag during steady state. At 12,000 changes/s and 600 bytes per envelope the stream carries 7.2 MB/s. Six hours of broker retention need about 155.5 GB of payload per replica before overhead and headroom. A 20-minute pause accumulates 14.4 million changes. A sink that can process 18,000 changes/s gains on that backlog at 6,000/s, clearing it in about 40 minutes.
+
+## Contract and architecture
+
+Read committed mutations from the source log. Capture a consistent snapshot tied to a log position B, then consume changes after that boundary. This design uses an engine-provided snapshot/position pair and buffers live events while seeding. If the source cannot provide that pair, use a connector's documented watermark and reconciliation protocol. An arbitrary timestamp cannot establish the handoff.
+
+An envelope contains source identity, table, primary key, operation, position, transaction ordinal, schema version, and payload. Partition durable transport by primary key. The sink stores current row data and the newest applied version or deletion marker for that key. Commit the row/marker before advancing the partition checkpoint. Idempotent writes make replay safe. This interface offers per-key convergence, while atomic visibility across multiple keys would require an additional transaction-aware publication mechanism.
+
+| Interface | Contract |
+| --- | --- |
+| `GET /pipelines/catalog/status` | Report source position, sink lag, and bootstrap phase. |
+| Catalog change stream | Deliver ordered versions per key, with replay permitted. |
+| Serving index | Publish the latest applied version per key. |
+
+<Diagram kind="mermaid" code={`flowchart LR
+  DB[Source database] --> CDC[Log connector]
+  CDC --> Q[Durable event log]
+  Q --> W[Apply workers]
+  W --> I[Serving index]
+  W --> C[Checkpoint store]`} />
+
+<ConceptWalkthrough
+  title="Transfer from snapshot to change stream"
+  nodes={[{"id":"n0","label":"Snapshot","x":24,"y":25},{"id":"n1","label":"Log","x":50,"y":67},{"id":"n2","label":"Index","x":76,"y":25}]}
+  frames={[
+    {"title":"Capture a consistent cut","note":"The snapshot contains source changes through position 10.","values":{"n0":"at 10","n1":"after 10","n2":"empty"},"active":["n0","n1"]},
+    {"title":"Seed the index at the cut","note":"Record the snapshot version alongside the row.","values":{"n0":"row at 10","n1":"11 queued","n2":"row at 10"},"active":["n0","n2"]},
+    {"title":"Apply the buffered update","note":"Event 11 is newer than the seeded row.","values":{"n0":"done","n1":"offset 11","n2":"row at 11"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Failure modes and trade-offs
+
+A worker can write a delete and crash before acknowledging the offset. On replay, a durable marker prevents a stale update from resurrecting the row. Keep markers at least through the maximum replay and backfill horizon, or fence older rebuild epochs. If a replication slot falls behind, retained source logs may exhaust disk. Alert on backlog bytes and source position age, and plan a rebuild when required history is gone. When checkpointing concurrent work, advance only the highest contiguous applied offset per partition.
+
+| Choice | Benefit | Cost |
+| --- | --- | --- |
+| Consistent snapshot then replay | Simple boundary to reason about | Long snapshots or buffers can pressure the source |
+| Chunked incremental snapshot | Shorter scans and ongoing streaming | Needs a protocol to resolve overlapping mutations |
+| Poll the source on schedule | Simple for tolerant consumers | Deletes and same-timestamp updates need explicit handling |
+
+<ConceptWalkthrough
+  title="Replay a delete after a crash"
+  nodes={[{"id":"n0","label":"Update","x":24,"y":25},{"id":"n1","label":"Delete","x":50,"y":67},{"id":"n2","label":"Index","x":76,"y":25}]}
+  frames={[
+    {"title":"Apply the update","note":"The latest row version is 11.","values":{"n0":"at 11","n1":"queued","n2":"row at 11"},"active":["n0","n2"]},
+    {"title":"Persist the deletion marker","note":"The index records version 12 before the offset is acknowledged.","values":{"n0":"at 11","n1":"at 12","n2":"gone at 12"},"active":["n1","n2"]},
+    {"title":"Keep the row deleted during replay","note":"Reject both the older update and the duplicate delete.","values":{"n0":"stale","n1":"duplicate","n2":"gone at 12"},"active":["n2"]},
+  ]}
+/>
+
+## Practice
+
+Choose a recovery approach when the source can retain only two hours of changes and a sink outage takes three hours. Explain how to validate counts by primary-key range and reconcile drift during a rebuild. The example below models one totally ordered source and an already established snapshot boundary.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Replica:
+    def __init__(self):
+        self.by_key = {}
+
+    def apply(self, key, version, record):
+        previous = self.by_key.get(key)
+        if previous is not None and previous[0] >= version:
+            return False
+        self.by_key[key] = (version, record)
+        return True
+
+    def visible(self):
+        return {key: row for key, (_, row) in self.by_key.items() if row is not None}
+
+r = Replica()
+assert r.apply("sku-1", 10, "old title")
+assert r.apply("sku-1", 11, "new title")
+assert r.visible() == {"sku-1": "new title"}
+assert r.apply("sku-1", 12, None)
+assert not r.apply("sku-1", 11, "new title")
+assert not r.apply("sku-1", 12, None)
+assert not r.apply("sku-1", 10, "old title")
+assert r.visible() == {}
+assert r.apply("sku-1", 13, "recreated title")
+assert r.visible() == {"sku-1": "recreated title"}
+print("Verified snapshot handoff, duplicate replay, stale updates and recreation.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-change-data-capture-pipeline" tags={["cdc","replication","streaming"]} questions={[
+  {"type":"mcq","q":"What should the worker persist before acknowledging a delete?","options":["The deleted version marker","Only its wall-clock time","The next offset alone"],"answer":0,"explain":"The marker lets the sink reject older replays."},
+  {"type":"mcq","q":"What makes the initial snapshot handoff reliable?","options":["A source-consistent snapshot and log boundary","A timestamp from the consumer","An arbitrary buffer size"],"answer":0,"explain":"The source must define which writes are represented on each side."},
+]} />
