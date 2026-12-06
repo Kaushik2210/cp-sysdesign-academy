@@ -1,0 +1,202 @@
+---
+title: "FM-index Backward Search"
+track: cp
+module: advanced-strings
+order: 5
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/string-matching/suffix-array"]
+tags: ["strings", "fm-index", "bwt", "suffix-array"]
+type: lesson
+furtherReading:
+  - title: "Ferragina and Venturini, FM-index version 2"
+    url: https://pages.di.unipi.it/ferragina/Libraries/fmindexV2/index.html
+---
+
+## Intuition
+
+Suppose you already know the suffix-array rows that begin with `na`. To find `ana`, keep the rows whose occurrence of `na` has an `a` immediately to its left. Moving each of those occurrences one character earlier gives the rows for `ana`. The Burrows-Wheeler transform (BWT) supplies the preceding characters in suffix-array order, and two prefix counts give the new row boundaries.
+
+## Build the BWT and rank tables
+
+Append a unique sentinel `$` that sorts before every text character. Call the terminated string `T` and include the sentinel in its length `n`. Use zero-based row indices throughout.
+
+- `SA[i]` is the starting text offset of the suffix in row `i`.
+- `BWT[i] = T[(SA[i] - 1) % n]` is the preceding character. The suffix starting at offset zero gets the sentinel as its predecessor.
+- `C[c]` is the number of characters in `T` strictly smaller than `c`. It is the first row of the block of suffixes beginning with `c`.
+- `Occ(c, i)` counts `c` in `BWT[0:i]`, the prefix ending **before** row `i`. In particular, `Occ(c, 0) = 0` and `Occ(c, n)` is the total frequency of `c`.
+
+For `banana$`, the first characters of the sorted suffixes read `$aaabnn`. The BWT reads `annb$aa`. The walkthrough builds both the preceding-character column and the block offsets used to search it.
+
+<ConceptWalkthrough
+  title="Build the search tables for banana$"
+  nodes={[
+    {"id":"sa","label":"SA","x":24,"y":35},
+    {"id":"bwt","label":"BWT","x":50,"y":35},
+    {"id":"c","label":"C","x":76,"y":35},
+  ]}
+  edges={[
+    {"from":"sa","to":"bwt"},
+    {"from":"bwt","to":"c"},
+  ]}
+  frames={[
+    {"title":"Sort the suffixes","note":"The sorted suffixes start at offsets 6, 5, 3, 1, 0, 4, and 2. These offsets identify the seven rows.","values":{"sa":"6531042"},"active":["sa"]},
+    {"title":"Read the preceding characters","note":"Read one character to the left of each suffix start. At offset zero, wrap to the sentinel. The BWT is annb$aa.","values":{"sa":"6531042","bwt":"annb$aa"},"active":["sa","bwt"]},
+    {"title":"Mark the block starts","note":"The sorted first characters are $aaabnn. Their blocks start at rows 0, 1, 4, and 5 for $, a, b, and n respectively.","values":{"bwt":"annb$aa","c":"0/1/4/5"},"active":["bwt","c"]},
+  ]}
+/>
+
+## Update the interval
+
+Start at `[0, n)` for the empty prefix and read the nonempty query pattern from right to left. After each step, `[lo, hi)` contains exactly the suffixes beginning with the part of the pattern processed so far. To prepend `c`, compute both endpoints from the old interval.
+
+```text
+lo' = C[c] + Occ(c, lo)
+hi' = C[c] + Occ(c, hi)
+```
+
+Among rows with predecessor `c`, prepending the same character preserves their relative order. The first `Occ(c, lo)` such rows lie before the current interval, and the first `Occ(c, hi)` lie before its end. The preceding characters inside the interval therefore map to consecutive rows in the `c` block starting at `C[c]`. This is the interval form of last-to-first mapping, often called LF mapping. The unique sentinel makes the wraparound explicit, and queries exclude `$` so they match substrings of the original text.
+
+For `ana`, the three backward steps use these exclusive ranks. The width may stay the same when every candidate has the required predecessor.
+
+| Prepend | Old interval | Ranks at `lo`, `hi` | Block start | New interval |
+| --- | --- | --- | --- | --- |
+| `a` | `[0, 7)` | `0, 3` | `1` | `[1, 4)` |
+| `n` | `[1, 4)` | `0, 2` | `5` | `[5, 7)` |
+| `a` | `[5, 7)` | `1, 3` | `1` | `[2, 4)` |
+
+<ConceptWalkthrough
+  title="Search backward for ana"
+  nodes={[
+    {"id":"prefix","label":"Prefix","x":24,"y":35},
+    {"id":"ranks","label":"Ranks","x":50,"y":35},
+    {"id":"rows","label":"Rows","x":76,"y":35},
+  ]}
+  edges={[
+    {"from":"prefix","to":"ranks"},
+    {"from":"ranks","to":"rows"},
+  ]}
+  frames={[
+    {"title":"Find the final a","note":"From all seven rows, the a ranks are 0 and 3. Add C[a] = 1 to get rows [1, 4).","values":{"prefix":"a","ranks":"0/3","rows":"[1,4)"},"active":["prefix","rows"]},
+    {"title":"Prepend n","note":"Rows [1, 4) contain two n predecessors. Their endpoint ranks are 0 and 2. Add C[n] = 5 to get [5, 7).","values":{"prefix":"na","ranks":"0/2","rows":"[5,7)"},"active":["prefix","ranks","rows"]},
+    {"title":"Prepend a","note":"The a ranks at 5 and 7 are 1 and 3. Add C[a] = 1 to get [2, 4). The two rows point to offsets 3 and 1.","values":{"prefix":"ana","ranks":"1/3","rows":"[2,4)"},"active":["prefix","ranks","rows"]},
+  ]}
+/>
+
+## Count and locate
+
+**Count** returns `hi - lo` using the interval alone. Stop as soon as the interval is empty or the next character is absent from `T`. Prepending more characters cannot restore a match. **Locate** translates the rows into text offsets. With the full suffix array, read `SA[lo:hi]`. For `ana`, rows 2 and 3 give offsets 3 and 1 in suffix-array order.
+
+A compressed index can store suffix-array samples at text offsets divisible by a sampling stride. For row `i`, one LF step goes to `C[BWT[i]] + Occ(BWT[i], i)` and decreases its text offset by one modulo `n`. Follow LF until reaching a sampled row, then add the step count to that sample's offset modulo `n`.
+
+## Run and verify
+
+This teaching implementation sorts copied suffixes, which use O(n²) temporary space, and stores all prefix ranks in O(nσ) space and construction time after sorting, where σ is the number of distinct characters including the sentinel. Dense ranks give O(m) count time and O(m + z) locate time for a pattern of length m with z matches. Compressed implementations use space-efficient rank structures and can sample the suffix array.
+
+The oracle scans every starting offset with `startswith`, including overlapping matches. The test compares the count and the exact sorted list of offsets, so duplicate reports also fail.
+
+<CodeRunner language="python" code={`from collections import Counter
+from random import Random
+
+
+class FMIndex:
+    def __init__(self, text):
+        if any(char <= "$" for char in text):
+            raise ValueError("Text characters must sort after the sentinel $.")
+        terminated = text + "$"
+        n = len(terminated)
+        self.sa = sorted(range(n), key=lambda offset: terminated[offset:])
+        self.bwt = "".join(terminated[(offset - 1) % n] for offset in self.sa)
+
+        frequencies = Counter(self.bwt)
+        self.c = {}
+        self.occ = {}
+        block_start = 0
+        for char in sorted(frequencies):
+            self.c[char] = block_start
+            block_start += frequencies[char]
+            ranks = [0]
+            for predecessor in self.bwt:
+                ranks.append(ranks[-1] + (predecessor == char))
+            self.occ[char] = ranks
+
+    def interval(self, pattern):
+        if not pattern or "$" in pattern:
+            raise ValueError("Use a nonempty pattern without the sentinel $.")
+        lo, hi = 0, len(self.bwt)
+        for char in reversed(pattern):
+            ranks = self.occ.get(char)
+            if ranks is None:
+                return 0, 0
+            start = self.c[char]
+            lo, hi = start + ranks[lo], start + ranks[hi]
+            if lo == hi:
+                break
+        return lo, hi
+
+    def count(self, pattern):
+        lo, hi = self.interval(pattern)
+        return hi - lo
+
+    def locate(self, pattern):
+        lo, hi = self.interval(pattern)
+        return self.sa[lo:hi]
+
+
+def check(index, text, pattern):
+    expected = [offset for offset in range(len(text)) if text.startswith(pattern, offset)]
+    actual = sorted(index.locate(pattern))
+    assert actual == expected, (text, pattern, actual, expected)
+    count = index.count(pattern)
+    assert count == len(expected), (text, pattern, count, len(expected))
+
+
+banana = FMIndex("banana")
+assert banana.bwt == "annb$aa"
+assert banana.c == {"$": 0, "a": 1, "b": 4, "n": 5}
+assert [banana.interval(p) for p in ("a", "na", "ana")] == [(1, 4), (5, 7), (2, 4)]
+
+cases = [
+    ("banana", "ana"), ("banana", "banana"), ("banana", "bananas"),
+    ("banana", "bn"), ("aaaaa", "aaa"), ("aaaaa", "aaaaaa"),
+    ("", "a"), ("a", "a"), ("abc", "x"),
+]
+for text, pattern in cases:
+    check(FMIndex(text), text, pattern)
+
+rng = Random(2026)
+for _ in range(250):
+    text = "".join(rng.choices("abc", k=rng.randrange(25)))
+    index = FMIndex(text)
+    for query in range(24):
+        if text and query % 2 == 0:
+            start = rng.randrange(len(text))
+            end = rng.randrange(start + 1, len(text) + 1)
+            pattern = text[start:end]
+        else:
+            pattern = "".join(rng.choices("abcx", k=rng.randrange(1, 31)))
+        check(index, text, pattern)
+
+print("Passed 9 fixed and 6,000 randomized count and locate checks.")
+`} />
+
+## Pitfalls
+
+- Prefix ranks need `n + 1` entries so that the initial upper endpoint `n` is a valid lookup.
+- Use strict inequality in `C`. Including the frequency of `c` shifts the interval past the whole `c` block.
+- Read the pattern from the end. Each step prepends a character to the known prefix of the candidate suffixes.
+- A row ID is a position in sorted suffix order. Read its suffix-array value to recover the starting offset in the text.
+
+## Practice
+
+1. Search for `ban` in `banana` by writing the two ranks and interval at each step. Check that the final row points to offset 0.
+2. Trace `bn` in `banana`. Identify the step where both endpoints become equal even though both letters occur in the text.
+3. Keep only suffix-array samples at even text offsets for `banana$`. Starting from row 2, use LF to reach a sample and recover the offset for that row.
+
+## Quiz
+
+<Quiz id="cp-fm-index" tags={["strings", "fm-index", "bwt"]} questions={[
+  {"type":"mcq","q":"What is Occ(a, 5) for BWT annb$aa?","options":["0","1","2","3"],"answer":1,"explain":"The prefix before row 5 is annb$, which contains one a."},
+  {"type":"mcq","q":"C[n] is 5 and the two endpoint ranks for n are 0 and 2. What is the new interval?","options":["[0, 2)","[5, 6)","[5, 7)"],"answer":2,"explain":"Add the block start 5 to both exclusive ranks."},
+  {"type":"mcq","q":"What do rows [2, 4) alone tell you about the query?","options":["It matches twice","It starts at offsets 2 and 3","It matches four times"],"answer":0,"explain":"The width is two. Locate translates the two rows into text offsets."},
+]} />
