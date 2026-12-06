@@ -1,0 +1,121 @@
+---
+title: "Design a Live Streaming Origin"
+track: sd
+module: media-and-collaboration-case-studies
+order: 2
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/case-studies-core-services/design-a-video-streaming-service","sd/observability/backups-disaster-recovery-and-chaos"]
+tags: ["live-video","hls","failover"]
+type: case-study
+furtherReading:
+  - title: "RFC 8216, HTTP Live Streaming"
+    url: https://www.rfc-editor.org/rfc/rfc8216
+---
+
+## Requirements and capacity
+
+Deliver a live event with adaptive video and a short rewind window. Keep ingest interruptions from advertising missing media, and canary failover in rehearsal. At 200,000 simultaneous viewers and 2.5 Mb/s mean delivered video bitrate, CDN egress is roughly 500 Gb/s. With two-second segments and one video segment request per viewer per interval, the CDN handles about 100,000 video segment requests/s before audio and playlist traffic. With a 99% segment cache-hit rate the origin would see about 1,000 segment misses/s from this audience, before shield coalescing. Measure playlist traffic separately because its short cache lifetime has a different hit rate.
+
+Split latency into ingest, encode and segment production, playlist propagation, fetch, and playback buffer. A two-second segment duration alone gives no end-to-end latency guarantee. For 20 minutes of rewind at 8 Mb/s across all video renditions, the retained video payload is about 1.2 GB per live feed per copy.
+
+## API and data model
+
+| Interface | Contract |
+| --- | --- |
+| Encoder ingest | Authenticate the feed, carry timestamped media, and select a fenced primary. |
+| `GET /live/main/index.m3u8` | Return the latest manifest for a rendition with a short cache lifetime. |
+| `GET /live/main/segments/{key}` | Serve immutable bytes for a rendition segment. |
+
+Track a feed lease epoch, next media sequence, publication generation, and per-rendition segment identity and timeline. Ingest writes to an encoder/packager. Upload immutable segment objects, confirm that they are fetchable through the origin path, then advance the manifest with a compare-and-set publication guarded by the lease epoch and generation. Align rendition boundaries to support bitrate switches. A delayed rendition forces an explicit policy: wait within the latency budget or remove the affected rendition from service under a coordinated policy.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Contribution feed] --> E[Primary and standby encoders]
+  E --> P[Segment packager]
+  P --> O[Origin media store]
+  P --> M[Manifest publisher]
+  O --> D[CDN shield and edge]
+  M --> D
+  D --> V[Viewers]`} />
+
+<ConceptWalkthrough
+  title="Publish the bytes before the manifest"
+  nodes={[{"id":"n0","label":"Encoder","x":24,"y":25},{"id":"n1","label":"Store","x":50,"y":67},{"id":"n2","label":"Playlist","x":76,"y":25}]}
+  frames={[
+    {"title":"Create the next aligned segment","note":"The encoders produce the two required renditions for sequence 41.","values":{"n0":"seq 41","n1":"pending","n2":"seq 40"},"active":["n0"]},
+    {"title":"Confirm both objects are readable","note":"The old playlist remains available while the two uploads finish.","values":{"n0":"seq 41","n1":"ready","n2":"seq 40"},"active":["n1"]},
+    {"title":"Advertise sequence 41","note":"Only after both objects are ready can the playlist advance.","values":{"n0":"done","n1":"ready","n2":"seq 41"},"active":["n2"]},
+  ]}
+/>
+
+## Failover and failure modes
+
+Warm standby captures the same event timeline. On failover the new epoch fences the old writer; derive the next sequence from durable publisher state and continue it monotonically. If the timestamp sequence changes, mark the appropriate discontinuity and track discontinuity sequence consistently as the window slides. Give media objects unique keys across epochs so an edge cannot serve old bytes under a new manifest. Retain expired-window media long enough for older cached playlists and lagging viewers.
+
+| Choice | Benefit | Trade-off |
+| --- | --- | --- |
+| Wait for the complete aligned segment group | Predictable bitrate switching | A slow rendition delays publication |
+| Warm standby encoder | Shorter recovery | Duplicate contribution and encoding costs |
+| Longer playlist cache lifetime | Lower origin load | A larger live-edge and failover delay |
+
+<ConceptWalkthrough
+  title="Fence the old encoder during failover"
+  nodes={[{"id":"n0","label":"Primary","x":24,"y":25},{"id":"n1","label":"Standby","x":50,"y":67},{"id":"n2","label":"Playlist","x":76,"y":25}]}
+  frames={[
+    {"title":"A primary stalls at sequence 41","note":"The lease coordinator will transfer publishing authority.","values":{"n0":"epoch 7","n1":"warming","n2":"seq 41"},"active":["n0"]},
+    {"title":"Acquire the next epoch","note":"The standby knows where to resume and stores new immutable objects.","values":{"n0":"fenced","n1":"epoch 8","n2":"seq 41"},"active":["n1"]},
+    {"title":"Publish the next sequence under the new epoch","note":"An old writer with epoch 7 cannot overwrite the playlist.","values":{"n0":"blocked","n1":"published","n2":"seq 42"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+Estimate the impact of dropping the hit rate from 99% to 95%. Choose a playlist TTL and segment retention policy for a known maximum propagation delay. Describe two signals that distinguish a stuck publisher from a CDN cache-key error. The runnable model demonstrates fenced publication and immutable keys using two required renditions.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Origin:
+    def __init__(self, epoch, sequence):
+        self.epoch = epoch
+        self.sequence = sequence
+        self.media = set()
+        self.manifest = []
+
+    def stage(self, epoch, sequence, rendition):
+        self.media.add((epoch, sequence, rendition))
+
+    def publish(self, epoch, sequence):
+        if epoch != self.epoch or sequence != self.sequence + 1:
+            return False
+        keys = [(epoch, sequence, rendition) for rendition in ("low", "high")]
+        if not all(key in self.media for key in keys):
+            return False
+        self.manifest.append(tuple(keys))
+        self.sequence = sequence
+        return True
+
+origin = Origin(7, 40)
+origin.stage(7, 41, "low")
+assert not origin.publish(7, 41)
+origin.stage(7, 41, "high")
+assert origin.publish(7, 41)
+assert not origin.publish(7, 41)
+origin.epoch = 8
+for epoch in (7, 8):
+    for rendition in ("low", "high"):
+        origin.stage(epoch, 42, rendition)
+assert not origin.publish(7, 42)
+assert not origin.publish(8, 43)
+assert origin.publish(8, 42)
+assert origin.manifest == [((7, 41, "low"), (7, 41, "high")),
+                           ((8, 42, "low"), (8, 42, "high"))]
+print("Verified upload gating, monotone sequences and stale publisher fencing.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-live-streaming-origin" tags={["live-video","hls","failover"]} questions={[
+  {"type":"mcq","q":"When should the manifest advertise a segment?","options":["After required objects are fetchable","As soon as the upload begins","Before assigning its sequence"],"answer":0,"explain":"Clients can request advertised segment URLs immediately."},
+  {"type":"mcq","q":"What prevents an old encoder from publishing after failover?","options":["The epoch check on manifest publication","A short CDN TTL","A longer rewind window"],"answer":0,"explain":"The write path checks the current epoch before changing public state."},
+]} />
