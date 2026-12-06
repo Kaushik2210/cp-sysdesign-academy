@@ -1,0 +1,127 @@
+---
+title: "Design a Game Matchmaking Service"
+track: sd
+module: realtime-and-cache-case-studies
+order: 4
+difficulty: hard
+estMinutes: 40
+prerequisites: ["sd/case-studies-core-services/design-a-multiplayer-game-backend","sd/case-studies-data-and-transactions/design-a-hotel-booking-system"]
+tags: ["matchmaking","queues","reservations"]
+type: case-study
+furtherReading:
+  - title: "AWS GameLift Servers FlexMatch guide"
+    url: https://docs.aws.amazon.com/gameliftservers/latest/flexmatchguide/what-is-flexmatch.html
+---
+
+## Requirements and estimates
+
+Form ten-player matches. Keep parties together, require compatible game modes, and widen skill tolerance as players wait. Prevent double assignment when workers race. At 600 player arrivals/s and ten players per game, steady state needs about 60 sessions/s. A 12-minute mean session implies roughly 43,200 concurrent sessions. A 30-second mean queue wait implies about 18,000 waiting players when the system is stable.
+
+## API, schema and matching
+
+| Interface | Contract |
+| --- | --- |
+| `POST /tickets` | Idempotently enqueue a party with mode, skill and available regions. |
+| `GET /tickets/{id}` | Return status or a short-lived join credential after assignment. |
+| `DELETE /tickets/{id}` | Cancel following the state transition defined by the product. |
+
+Record party membership, queue time, mode, eligible regions, state and reservation token. Partition by hard compatibility. Select a complete set using player count, skill, party and regional latency. Widen soft bands based on the oldest ticket and keep hard constraints. The same player must have at most one active ticket in the relevant queue scope. Reserve all selected tickets using one conditional transaction and a lease. If candidates span transaction partitions, use a coordinator with an explicit commit protocol. Use the match ID as the host allocation idempotency key.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Players] --> T[Ticket service]
+  T --> Q[Compatibility queues]
+  Q --> M[Planner]
+  M --> R[Reservations]
+  R --> H[Host allocator]
+  H --> J[Join credentials]`} />
+
+<ConceptWalkthrough
+  title="Reserve the full match atomically"
+  nodes={[{"id":"n0","label":"Ticket A","x":24,"y":25},{"id":"n1","label":"Commit","x":50,"y":67},{"id":"n2","label":"Ticket B","x":76,"y":25}]}
+  frames={[
+    {"title":"Workers see the same queued ticket","note":"Each plan thinks A is available.","values":{"n0":"queued","n1":"two plans","n2":"queued"},"active":["n0","n1"]},
+    {"title":"Commit the winning reservation","note":"The transaction checks every ticket before updating any.","values":{"n0":"reserved","n1":"winner","n2":"reserved"},"active":["n0","n1","n2"]},
+    {"title":"Reject a plan with overlapping tickets","note":"The loser must replan using current ticket state.","values":{"n0":"reserved","n1":"retry plan","n2":"reserved"},"active":["n1"]},
+  ]}
+/>
+
+## Failure modes and design choices
+
+Expire stuck reservations and requeue eligible tickets. Compare the reservation token before publishing assignment. If the allocator answers after expiry, release that host and leave the newer attempt alone. Watch queue age by mode and region, placement failure rates, and match fairness. For backfill, expose seats and team constraints independently of initial match formation.
+
+| Policy | Benefit | Cost |
+| --- | --- | --- |
+| Tight skill band | Closer expected matches | Longer waits off-peak |
+| Keep parties together | Satisfies a player expectation | Uneven party sizes make packing harder |
+| Warm spare capacity | Faster placement | Idle host cost |
+
+<ConceptWalkthrough
+  title="Fence a host response after expiry"
+  nodes={[{"id":"n0","label":"Old lease","x":24,"y":25},{"id":"n1","label":"New lease","x":50,"y":67},{"id":"n2","label":"Host","x":76,"y":25}]}
+  frames={[
+    {"title":"Request a host under the first lease","note":"Allocation can respond after the lease deadline.","values":{"n0":"waiting","n1":"none","n2":"allocating"},"active":["n0","n2"]},
+    {"title":"Expire and requeue the party","note":"A later reservation now owns the ticket.","values":{"n0":"expired","n1":"current","n2":"late reply"},"active":["n1"]},
+    {"title":"Release the host from the stale attempt","note":"The expired reservation cannot assign the current party.","values":{"n0":"rejected","n1":"current","n2":"release"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+Try packing party sizes 4, 3, 2 and 3 into ten seats. Explain how strict FIFO can obstruct a valid match when the oldest three parties total nine. Choose a lease duration given host allocation p95 and player wait limits. The demo models atomic single-player ticket reservations and a deterministic allocator response.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Queue:
+    def __init__(self):
+        self.owner = dict.fromkeys("ABC")
+        self.matches = {}
+        self.hosts = {}
+
+    def reserve(self, token, members):
+        if token in self.matches or any(self.owner[p] is not None for p in members):
+            return False
+        self.matches[token] = (members, "pending")
+        for p in members:
+            self.owner[p] = token
+        return True
+
+    def expire(self, token):
+        members, state = self.matches[token]
+        if state != "pending":
+            return False
+        self.matches[token] = (members, "expired")
+        for p in members:
+            self.owner[p] = None
+        return True
+
+    def assign(self, token, host):
+        members, state = self.matches[token]
+        if state == "assigned":
+            return self.hosts[token] == host
+        if state != "pending" or any(self.owner[p] != token for p in members):
+            return False
+        self.matches[token] = (members, "assigned")
+        self.hosts[token] = host
+        return True
+
+queue = Queue()
+assert queue.reserve("first", "AB")
+assert not queue.reserve("overlap", "AC")
+assert queue.owner["C"] is None
+assert queue.expire("first")
+assert queue.reserve("next", "AC")
+assert not queue.assign("first", "late-host")
+assert queue.assign("next", "host-2")
+assert queue.assign("next", "host-2")
+assert not queue.assign("next", "host-3")
+assert not queue.expire("next")
+print("Verified exclusive reservations, expiry fencing and repeated acknowledgements.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-game-matchmaker" tags={["matchmaking","queues","reservations"]} questions={[
+  {"type":"mcq","q":"Why claim the selected tickets in one transaction?","options":["Prevent partial matches and overlapping claims","Determine skill distance","Reduce network latency"],"answer":0,"explain":"Two competing planners can select the same ticket before either writes."},
+  {"type":"mcq","q":"What should happen to a host returned for an expired lease?","options":["Release it without assigning the party","Replace the current host immediately","Reuse the expired credential"],"answer":0,"explain":"Only the active reservation token may advance the ticket to assigned."},
+]} />

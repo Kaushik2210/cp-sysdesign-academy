@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("276");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("277");
   });
 });
 
@@ -1667,6 +1667,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/media-and-collaboration-case-studies/design-a-resumable-upload-service/", [
       ["Resume after a lost acknowledgement", "Read the authoritative offset"],
       ["Publish after the digest check", "Return the stable object ID"],
+    ], true],
+    ["/sd/realtime-and-cache-case-studies/design-a-game-matchmaker/", [
+      ["Reserve the full match atomically", "Reject a plan with overlapping tickets"],
+      ["Fence a host response after expiry", "Release the host from the stale attempt"],
     ], true],
   ];
 
