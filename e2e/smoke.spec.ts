@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("281");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("282");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 137 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 138 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1687,6 +1687,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-strings/fm-index/", [
       ["Build the search tables for banana$", "Mark the block starts"],
       ["Search backward for ana", "Prepend a"],
+    ], true],
+    ["/cp/graphs-ii/directed-minimum-arborescence/", [
+      ["Find the cycle in the cheapest incoming edges", "Detect"],
+      ["Compare two entrances to the contracted cycle", "Expand"],
     ], true],
   ];
 
