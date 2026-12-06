@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("268");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("269");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 132 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 133 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1635,6 +1635,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/data-serving-case-studies/design-durable-workflow-orchestration/", [
       ["Recover after an effect commits before its acknowledgement", "Retry without sending a second notification"],
+    ], true],
+    ["/cp/dynamic-programming-ii/probability-and-expectation-dp/", [
+      ["Follow the probability mass", "Add the two routes to one head"],
+      ["Remove the waiting-time self-loop", "Add four more expected attempts"],
     ], true],
   ];
 

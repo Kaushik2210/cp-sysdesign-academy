@@ -41,3 +41,5 @@ Format: date — decision — why.
 - 2026-12-05 — Keep existing lesson URLs and module IDs for saved progress. Publish new advanced CP topics in modules 23–26 and the ML platform case studies in SD module 26. On the roadmap, place the ML case studies with applied AI and keep the new LLD lessons in backend and system design.
 
 - 2026-12-05 — Keep persistent data structures beside their existing range-query and string prerequisites. The Aliens trick lesson proves exact recovery on a path before using relaxed counts. New design case studies use deterministic local demos to make handoffs, expiry, and other failure paths reproducible in the static browser runner.
+
+- 2026-12-06 — The advanced DP lessons separate forward distributions from backward first-step expectations. Exact rational examples make mass conservation and the absorbing-state equations reproducible. DAG examples compare the topological sweep with enumeration on small graphs.
