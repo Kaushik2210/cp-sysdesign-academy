@@ -1,0 +1,210 @@
+---
+title: 0–1 BFS
+track: cp
+module: graphs-ii
+order: 4
+difficulty: medium
+estMinutes: 25
+prerequisites: [cp/stacks-and-queues/queues-deques-bfs, cp/graphs/dijkstra-shortest-paths]
+tags: [graph, shortest-path, zero-one-bfs, deque]
+type: lesson
+furtherReading:
+  - title: cp-algorithms, 0-1 BFS
+    url: https://cp-algorithms.com/graph/01_bfs.html
+---
+
+## Intuition
+
+A courier can take a direct gate that charges one token, or reach the same destination through two free gates. Ordinary BFS finds the route with fewer gates. To minimize tokens, give each free gate weight 0 and each paid gate weight 1. The longer route then has the smaller total cost.
+
+Dijkstra's algorithm can solve this with a heap. With only weights 0 and 1, a deque can do the same job. Free moves go to the front because they keep the current distance. Paid moves go to the back because they add one.
+
+## Definition
+
+**0–1 BFS** computes single-source shortest distances when every edge weighs 0 or 1. The distance counts weight-1 edges along a cheapest path. Initialize the source to 0 and all other distances to infinity. For an undirected edge, store both directions.
+
+Each deque entry stores a vertex and its distance at insertion. Pop the front and skip the entry if its stored distance differs from the current best distance. Otherwise, for each outgoing edge from `u` to `v` of weight `w`, compute `candidate = dist[u] + w`. On a strict improvement, update `dist[v]` and insert the new entry at the front for weight 0 or the back for weight 1.
+
+### Why the front has the minimum
+
+If the front entry has stored distance `d`, the deque has a block of `d` values followed by an optional block of `d + 1` values. Initially the deque contains just the source at distance 0. Popping preserves the order. A weight-0 relaxation inserts another `d` at the front, and a weight-1 relaxation inserts `d + 1` at the back. Skipping a stale entry adds nothing.
+
+A live entry at the front therefore has the smallest tentative distance. The Dijkstra argument applies. If a cheaper path to that vertex existed, its first unsettled vertex would already have received a smaller tentative distance from its settled predecessor. That would contradict the minimum at the front. Each live pop settles its vertex and scans its outgoing edges once.
+
+The first relaxation of a vertex from distance `d` gives it either `d` or `d + 1`. Later live pops have distance at least `d`, so the only possible further improvement is from `d + 1` to `d`. Each vertex is queued at most twice. The running time is **O(V + E)** and the extra space beyond the adjacency lists is **O(V)**.
+
+## Worked example
+
+The directed edges are Start → Goal (1), Start → Relay (0), and Relay → Goal (0). Scan the direct edge before the free edge. Deque states read from front to back. Node values show the best distances so far.
+
+<ConceptWalkthrough
+  title="Put free moves at the front"
+  nodes={[
+    { id: "start", label: "Start", x: 24, y: 25 },
+    { id: "relay", label: "Relay", x: 50, y: 67 },
+    { id: "goal", label: "Goal", x: 76, y: 25 },
+  ]}
+  frames={[
+    {
+      title: "Queue the source",
+      note: "Set Start to 0. Relay and Goal have no known route yet. Deque: [Start(0)].",
+      active: ["start"],
+      values: { start: "0", relay: "∞", goal: "∞" },
+    },
+    {
+      title: "Place the two neighbors",
+      note: "Pop Start. Push Goal(1) at the back for the paid edge, then Relay(0) at the front for the free edge. Deque: [Relay(0), Goal(1)].",
+      active: ["start", "relay", "goal"],
+      values: { start: "0", relay: "0", goal: "1" },
+      edges: [{ from: "start", to: "goal" }, { from: "start", to: "relay" }],
+    },
+    {
+      title: "Improve Goal to zero",
+      note: "Pop Relay(0). Its free edge improves Goal from 1 to 0. Deque: [Goal(0), Goal(1)].",
+      active: ["relay", "goal"],
+      values: { start: "0", relay: "0", goal: "0" },
+      edges: [{ from: "relay", to: "goal" }],
+    },
+  ]}
+/>
+
+### Finish the deque
+
+Goal has two entries because updating its distance adds a new entry. The stored distance tells you which entry to process.
+
+<ConceptWalkthrough
+  title="Handle two entries for one vertex"
+  nodes={[
+    { id: "start", label: "Start", x: 24, y: 25 },
+    { id: "relay", label: "Relay", x: 50, y: 67 },
+    { id: "goal", label: "Goal", x: 76, y: 25 },
+  ]}
+  frames={[
+    {
+      title: "Inspect both entries",
+      note: "Deque: [Goal(0), Goal(1)]. The distance array holds just one best distance for Goal, which is 0.",
+      active: ["goal"],
+      values: { start: "0", relay: "0", goal: "0" },
+      edges: [{ from: "start", to: "goal" }, { from: "relay", to: "goal" }],
+    },
+    {
+      title: "Settle Goal at zero",
+      note: "Pop Goal(0). Its stored distance matches the best distance, so settle it. Goal has no outgoing edges. Deque: [Goal(1)].",
+      active: ["goal"],
+      values: { start: "0", relay: "0", goal: "0" },
+      edges: [{ from: "start", to: "relay" }, { from: "relay", to: "goal" }],
+    },
+    {
+      title: "Skip the stale entry",
+      note: "Pop Goal(1). The stored 1 differs from the best distance 0, so skip it. The deque is empty and all three final distances are 0.",
+      active: ["goal"],
+      values: { start: "0", relay: "0", goal: "0" },
+    },
+  ]}
+/>
+
+## Code
+
+Both algorithms use adjacency lists of `(neighbor, weight)` pairs. The demo compares the complete distance arrays, including unreachable vertices. The first graph follows the walkthrough and adds an isolated vertex. The second has a zero-cost cycle and two paid transitions.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections import deque
+from heapq import heappop, heappush
+from math import inf
+from random import Random
+
+
+def zero_one_bfs(graph, source):
+    dist = [inf] * len(graph)
+    dist[source] = 0
+    queue = deque([(0, source)])
+
+    while queue:
+        distance, u = queue.popleft()
+        if distance != dist[u]:
+            continue
+        for v, weight in graph[u]:
+            candidate = distance + weight
+            if candidate < dist[v]:
+                dist[v] = candidate
+                if weight == 0:
+                    queue.appendleft((candidate, v))
+                else:
+                    queue.append((candidate, v))
+
+    return dist
+
+
+def dijkstra(graph, source):
+    dist = [inf] * len(graph)
+    dist[source] = 0
+    heap = [(0, source)]
+
+    while heap:
+        distance, u = heappop(heap)
+        if distance != dist[u]:
+            continue
+        for v, weight in graph[u]:
+            candidate = distance + weight
+            if candidate < dist[v]:
+                dist[v] = candidate
+                heappush(heap, (candidate, v))
+
+    return dist
+
+
+random = Random(41)
+for _ in range(250):
+    n = random.randrange(1, 12)
+    graph = [[(v, random.randrange(2)) for v in range(n)
+              if random.random() < 0.25] for _ in range(n)]
+    source = random.randrange(n)
+    assert zero_one_bfs(graph, source) == dijkstra(graph, source)
+
+examples = [
+    ("Free detour", [[(2, 1), (1, 0)], [(2, 0)], [], []]),
+    ("Zero-cost cycle", [[(1, 0)], [(0, 0), (2, 1)], [(3, 1)], []]),
+]
+
+for name, graph in examples:
+    distances = zero_one_bfs(graph, 0)
+    reference = dijkstra(graph, 0)
+    assert distances == reference
+    print(f"{name}: {distances}")
+    print(f"Matches Dijkstra: {distances == reference}")
+`} />
+
+Expected output (`inf` marks an unreachable vertex).
+
+```text
+Free detour: [0, 0, 0, inf]
+Matches Dijkstra: True
+Zero-cost cycle: [0, 0, 1, 2]
+Matches Dijkstra: True
+```
+
+## Pitfalls
+
+- **Marking a vertex visited when it is enqueued.** Goal was first queued with distance 1, then improved to 0. Use strict relaxation to allow that improvement.
+- **Accepting equal distances.** Using `<=` can keep re-enqueuing vertices around a zero-cost cycle. Use `<`.
+- **Returning when the target is first enqueued.** For a single-target query, return when the target is popped and the stale-entry check passes.
+- **Applying the deque rule to arbitrary weights.** A weight-2 edge can put a distance of `d + 2` ahead of a later `d + 1` entry. Use Dijkstra for general nonnegative weights.
+
+## Practice
+
+1. Add a directed edge from Goal to a new vertex, Dock, with weight 1. Trace the deque through both Goal entries. What distance does Dock receive?
+2. A directed map lets you use a one-way road as drawn for free or travel against it for one token. Build the adjacency lists and find the minimum token cost from the depot to the market. Try a pair of vertices disconnected even after adding the reverse moves.
+3. Use the destination cell's value as the cost of entering it in [Minimum Obstacle Removal to Reach Corner](https://leetcode.com/problems/minimum-obstacle-removal-to-reach-corner/).
+4. Use the current cell's arrow to decide the cost of each outgoing move in [Minimum Cost to Make at Least One Valid Path in a Grid](https://leetcode.com/problems/minimum-cost-to-make-at-least-one-valid-path-in-a-grid/).
+
+## Quiz
+
+<Quiz id="cp-m21-zero-one-bfs" tags={["graph", "shortest-path", "zero-one-bfs", "deque"]} questions={[
+  { type: "mcq", q: "A live pop at distance 4 improves a neighbor through a weight-0 edge. Where does the new entry go?", options: ["Front at distance 4", "Back at distance 4", "Front at distance 5", "Back at distance 5"], answer: 0, explain: "The move costs zero, so the new entry belongs with the current minimum distance." },
+  { type: "mcq", q: "The deque pops Goal(1), but dist[Goal] is 0. What happens next?", options: ["Restore the distance to 1", "Scan Goal's edges at cost 1", "Skip the entry", "Push Goal(1) again"], answer: 2, explain: "The stored distance is stale. The better entry was processed earlier." },
+  { type: "mcq", q: "A direct edge costs 1 and a four-edge detour costs 0 on every edge. What is the shortest weighted distance?", options: ["1", "4", "5", "0"], answer: 3, explain: "The detour's total edge weight is 0." },
+  { type: "mcq", q: "Why must a relaxation require a strictly smaller distance?", options: ["Equal distances can otherwise re-enqueue vertices around a zero-cost cycle", "Zero-weight edges can only be used once per graph", "The deque cannot contain duplicate distances", "Distances must grow at each pop"], answer: 0, explain: "Every edge in a zero-cost cycle can propose the same distance again. Strict improvement stops those redundant insertions." },
+]} />
+
+## Further reading
+
+- [0–1 BFS and Dial's algorithm](https://cp-algorithms.com/graph/01_bfs.html) develops the deque invariant and extends it to bounded integer weights.
