@@ -1,0 +1,111 @@
+---
+title: "Design a Lakehouse Table Catalog"
+track: sd
+module: data-serving-case-studies
+order: 7
+difficulty: hard
+estMinutes: 40
+prerequisites: ["sd/data-serving-case-studies/design-a-change-data-capture-pipeline","sd/case-studies-data-and-transactions/design-a-data-pipeline"]
+tags: ["catalog","snapshots","object-storage"]
+type: case-study
+furtherReading:
+  - title: "Apache Iceberg table specification"
+    url: https://iceberg.apache.org/spec/
+---
+
+## Requirements and estimates
+
+Publish a consistent analytics table over immutable object-store files. Readers must see a stable snapshot. Independent appenders may commit concurrently, while compaction must validate that its inputs still match the table. Support time travel and cleanup without deleting data still needed by readers.
+
+At 2 TB of compressed data per day and 256 MB average file size, expect roughly 7,813 files per day before compaction, using decimal units. A 30-day window holds 60 TB and roughly 234,375 files at that size. Manifests let a planner prune ranges and avoid an object listing per query. For 10-second append batches, a table could see 8,640 commits/day, so bound metadata traversal and periodically consolidate metadata.
+
+## Architecture, API and storage
+
+| Interface | Contract |
+| --- | --- |
+| `GET /tables/sales` | Return the current metadata pointer and generation. |
+| `GET /tables/sales/snapshots/{id}` | Resolve an authorized historical snapshot. |
+| `POST /tables/sales/commits` | Conditionally publish a staged pointer against the expected generation. |
+
+Data and manifest files are immutable. A snapshot references manifests and parents. A table state includes a current snapshot pointer, generation, schema and partition-spec versions, and retention references. A writer stages files and manifest metadata before atomically changing the catalog pointer. Freeze the reader's snapshot for query planning and execution. Treat the metadata store as the commit authority.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  W[Writers] --> S[Object store]
+  W --> C[Catalog pointer]
+  R[Readers] --> C
+  R --> S
+  C --> G[Retention policy]
+  G --> S`} />
+
+<ConceptWalkthrough
+  title="Pin a reader to its starting snapshot"
+  nodes={[{"id":"n0","label":"Reader","x":24,"y":25},{"id":"n1","label":"Catalog","x":50,"y":67},{"id":"n2","label":"Files","x":76,"y":25}]}
+  frames={[
+    {"title":"Open the first table snapshot","note":"Reader R pins version one and plans file A.","values":{"n0":"v1","n1":"v1","n2":"A"},"active":["n0","n1"]},
+    {"title":"Commit a writer's append","note":"The catalog advances to version two with files A and B.","values":{"n0":"v1","n1":"v2","n2":"A, B"},"active":["n1","n2"]},
+    {"title":"Finish the read against version one","note":"The pinned reader still sees only file A.","values":{"n0":"v1","n1":"v2","n2":"A kept"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Conflicts, retries and retention
+
+If an append loses the compare-and-set, reload the current table state, check compatibility, and rebuild its manifest references over the new base. Blindly submitting its old snapshot could drop another append. A rewrite validates that its input file sets and applicable deletes are still correct before reusing staged output. Use stable commit identities or an authoritative status lookup when a response is lost. Reclaim unreferenced files after the maximum supported reader lifetime and staging grace, while honoring branches, tags and managed read leases.
+
+| Choice | Benefit | Cost |
+| --- | --- | --- |
+| Frequent commits | Low visibility delay | More metadata and contention |
+| Larger commit batches | Amortized metadata writes | Delayed visibility |
+| Longer historical retention | Wider recovery and time-travel window | More retained objects and metadata |
+
+<ConceptWalkthrough
+  title="Rebase an append after a commit race"
+  nodes={[{"id":"n0","label":"Writer","x":24,"y":25},{"id":"n1","label":"Catalog","x":50,"y":67},{"id":"n2","label":"Snapshot","x":76,"y":25}]}
+  frames={[
+    {"title":"Two appends start from version one","note":"The first append adds B and the other stages C.","values":{"n0":"base v1","n1":"v1","n2":"A"},"active":["n0"]},
+    {"title":"Reject the stale base","note":"The first append wins. A compare-and-set prevents C from replacing it.","values":{"n0":"conflict","n1":"v2","n2":"A, B"},"active":["n0","n1"]},
+    {"title":"Publish all three files after rebasing","note":"Start from version two and add C.","values":{"n0":"base v2","n1":"v3","n2":"A, B, C"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+Trace a compactor that plans to replace a file another writer removes. Pick a retention rule for a six-hour query and one-day time travel. Explain which signals would reveal a small-file problem. The demo models an append-only table with compare-and-set and retained immutable snapshots.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Catalog:
+    def __init__(self):
+        self.current = 1
+        self.history = {1: ("A",)}
+        self.receipts = {}
+
+    def append(self, base, files, commit_id):
+        if commit_id in self.receipts:
+            return self.receipts[commit_id]
+        if base != self.current:
+            return None
+        next_version = base + 1
+        self.history[next_version] = self.history[base] + tuple(files)
+        self.current = next_version
+        self.receipts[commit_id] = next_version
+        return next_version
+
+table = Catalog()
+pinned = table.current
+assert table.append(1, ["B"], "first") == 2
+assert table.append(1, ["C"], "second") is None
+assert table.append(2, ["C"], "second") == 3
+assert table.append(2, ["C"], "second") == 3
+assert table.history[pinned] == ("A",)
+assert table.history[2] == ("A", "B")
+assert table.history[table.current] == ("A", "B", "C")
+print("Verified pinned snapshots, stale-base rejection, rebase and duplicate commits.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-lakehouse-table-catalog" tags={["catalog","snapshots","object-storage"]} questions={[
+  {"type":"mcq","q":"Why should a reader keep its starting snapshot?","options":["Its plan and reads use a consistent file set","To block concurrent appends","To prevent manifest compression"],"answer":0,"explain":"A new catalog pointer does not change the historical snapshot."},
+  {"type":"mcq","q":"What does a losing appender need to do?","options":["Recheck and rebuild from the latest base","Overwrite the winning pointer","Drop its files from the winner's snapshot"],"answer":0,"explain":"Rebasing preserves concurrent appends that committed first."},
+]} />

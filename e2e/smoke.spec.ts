@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("278");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("279");
   });
 });
 
@@ -1675,6 +1675,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs-ii/zero-one-bfs/", [
       ["Put free moves at the front", "Improve Goal to zero"],
       ["Handle two entries for one vertex", "Skip the stale entry"],
+    ], true],
+    ["/sd/data-serving-case-studies/design-a-lakehouse-table-catalog/", [
+      ["Pin a reader to its starting snapshot", "Finish the read against version one"],
+      ["Rebase an append after a commit race", "Publish all three files after rebasing"],
     ], true],
   ];
 
