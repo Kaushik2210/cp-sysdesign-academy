@@ -1,0 +1,111 @@
+---
+title: "Design a Reliable Webhook Delivery Service"
+track: sd
+module: data-serving-case-studies
+order: 6
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/data-serving-case-studies/design-durable-workflow-orchestration","sd/case-studies-data-and-transactions/design-a-distributed-message-queue"]
+tags: ["webhooks","outbox","retries"]
+type: case-study
+furtherReading:
+  - title: "Stripe documentation, receive webhook events"
+    url: https://docs.stripe.com/webhooks
+---
+
+## Requirements and estimates
+
+Send business events to customer-managed HTTPS endpoints after a transaction commits. Support subscriptions, delivery status, bounded retries, and audited replay. Preserve a stable event identity across delivery attempts. At 3,000 source events/s with four matching subscriptions on average, first deliveries arrive at 12,000/s. At 1.4 attempts per delivery, size for 16,800 attempt starts/s before burst headroom. At 2 KB each this is 33.6 MB/s in outbound payload alone. A 200 ms mean attempt time implies 3,360 concurrent in-flight requests in steady state. Long endpoint timeouts increase that concurrency even when arrival volume is steady.
+
+## API, schema and handoff
+
+| Interface | Contract |
+| --- | --- |
+| `POST /subscriptions` | Verify endpoint ownership, select event types and configure signing keys. |
+| `GET /deliveries/{id}` | Return status and redacted attempt history. |
+| `POST /deliveries/{id}/replay` | Authorize and audit a replay while preserving event identity. |
+
+Store the business mutation and an outbox row in one transaction. Fan out idempotently to delivery rows keyed by subscription ID and event ID. Each row stores immutable payload reference, status, attempt count, next scheduled time, and claimed lease epoch. A worker with a valid lease sends a request with a stable event ID, attempt metadata and a fresh signed timestamp. The recipient should verify the signature against raw bytes, persist an inbox dedupe key and apply the business effect in one transaction, then acknowledge. Treat ordering as independent of deduplication; use per-resource versions or reconcile with authoritative state when reordering is allowed.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  S[Business database] --> O[Transactional outbox]
+  O --> F[Fan out subscriptions]
+  F --> Q[Durable delivery queue]
+  Q --> W[Rate limited send workers]
+  W --> R[Recipient inbox]
+  W --> H[Attempt history]`} />
+
+<ConceptWalkthrough
+  title="Commit the event beside the business change"
+  nodes={[{"id":"n0","label":"Mutation","x":24,"y":25},{"id":"n1","label":"Outbox","x":50,"y":67},{"id":"n2","label":"Worker","x":76,"y":25}]}
+  frames={[
+    {"title":"Begin the source transaction","note":"The balance update and its event are both pending.","values":{"n0":"pending","n1":"pending","n2":"idle"},"active":["n0","n1"]},
+    {"title":"Commit both writes","note":"The event survives a crash between commit and fan-out.","values":{"n0":"durable","n1":"durable","n2":"idle"},"active":["n0","n1"]},
+    {"title":"Plan a delivery from the outbox","note":"The fan-out key collapses duplicates if the outbox read repeats.","values":{"n0":"durable","n1":"read","n2":"ready"},"active":["n2"]},
+  ]}
+/>
+
+## Failure modes and trade-offs
+
+A timeout can occur after the recipient commits. Retry the same event ID with exponential backoff and jitter, a bounded deadline, and endpoint concurrency limits. Use per-tenant quotas so one inventory backlog cannot exhaust all worker slots. Track queue age, status distributions, scheduled retries and dead-letter rates. After terminal failure, surface a replay action and an exportable delivery log. Validate registered destinations and enforce outbound network restrictions. A success response acknowledges delivery; clarify separately whether a customer queues asynchronously and how they monitor processing.
+
+| Policy | Benefit | Cost |
+| --- | --- | --- |
+| Parallel delivery per endpoint | High throughput and fewer blocked messages | Events may arrive out of order |
+| Serialize by resource key | Easier per-resource ordering | One failing delivery can delay that resource |
+| Separate fresh and retry capacity | Reduces retry storms | Capacity allocation needs tuning |
+
+<ConceptWalkthrough
+  title="Retry after the recipient commits"
+  nodes={[{"id":"n0","label":"Worker","x":24,"y":25},{"id":"n1","label":"Inbox","x":50,"y":67},{"id":"n2","label":"Effect","x":76,"y":25}]}
+  frames={[
+    {"title":"Deliver event 42","note":"The recipient applies the effect and records its event ID in one transaction.","values":{"n0":"attempt 1","n1":"event 42","n2":"applied"},"active":["n0","n1","n2"]},
+    {"title":"Lose the response","note":"The sender cannot know whether the effect happened.","values":{"n0":"timeout","n1":"event 42","n2":"applied"},"active":["n0"]},
+    {"title":"Acknowledge the duplicate without repeating the effect","note":"A second attempt carries the same event ID and the inbox recognizes it.","values":{"n0":"attempt 2","n1":"duplicate","n2":"once"},"active":["n0","n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+Estimate extra attempts when failures rise from 2% to 30%. Pick a retry budget and a dashboard alert that catches a single overwhelmed endpoint without paging on every transient timeout. Describe a recipient that needs strict ordering and how it handles an exhausted predecessor. The following simulation models an atomic recipient transaction with an in-memory inbox and demonstrates the lost-response case.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Recipient:
+    def __init__(self):
+        self.revisions = {}
+        self.seen = set()
+        self.writes = 0
+
+    def accept(self, event_id, resource, revision, value):
+        if event_id in self.seen:
+            return "duplicate"
+        previous = self.revisions.get(resource)
+        self.seen.add(event_id)
+        if previous is not None and previous[0] >= revision:
+            return "stale"
+        self.revisions[resource] = (revision, value)
+        self.writes += 1
+        return "applied"
+
+recipient = Recipient()
+event = ("42", "order-A", 2, "paid")
+assert recipient.accept(*event) == "applied"
+# The transport loses the response but the receiver committed.
+assert recipient.accept(*event) == "duplicate"
+assert recipient.accept("41", "order-A", 1, "created") == "stale"
+assert recipient.writes == 1
+assert recipient.revisions["order-A"] == (2, "paid")
+assert recipient.accept("43", "order-A", 3, "fulfilled") == "applied"
+assert recipient.accept("44", "order-B", 1, "created") == "applied"
+assert recipient.writes == 3
+print("Verified duplicate delivery, stale revision rejection and independent resources.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-webhook-delivery-service" tags={["webhooks","outbox","retries"]} questions={[
+  {"type":"mcq","q":"What should a retry preserve after a timeout?","options":["The original event ID","The original attempt count","The worker lease"],"answer":0,"explain":"A stable event ID lets the recipient identify the repeated effect."},
+  {"type":"mcq","q":"What should the recipient commit atomically?","options":["The inbox dedupe record and business effect","The payload and a request timeout","The sender lease and retry delay"],"answer":0,"explain":"These writes must succeed together to survive a receiver crash safely."},
+]} />

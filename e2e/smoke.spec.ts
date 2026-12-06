@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("273");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("274");
   });
 });
 
@@ -1655,6 +1655,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/media-and-collaboration-case-studies/design-a-live-streaming-origin/", [
       ["Publish the bytes before the manifest", "Advertise sequence 41"],
       ["Fence the old encoder during failover", "Publish the next sequence under the new epoch"],
+    ], true],
+    ["/sd/data-serving-case-studies/design-a-webhook-delivery-service/", [
+      ["Commit the event beside the business change", "Plan a delivery from the outbox"],
+      ["Retry after the recipient commits", "Acknowledge the duplicate without repeating the effect"],
     ], true],
   ];
 
