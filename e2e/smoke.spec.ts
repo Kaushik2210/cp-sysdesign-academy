@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("275");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("276");
   });
 });
 
@@ -1663,6 +1663,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-strings/longest-common-substring/", [
       ["Join and tag the documents", "Join the text and tag starts"],
       ["Scan the suffixes beginning with ana", "Keep the best across the scan"],
+    ], true],
+    ["/sd/media-and-collaboration-case-studies/design-a-resumable-upload-service/", [
+      ["Resume after a lost acknowledgement", "Read the authoritative offset"],
+      ["Publish after the digest check", "Return the stable object ID"],
     ], true],
   ];
 

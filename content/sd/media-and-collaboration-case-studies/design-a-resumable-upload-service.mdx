@@ -1,0 +1,123 @@
+---
+title: "Design a Resumable Upload Service"
+track: sd
+module: media-and-collaboration-case-studies
+order: 3
+difficulty: hard
+estMinutes: 40
+prerequisites: ["sd/case-studies-data-and-transactions/design-a-file-sync-service","sd/media-and-collaboration-case-studies/design-a-photo-sharing-service"]
+tags: ["storage","uploads","concurrency"]
+type: case-study
+furtherReading:
+  - title: "tus resumable upload specification"
+    url: https://tus.io/protocols/resumable-upload
+---
+
+## Requirements and sizing
+
+Let mobile clients resume large files after disconnecting. Keep incomplete uploads private, expire abandoned sessions, and publish completed objects only after verifying their length and digest. At 2,000 clients averaging 4 Mb/s, ingress is about 8 Gb/s. With 8 MiB chunks, that is roughly 119 chunk commits/s before retries and final short chunks. Fifteen minutes at that rate adds about 900 GB of payload, so model abandoned-session retention separately from successful throughput.
+
+## Contract and architecture
+
+| Interface | Contract |
+| --- | --- |
+| `POST /uploads` | Create an owner-scoped session with length, digest, and expiration. |
+| `HEAD /uploads/{id}` | Read the committed offset. |
+| `PATCH /uploads/{id}` | Append bytes at the expected offset and return the committed offset. |
+| `POST /uploads/{id}/finish` | Verify the completed object and return its stable ID. |
+
+The session records owner, length, digest, offset, expiration, state, and final object ID. Stage each attempt under its own immutable key. Change the offset and add the staging reference in one metadata transaction conditioned on the open state and old offset. A losing writer leaves unreferenced bytes for garbage collection. Using the offset as the sole staging key would let two attempts overwrite each other's bytes before the transaction chooses a winner.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Client] --> A[Upload API]
+  A --> S[Private staging]
+  A --> M[Session metadata]
+  S --> F[Finalizer]
+  M --> F
+  F --> O[Published object]`} />
+
+<ConceptWalkthrough
+  title="Resume after a lost acknowledgement"
+  nodes={[{"id":"n0","label":"Client","x":24,"y":25},{"id":"n1","label":"Offset","x":50,"y":67},{"id":"n2","label":"Store","x":76,"y":25}]}
+  frames={[
+    {"title":"Send bytes at offset four","note":"The server has already committed the first four bytes.","values":{"n0":"send at 4","n1":"4 of 8","n2":"prefix"},"active":["n0"]},
+    {"title":"Commit but lose the response","note":"The server durably advances to eight.","values":{"n0":"timeout","n1":"8 of 8","n2":"complete"},"active":["n1","n2"]},
+    {"title":"Read the authoritative offset","note":"The client can finish without uploading the same bytes again.","values":{"n0":"read 8","n1":"8 of 8","n2":"complete"},"active":["n0","n1"]},
+  ]}
+/>
+
+## Finalization, retries and trade-offs
+
+Assemble the referenced chunks in order and verify the declared length and digest. Publish the immutable object pointer by a conditional session update. If expiration wins, a late finalizer must leave the object private. Reclaim abandoned staging after a grace period that accounts for in-flight operations. Track the age of open sessions and staged versus committed bytes. Use owner authorization on status, append, and finish.
+
+| Approach | Benefit | Cost |
+| --- | --- | --- |
+| Sequential offset | Simple resume and contiguous prefix | One committed append at a time per upload |
+| Numbered multipart | Independent uploads can run in parallel | Completion requires a verified part manifest |
+| Direct-to-storage data path | Removes payload bandwidth from API tier | Server still owns authorization and completion checks |
+
+<ConceptWalkthrough
+  title="Publish after the digest check"
+  nodes={[{"id":"n0","label":"Chunks","x":24,"y":25},{"id":"n1","label":"Digest","x":50,"y":67},{"id":"n2","label":"Object","x":76,"y":25}]}
+  frames={[
+    {"title":"Assemble committed bytes","note":"Respect the chunk offsets in metadata.","values":{"n0":"8 bytes","n1":"checking","n2":"private"},"active":["n0","n1"]},
+    {"title":"Reject a mismatched digest","note":"The object remains private after a failed check.","values":{"n0":"8 bytes","n1":"mismatch","n2":"private"},"active":["n1"]},
+    {"title":"Return the stable object ID","note":"A valid digest permits publication and retries return the same ID.","values":{"n0":"8 bytes","n1":"verified","n2":"visible"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+Trace two writers sending different bytes at offset 4. Estimate how quartering the chunk size changes metadata traffic. Pick an expiration policy that allows overnight retries, then estimate its storage cost. The runnable model treats append as an atomic operation and stores bytes in memory.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from hashlib import sha256
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+class Upload:
+    def __init__(self, expected):
+        self.size = len(expected)
+        self.expected = digest(expected)
+        self.data = b""
+        self.object_id = None
+
+    def append(self, offset, chunk, checksum):
+        if self.object_id or offset != len(self.data):
+            return False
+        if digest(chunk) != checksum or offset + len(chunk) > self.size:
+            return False
+        self.data += chunk
+        return True
+
+    def finish(self):
+        if len(self.data) != self.size or digest(self.data) != self.expected:
+            return None
+        self.object_id = self.expected
+        return self.object_id
+
+upload = Upload(b"abcdefgh")
+assert upload.append(0, b"abcd", digest(b"abcd"))
+assert not upload.append(0, b"wxyz", digest(b"wxyz"))
+assert upload.finish() is None
+assert not upload.append(4, b"xxxx", digest(b"efgh"))
+assert len(upload.data) == 4
+assert upload.append(4, b"efgh", digest(b"efgh"))
+assert not upload.append(4, b"efgh", digest(b"efgh"))
+assert len(upload.data) == 8
+assert upload.finish() == upload.finish() == digest(b"abcdefgh")
+wrong = Upload(b"wxyz")
+assert wrong.append(0, b"abcd", digest(b"abcd"))
+assert wrong.finish() is None
+print("Verified resume, competing writers, final digest and idempotent completion.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-resumable-upload-service" tags={["storage","uploads","concurrency"]} questions={[
+  {"type":"mcq","q":"What should a client read after a lost acknowledgement?","options":["The committed offset","Its last local offset only","The expiration timestamp"],"answer":0,"explain":"The server may have committed the bytes before the reply was lost."},
+  {"type":"mcq","q":"When do staged bytes count as part of the file?","options":["When the offset and reference commit together","As soon as the first byte arrives","When a staging key is assigned"],"answer":0,"explain":"Only the winning conditional write adds those bytes to the committed prefix."},
+]} />
