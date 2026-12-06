@@ -1,0 +1,120 @@
+---
+title: "Dynamic Programming on DAGs"
+track: cp
+module: dynamic-programming-ii
+order: 9
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/graphs/topological-sort","cp/dynamic-programming/knapsack"]
+tags: ["dp","dag","graphs"]
+type: lesson
+furtherReading:
+  - title: "AtCoder G — Longest Path"
+    url: https://atcoder.jp/contests/dp/tasks/dp_g
+---
+
+## Let dependencies choose the order
+
+A directed acyclic graph (DAG) has a topological order. Every edge points from an earlier vertex to a later one. Process vertices in that order and each state receives all predecessor contributions before sending its own. Vertex labels and input order can be arbitrary.
+
+Choose a source S. For path counting, set ways[S]=1 for the empty path and other counts to zero. For every edge u→v add ways[u] to ways[v]. Every nonempty path into v has a unique final edge, so this counts each edge sequence once. Parallel edges count as distinct choices. Apply a modulus if the problem requests one.
+
+<ConceptWalkthrough
+  title="Count routes in dependency order"
+  nodes={[{"id":"n0","label":"Source S","x":24,"y":25},{"id":"n1","label":"Via A","x":50,"y":67},{"id":"n2","label":"Target T","x":76,"y":25}]}
+  frames={[
+    {"title":"Seed the empty path","note":"One path starts at S.","values":{"n0":"1","n1":"0","n2":"0"},"active":["n0"]},
+    {"title":"Send both first edges","note":"S creates a direct path to T and a path prefix ending at A.","values":{"n0":"1","n1":"1","n2":"1"},"active":["n0","n1","n2"]},
+    {"title":"Add the final contribution","note":"A extends its one path to T. The two paths have different last edges.","values":{"n0":"1","n1":"1","n2":"2"},"active":["n2"]},
+  ]}
+/>
+
+## Change the recurrence to optimize a path
+
+Initialize best[S]=0 and every other best value as unreachable. On u→v of weight w, if u is reachable, maximize best[v] with best[u]+w. Negative edges work because predecessors are final at the moment they are processed. A zero default elsewhere would invent routes and swamp negative optima. Store the winning predecessor to reconstruct a path, with an explicit tie rule if the output requires one.
+
+In the example S→A weighs −3, S→T weighs −4, and A→T weighs 2. There are two paths to T, and the best score is −1. The demo uses Kahn's algorithm and rejects cycles even in components outside the source, since its input contract is an entirely acyclic graph. It uses O(V+E) graph storage, O(V) additional storage and O(V+E) graph operations. Exact counts may take growing integer space and arithmetic time.
+
+<ConceptWalkthrough
+  title="Keep negative path scores"
+  nodes={[{"id":"n0","label":"Source S","x":24,"y":25},{"id":"n1","label":"Via A","x":50,"y":67},{"id":"n2","label":"Target T","x":76,"y":25}]}
+  frames={[
+    {"title":"Start with unreachable states","note":"Only S has an initial score.","values":{"n0":"0","n1":"unset","n2":"unset"},"active":["n0"]},
+    {"title":"Apply the negative edges","note":"A receives −3 and T receives −4.","values":{"n0":"0","n1":"−3","n2":"−4"},"active":["n1","n2"]},
+    {"title":"Accept the better negative path","note":"The path via A scores −3 + 2 = −1 and improves T.","values":{"n0":"0","n1":"−3","n2":"−1"},"active":["n2"]},
+  ]}
+/>
+
+## Practice
+
+1. Add an isolated vertex and make it the destination. Explain its two returned states.
+2. Find the best weighted path starting anywhere by adding a super-source with zero-weight edges to every vertex. If a nonempty path is mandatory, add a state bit recording whether a real edge has been used.
+3. For task durations on vertices, compute earliest finish with duration plus the maximum predecessor finish. State why summing predecessor finishes overestimates when tasks can run in parallel.
+4. Add T→S and explain why the topological sweep cannot solve the new graph.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from collections import deque
+from random import Random
+
+def solve(n, edges, source):
+    graph = [[] for _ in range(n)]
+    degree = [0] * n
+    for u, v, w in edges:
+        graph[u].append((v, w))
+        degree[v] += 1
+    ready = deque(v for v in range(n) if degree[v] == 0)
+    ways = [0] * n
+    best = [None] * n
+    ways[source], best[source] = 1, 0
+    processed = 0
+    while ready:
+        u = ready.popleft()
+        processed += 1
+        for v, w in graph[u]:
+            ways[v] += ways[u]
+            if best[u] is not None:
+                score = best[u] + w
+                if best[v] is None or score > best[v]:
+                    best[v] = score
+            degree[v] -= 1
+            if degree[v] == 0:
+                ready.append(v)
+    if processed != n:
+        raise ValueError("expected a DAG")
+    return ways, best
+
+assert solve(4, [(2, 0, -3), (2, 1, -4), (0, 1, 2)], 2) == (
+    [1, 2, 1, 0], [-3, -1, 0, None])
+rng = Random(12)
+for _ in range(200):
+    order = rng.sample(range(7), 7)
+    edges = [(u, v, rng.randrange(-8, 9)) for i, u in enumerate(order)
+             for v in order[i+1:] if rng.random() < 0.45]
+    source = rng.choice(order)
+    scores = [[] for _ in order]
+    def enumerate_paths(u, score):
+        scores[u].append(score)
+        for a, b, w in edges:
+            if a == u:
+                enumerate_paths(b, score + w)
+    enumerate_paths(source, 0)
+    assert solve(7, edges, source) == (
+        [len(row) for row in scores],
+        [max(row, default=None) for row in scores])
+try:
+    solve(3, [(1, 2, 1), (2, 1, 1)], 0)
+except ValueError:
+    pass
+else:
+    raise AssertionError("disconnected cycle was accepted")
+print("Matched path enumeration on 200 DAGs and rejected a disconnected cycle.")
+`} />
+
+## Quiz
+
+<Quiz id="cp-dag-dp" tags={["dp","dag","graphs"]} questions={[
+  {"type":"mcq","q":"When can a vertex send its final contribution?","options":["When its predecessors have been processed","When its number is smallest","Immediately after any incoming edge"],"answer":0,"explain":"A topological order guarantees every predecessor is already processed."},
+  {"type":"mcq","q":"Why initialize non-source best scores as unreachable?","options":["Zero would invent a path","Negative edges are forbidden","Every vertex has a positive score"],"answer":0,"explain":"A real path may have negative total weight."},
+]} />
