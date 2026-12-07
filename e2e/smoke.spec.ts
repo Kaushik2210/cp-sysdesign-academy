@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("282");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("283");
   });
 });
 
@@ -1691,6 +1691,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs-ii/directed-minimum-arborescence/", [
       ["Find the cycle in the cheapest incoming edges", "Detect"],
       ["Compare two entrances to the contracted cycle", "Expand"],
+    ], true],
+    ["/sd/regional-reliability-case-studies/design-a-tenant-cell-architecture/", [
+      ["Contain a tenant failure inside one cell", "Keep other placements serving"],
+      ["Fence a stale route after migration", "Refresh the rejected placement"],
     ], true],
   ];
 

@@ -1,0 +1,112 @@
+---
+title: "Design a Tenant Cell Architecture"
+track: sd
+module: regional-reliability-case-studies
+order: 2
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/databases-2/sharding-and-partitioning","sd/regional-reliability-case-studies/design-a-multi-region-write-failover"]
+tags: ["cells","isolation","routing"]
+type: case-study
+furtherReading:
+  - title: "AWS Builders’ Library, workload isolation"
+    url: https://aws.amazon.com/builders-library/workload-isolation-using-shuffle-sharding/
+---
+
+## Requirements and sizing
+
+Host 40,000 tenants while containing a bad release or an overloaded tenant. Give a tenant one write owner and avoid a synchronous request dependency on the placement control plane. Treat placement and per-tenant quotas as distinct controls. A cell fault affects the residents of that cell, while a resident exceeding its own quota should be throttled before it harms neighbors.
+
+With 20 equal cells, each holds about 2,000 tenants. A single lost cell would affect 5% of tenants under equal distribution. That does not imply 5% of requests: tenant sizes may be skewed. Balance measured compute, storage and dependency load as well as tenant count. For 60,000 peak requests/s and 4,000 requests/s tested capacity per cell, mean cell utilization is 75%. Capacity somewhere else does not automatically make local state portable.
+
+## Contract and topology
+
+| Interface | Contract |
+| --- | --- |
+| `GET /placement/{tenant}` | Return the active owner and placement generation. |
+| `POST /internal/migrations` | Start a copy and record a new ownership proposal. |
+| Tenant request | Resolve the authenticated tenant to its cell and forward the placement generation. |
+
+Each cell has its own request tier, state, asynchronous work and dependent capacity. A versioned placement store records tenant, current cell, epoch and migration phase. Routers cache signed or trusted placement snapshots. Database writes still enforce ownership. A fleet-wide control-plane failure can delay migrations, but existing placements can keep serving if their durable ownership remains valid.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  U[Tenants] --> R[Front door]
+  P[Placement store] --> R
+  R --> A[Cell A stack]
+  R --> B[Cell B stack]
+  M[Migration worker] --> P
+  M --> A
+  M --> B`} />
+
+<ConceptWalkthrough
+  title="Contain a tenant failure inside one cell"
+  nodes={[{"id":"n0","label":"Tenant","x":24,"y":25},{"id":"n1","label":"Route","x":50,"y":67},{"id":"n2","label":"Cell","x":76,"y":25}]}
+  frames={[
+    {"title":"Route the affected tenant","note":"The placement maps tenant A to cell one.","values":{"n0":"A","n1":"lookup","n2":"cell 1"},"active":["n0","n1"]},
+    {"title":"Cell one is overloaded","note":"The gateway refuses new work for tenants assigned there.","values":{"n0":"A","n1":"throttle","n2":"cell 1"},"active":["n1","n2"]},
+    {"title":"Keep other placements serving","note":"A tenant in cell two keeps its own independent capacity.","values":{"n0":"B","n1":"serve","n2":"cell 2"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Tenant moves and failure modes
+
+Copy state to the destination, replay changes while copying, drain the old owner to a durable watermark, and move the write authority with an increasing generation. Recheck that the destination has the frozen watermark before allowing writes. On a crash before the cut, retry the copy. On a crash after the cut, read the durable placement to resume from the actual owner. A stale router should refresh after a fenced write is rejected. Preserve rollback as a new fenced migration backed by current data.
+
+| Choice | Benefit | Cost |
+| --- | --- | --- |
+| Dedicated stacks per cell | Limits dependency failures to selected tenants | Duplicates fixed capacity and operational work |
+| Cached tenant placement | Existing traffic can survive control-plane loss | Requires explicit stale-route behavior |
+| One shared backend | Simpler to provision | A shared fault can bypass the cell boundary |
+
+<ConceptWalkthrough
+  title="Fence a stale route after migration"
+  nodes={[{"id":"n0","label":"Old","x":24,"y":25},{"id":"n1","label":"Epoch","x":50,"y":67},{"id":"n2","label":"New","x":76,"y":25}]}
+  frames={[
+    {"title":"Copy while the source owns writes","note":"Cell one remains the only writer at generation seven.","values":{"n0":"writing","n1":"7","n2":"copying"},"active":["n0","n2"]},
+    {"title":"Move ownership after the target catches up","note":"The destination takes generation eight.","values":{"n0":"fenced","n1":"8","n2":"writing"},"active":["n1","n2"]},
+    {"title":"Refresh the rejected placement","note":"A stale generation-seven mutation is rejected and the router reloads.","values":{"n0":"reject","n1":"8","n2":"accept"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Practice
+
+Calculate blast radius by requests when one tenant accounts for 20% of traffic. Choose data-plane dependencies to keep per cell. Explain what an operator checks before rolling back a completed move. The demo models an atomic ownership cut rather than a replication protocol.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Placements:
+    def __init__(self):
+        self.by_tenant = {"A": ("one", 7), "B": ("two", 3)}
+        self.overloaded = set()
+
+    def move(self, tenant, expected, target, watermark, applied):
+        old_cell, epoch = self.by_tenant[tenant]
+        if epoch != expected or applied != watermark:
+            return False
+        self.by_tenant[tenant] = (target, epoch + 1)
+        return True
+
+    def admit(self, tenant, cell, epoch):
+        if self.by_tenant[tenant] != (cell, epoch):
+            return "refresh"
+        return "throttle" if cell in self.overloaded else "serve"
+
+p = Placements()
+p.overloaded.add("one")
+assert p.admit("A", "one", 7) == "throttle"
+assert p.admit("B", "two", 3) == "serve"
+assert not p.move("A", 7, "three", 100, 99)
+assert p.move("A", 7, "three", 100, 100)
+assert not p.move("A", 7, "four", 100, 100)
+assert p.admit("A", "one", 7) == "refresh"
+assert p.admit("A", "three", 8) == "serve"
+print("Verified cell isolation, catch-up gating and stale-route fencing.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-tenant-cell-architecture" tags={["cells","isolation","routing"]} questions={[
+  {"type":"mcq","q":"Which quantity best tracks user-visible blast radius?","options":["Requests and users affected per cell","Provisioned cells only","The number of router processes"],"answer":0,"explain":"Tenant sizes can differ sharply."},
+  {"type":"mcq","q":"What must reject writes using an old placement generation?","options":["The durable write path","Only the control-plane dashboard","Only the DNS cache"],"answer":0,"explain":"A stale router can still attempt a write after ownership has moved."},
+]} />
