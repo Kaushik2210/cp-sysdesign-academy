@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("284");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("285");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 138 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 139 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1699,6 +1699,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/regional-reliability-case-studies/design-a-capacity-aware-regional-router/", [
       ["Fit failover traffic into spare capacity", "Shed the rest before it queues"],
       ["Ramp capacity after the region recovers", "Grow only while service stays stable"],
+    ], true],
+    ["/cp/graphs-ii/dominators/", [
+      ["Intersect reachable predecessors", "Stabilize"],
+      ["Check dominance by deletion", "Delete B"],
     ], true],
   ];
 

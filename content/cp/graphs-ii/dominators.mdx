@@ -1,0 +1,268 @@
+---
+title: Dominators
+track: cp
+module: graphs-ii
+order: 6
+difficulty: hard
+estMinutes: 30
+prerequisites: [cp/graphs/strongly-connected-components]
+tags: [graph, dominators, reachability, fixed-point]
+type: lesson
+furtherReading:
+  - title: "Cooper, Harvey, and Kennedy, A Simple, Fast Dominance Algorithm"
+    url: https://www.clear.rice.edu/comp512/Lectures/Papers/TR06-33870-Dom.pdf
+  - title: "Lengauer and Tarjan, A Fast Algorithm for Finding Dominators in a Flowgraph"
+    url: https://www.cs.princeton.edu/courses/archive/spr03/cs423/download/dominators.pdf
+---
+
+## Intuition
+
+From a fixed source S in a directed graph, which vertices must you pass through to reach a target T? If every route to T passes through A, then A dominates T. A single route that avoids A is enough to show that A does not dominate T. Change the source and the answer can change.
+
+## Definition and fixed point
+
+First run DFS or BFS from S. Let `R` be the set of reachable vertices. For `v` in `R`, a vertex `d` **dominates** `v` if every directed path from S to `v` includes `d`. Every reachable vertex dominates itself, and S dominates them all. The path of length zero gives `Dom[S] = {S}`. Leave unreachable vertices out of the analysis.
+
+Let `pred_R(v)` contain only predecessors of `v` that belong to `R`. Initialize the source to `{S}` and every other reachable vertex to a copy of `R`. Keep the source fixed and sweep all other reachable vertices until a full sweep changes nothing.
+
+```text
+Dom[S] = {S}
+Dom[v] = {v} ∪ intersection(Dom[p] for p in pred_R(v))  for v ≠ S
+```
+
+Each reachable non-source vertex has a reachable predecessor. Intersect because a path ending through any one of those predecessors can disprove a proposed dominator. For a candidate `d` other than `v`, a path to a predecessor that avoids `d` can be extended by the edge into `v`. If the resulting walk repeats vertices, remove its cycles to get a path that still avoids `d`.
+
+### Example with bypasses
+
+Use S → A, S → B, A → B, and B → A. The walkthrough shows directed edges as lines, with the directions listed here and in the steps. A value such as `S,A` lists the current set at that vertex.
+
+<ConceptWalkthrough
+  title="Intersect reachable predecessors"
+  nodes={[
+    { id: "s", label: "S", x: 24, y: 25 },
+    { id: "a", label: "A", x: 50, y: 67 },
+    { id: "b", label: "B", x: 76, y: 25 },
+  ]}
+  edges={[{ from: "s", to: "a" }, { from: "s", to: "b" }, { from: "a", to: "b" }]}
+  frames={[
+    {
+      title: "Seed",
+      note: "S reaches A and B directly. A and B also have edges to each other. Start with {S} at S and {S, A, B} at both A and B.",
+      active: ["s"],
+      values: { s: "S", a: "S,A,B", b: "S,A,B" },
+    },
+    {
+      title: "Intersect",
+      note: "A intersects the sets at S and B, and B intersects the sets at S and A. Each intersection keeps only S. Add A back to its own set and B back to its own set.",
+      active: ["a", "b"],
+      values: { s: "S", a: "S,A", b: "S,B" },
+    },
+    {
+      title: "Stabilize",
+      note: "The next sweep changes nothing. Dom[S] = {S}, Dom[A] = {S, A}, and Dom[B] = {S, B}. The direct edges out of S bypass the other vertex.",
+      active: ["s", "a", "b"],
+      values: { s: "S", a: "S,A", b: "S,B" },
+    },
+  ]}
+/>
+
+If an unreachable vertex U also has an edge U → B, discard U from B's predecessor set. A path from S cannot enter B through U.
+
+### Why it converges to the right sets
+
+The initial sets contain every true dominator. Each update preserves true dominators by the recurrence, and the sets only shrink. For any false candidate `d` at `v`, take a simple path from S to `v` that avoids `d`. The source set already omits `d`. After each complete sweep, that omission has propagated at least one more edge along the path, since every vertex on it differs from `d`. A simple path has at most `|R| - 1` edges, so all false candidates are gone after at most that many sweeps. Allow one more sweep to detect stability. This argument applies to the in-place updates in the code.
+
+## Dominator tree
+
+A **strict dominator** of `v` is a dominator other than `v`. Take a simple path from S to `v`. All strict dominators appear on it. If strict dominators `a` and `b` appear in that order, then `a` dominates `b`. Otherwise, a path to `b` avoiding `a` could be joined to the suffix from `b` to `v`, producing a walk and hence a path to `v` avoiding `a`.
+
+The strict dominators therefore form a chain. The last one is the **immediate dominator**, written `idom[v]`. It has the largest dominator set among the strict dominators, since its set contains itself and all earlier strict dominators. Make `idom[v]` the parent of `v` for each reachable non-source vertex. Parent links lead back to S, and `Dom[v]` is exactly `v` together with its tree ancestors. A tree edge can connect two vertices with no corresponding edge in the original graph. In the bypass example, S is the parent of both A and B.
+
+## Compare with deleting each vertex
+
+For each `d` in the original reachable set, delete `d` and run a fresh traversal from S. The originally reachable vertices missing from this new traversal are exactly the vertices dominated by `d`. The missing set includes `d` itself. Deleting S leaves no starting vertex, so the new reachable set is empty.
+
+### Example with a forced stop
+
+Use the chain S → A → B. Its tree happens to have the same edges as the original graph. The deletion walkthrough highlights the vertices reached after each traversal.
+
+<ConceptWalkthrough
+  title="Check dominance by deletion"
+  nodes={[
+    { id: "s", label: "S", x: 24, y: 25 },
+    { id: "a", label: "A", x: 50, y: 67 },
+    { id: "b", label: "B", x: 76, y: 25 },
+  ]}
+  frames={[
+    {
+      title: "Baseline",
+      note: "Follow S → A → B. All three vertices belong to the original reachable set.",
+      active: ["s", "a", "b"],
+      edges: [{ from: "s", to: "a" }, { from: "a", to: "b" }],
+    },
+    {
+      title: "Delete A",
+      note: "Start from the original graph and delete A. Only S remains reachable, so A dominates A and B.",
+      active: ["s"],
+      values: { a: "deleted" },
+      edges: [],
+    },
+    {
+      title: "Delete B",
+      note: "Restore A and delete B. S still reaches A, so B dominates only itself. Together with the fact that the source dominates all three vertices, this gives the tree S → A → B.",
+      active: ["s", "a"],
+      values: { b: "deleted" },
+      edges: [{ from: "s", to: "a" }],
+    },
+  ]}
+/>
+
+## Python experiment
+
+Use this explicit-set implementation **only for small graphs**. Vertices are numbered from 0 through `n - 1`, with `n ≥ 1`. The function returns two dictionaries keyed only by reachable vertices. The source has parent `None`. Self-loops and repeated edges are allowed.
+
+Let `V` and `E` count all vertices and input edges, and let `r = |R|` and `m` count reachable vertices and edges between them. Graph setup takes `O(V + E)` time and space. With expected constant-time Python set lookups, one sweep costs `O(r(m + r))`, and at most `r` sweeps give `O(V + E + r²(m + r))` total time. Choosing parents adds `O(r²)` time. Total space is `O(V + E + r²)`. A deletion oracle using adjacency lists takes `O(r(V + E))` time for all traversals, including the baseline. Its result can also occupy `O(r²)` space. Both methods suit small graphs. For substantially larger inputs, see the algorithms in Further reading.
+
+The independent oracle uses reachability after deletion and never reads the predecessor sets. The tests compare both the sets computed by iteration and the sets recovered by walking up the returned tree against the oracle. They include hand-checked examples, every loop-free directed graph on four vertices with every possible source, and seeded random graphs with loops and parallel edges.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections import deque
+from random import Random
+
+
+def dominators(n, source, edges):
+    outgoing = [[] for _ in range(n)]
+    for u, v in edges:
+        outgoing[u].append(v)
+
+    reachable = {source}
+    stack = [source]
+    while stack:
+        for v in outgoing[stack.pop()]:
+            if v not in reachable:
+                reachable.add(v)
+                stack.append(v)
+
+    vertices = sorted(reachable - {source})
+    predecessors = {v: [] for v in vertices}
+    for u in reachable:
+        for v in outgoing[u]:
+            if v != source:
+                predecessors[v].append(u)
+
+    dom = {v: reachable.copy() for v in vertices}
+    dom[source] = {source}
+    changed = True
+    while changed:
+        changed = False
+        for v in vertices:
+            first, *rest = predecessors[v]
+            common = dom[first].copy()
+            for u in rest:
+                common.intersection_update(dom[u])
+            common.add(v)
+            if common != dom[v]:
+                dom[v] = common
+                changed = True
+
+    parent = {source: None}
+    for v in vertices:
+        parent[v] = max(dom[v] - {v}, key=lambda u: len(dom[u]))
+    return dom, parent
+
+
+def deletion_oracle(n, source, edges):
+    adjacency = [[] for _ in range(n)]
+    for u, v in edges:
+        adjacency[u].append(v)
+
+    def bfs(removed=None):
+        if removed == source:
+            return set()
+        seen = {source}
+        queue = deque([source])
+        while queue:
+            for v in adjacency[queue.popleft()]:
+                if v != removed and v not in seen:
+                    seen.add(v)
+                    queue.append(v)
+        return seen
+
+    baseline = bfs()
+    expected = {v: set() for v in baseline}
+    for removed in baseline:
+        for v in baseline - bfs(removed):
+            expected[v].add(removed)
+    return expected
+
+
+def check(n, source, edges):
+    dom, parent = dominators(n, source, edges)
+    expected = deletion_oracle(n, source, edges)
+    assert dom == expected, (source, edges, dom, expected)
+    assert parent.keys() == expected.keys() and parent[source] is None
+    for v in expected:
+        ancestors = set()
+        u = v
+        while u is not None:
+            assert u in parent and u not in ancestors, (v, parent)
+            ancestors.add(u)
+            u = parent[u]
+        assert ancestors == expected[v], (v, parent, expected[v])
+    return parent
+
+
+chain = [(0, 1), (1, 2)]
+bypasses = [(0, 1), (0, 2), (1, 2), (2, 1)]
+diamond = [(0, 1), (0, 2), (1, 3), (2, 3)]
+assert check(3, 0, chain) == {0: None, 1: 0, 2: 1}
+assert check(3, 0, bypasses) == {0: None, 1: 0, 2: 0}
+assert check(4, 0, diamond) == {0: None, 1: 0, 2: 0, 3: 0}
+assert check(4, 2, [(2, 1), (0, 1), (1, 2), (3, 3)]) == {2: None, 1: 2}
+assert check(1, 0, [(0, 0)]) == {0: None}
+print("5 hand-checked cases passed.")
+
+arcs = [(u, v) for u in range(4) for v in range(4) if u != v]
+for mask in range(1 << len(arcs)):
+    edges = [edge for i, edge in enumerate(arcs) if mask & (1 << i)]
+    for source in range(4):
+        check(4, source, edges)
+print("16,384 exhaustive graph/source cases passed.")
+
+rng = Random(42)
+for _ in range(250):
+    n = rng.randint(1, 8)
+    edges = [
+        (rng.randrange(n), rng.randrange(n))
+        for _ in range(rng.randint(0, 30))
+    ]
+    check(n, rng.randrange(n), edges)
+print("250 seeded multigraph cases passed.")
+`} />
+
+## Pitfalls
+
+- **Filter by source reachability first.** An unreachable predecessor can never be the last hop of a path from S.
+- **Pin the source set.** Incoming edges to S leave `Dom[S] = {S}` because S can reach itself with zero edges.
+- **Give every vertex its own set.** In-place intersection on a shared set would silently change other vertices' answers.
+- **Take a full sweep before stopping.** In a cycle, a change at one vertex can force another change on the next sweep.
+
+## Practice
+
+1. In the chain S → A → B, add S → B. Find the new `Dom[B]` and parent of B. Check your result by deleting A.
+2. Use S → A, S → B, A → T, B → T, and T → C. Add an unreachable U with an edge U → T. Find `Dom[T]`, `Dom[C]`, and both immediate dominators.
+
+<details>
+  <summary>Check your work</summary>
+
+  1. B stays reachable through S → B when A is deleted. Its dominator set is `{S, B}` and its parent is S.
+  2. The two branches meet at T, so `Dom[T] = {S, T}` and `idom[T] = S`. Every path to C goes through T, so `Dom[C] = {S, T, C}` and `idom[C] = T`. U is outside the reachable set.
+
+</details>
+
+## Quiz
+
+<Quiz id="cp-graphs-ii-dominators" tags={["graph", "dominators"]} questions={[
+  { type: "mcq", q: "Which predecessor sets participate in the update for a reachable non-source vertex?", options: ["All incoming neighbors' sets", "Only source-reachable predecessors' sets", "Only the first predecessor's set"], answer: 1, explain: "Any predecessor reached by a path from the fixed source is a possible last hop." },
+  { type: "mcq", q: "Deleting A makes B unreachable. B was reachable before deletion. What follows?", options: ["B dominates A", "A must be B's immediate dominator", "A dominates B"], answer: 2, explain: "Every original path from the source to B contains A. There may be a closer strict dominator." },
+  { type: "mcq", q: "How do you choose the immediate dominator from the strict dominators?", options: ["Choose the one with the largest dominator set", "Choose the one with the smallest dominator set", "Choose any predecessor"], answer: 0, explain: "The closest strict dominator contains every earlier strict dominator in its own set." },
+]} />
