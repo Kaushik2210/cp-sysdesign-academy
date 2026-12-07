@@ -1,0 +1,301 @@
+---
+title: Rollback DSU for Offline Dynamic Connectivity
+track: cp
+module: graphs-ii
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: [cp/graphs/union-find, cp/range-queries/segment-trees]
+tags: [graph, dsu, rollback, segment-tree, dynamic-connectivity]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms: Deleting from a data structure in O(T(n) log n)"
+    url: https://cp-algorithms.com/data_structures/deleting_in_log_n.html
+  - title: "USACO Guide: Offline Deletion"
+    url: https://usaco.guide/adv/offline-del?lang=cpp
+---
+
+## Intuition
+
+With edge additions alone, a disjoint-set union (DSU) maintains connected components. A removal might split a component or leave it intact if another path exists. If you know the whole operation log in advance, you can group time ranges that share edges. Apply each group's edges while visiting its range and undo those unions when you leave.
+
+## Edge lifetimes and the time tree
+
+Start with an empty undirected simple graph on `n` fixed vertices. Each of `q` operations adds one absent edge, removes one present edge, or asks whether two vertices are connected. Updates have distinct endpoints. Queries may use the same endpoint twice. Use the ordered pair `(min(u, v), max(u, v))` as the edge key.
+
+Time `t` is the state immediately after operation `t`. An edge added at `l` and removed at `r` lives on `[l, r)`. An edge still present at the end closes at `q`. Adding the same edge again after removal starts a new lifetime.
+
+Build a segment tree on `[0, q)` with one leaf `[t, t+1)` per operation. To insert a lifetime, skip disjoint nodes, store the edge at the first fully covered node on each branch, and split partial overlaps. These stored nodes form a disjoint cover. For any time inside the lifetime, exactly one cover node lies on the path to its leaf.
+
+### Worked example 1 · Place an edge
+
+| `t` | Operation | Live edges after operation | Query answer |
+| --- | --- | --- | --- |
+| 0 | Add AB | AB | |
+| 1 | Add BC | AB, BC | |
+| 2 | Ask AC | AB, BC | Yes |
+| 3 | Remove BA | BC | |
+| 4 | Ask AC | BC | No |
+| 5 | Add BA | AB, BC | |
+| 6 | Ask AC | AB, BC | Yes |
+| 7 | Remove CB | AB | |
+
+AB has lifetimes `[0, 3)` and `[5, 8)`. BC has lifetime `[1, 7)`. The diagram shows only the tree nodes needed to place AB's first lifetime. The second lifetime is stored at `[5, 6)` and `[6, 8)`.
+
+<ConceptWalkthrough
+  title="Place an edge lifetime"
+  nodes={[
+    { id: "all", label: "[0,8)", x: 50, y: 16 },
+    { id: "left", label: "[0,4)", x: 50, y: 36 },
+    { id: "early", label: "[0,2)", x: 23, y: 57 },
+    { id: "late", label: "[2,4)", x: 77, y: 57 },
+    { id: "leaf", label: "[2,3)", x: 77, y: 79 },
+  ]}
+  edges={[{ from: "all", to: "left" }, { from: "left", to: "early" }, { from: "left", to: "late" }, { from: "late", to: "leaf" }]}
+  frames={[
+    { title: "Start at the root", note: "AB lives on [0,3). Split [0,8) because its range extends past the removal time.", active: ["all"] },
+    { title: "Store the first block", note: "Inside [0,4), store AB at [0,2). Split [2,4) because it also includes time 3.", active: ["early", "late"], values: { early: "AB" } },
+    { title: "Stop before removal", note: "Store AB at [2,3). The two blocks cover times 0, 1, and 2. Time 3 is excluded.", active: ["early", "leaf"], values: { early: "AB", leaf: "AB" } },
+  ]}
+/>
+
+## Roll back unions during DFS
+
+Use **union by size** and a read-only `find` with **no path compression**. Each successful union attaches the smaller root below the larger root. If a vertex gains a level, its component at least doubles, so the tree height is at most `floor(log2 n)`.
+
+Before a successful union, push `(child_root, parent_root, old_parent_size)` onto the history stack. An already-connected pair writes nothing. A snapshot is the stack length. To restore it, pop back to that length, resetting each child's parent to itself and each parent's size to its saved value. Reverse order restores any later changes first.
+
+At every time-tree node, save a snapshot, apply its edges, visit its children or answer its leaf query, then restore the snapshot. At a query leaf, the path from the root includes exactly the edges alive at that time, so the DSU represents exactly the graph's connected components. Restoring the snapshot before moving to a sibling prevents edges from leaking across time ranges.
+
+### Worked example 2 · Leave a leaf
+
+BC is stored at `[2, 4)` and AB at its child `[2, 3)`. The lines in this walkthrough represent DSU parent links. With B as the root of the size-two component, A attaches to B when AB is applied.
+
+<ConceptWalkthrough
+  title="Restore a DSU snapshot"
+  nodes={[
+    { id: "a", label: "A", x: 22, y: 64 },
+    { id: "b", label: "B", x: 50, y: 28 },
+    { id: "c", label: "C", x: 78, y: 64 },
+  ]}
+  edges={[{ from: "c", to: "b" }]}
+  frames={[
+    { title: "Save the parent state", note: "At [2,4), BC has merged. On entry to [2,3), save stack length 1.", active: ["b", "c"], values: { b: "size 2" } },
+    { title: "Answer at time 2", note: "Apply AB. A joins B, whose size becomes 3. The stack length is 2 and the AC query returns yes.", active: ["a", "b", "c"], values: { b: "size 3" }, edges: [{ from: "a", to: "b" }, { from: "c", to: "b" }] },
+    { title: "Restore before the sibling", note: "Pop to length 1. A is a root again and B has size 2. The sibling at time 3 inherits BC only.", active: ["b", "c"], values: { b: "size 2" } },
+  ]}
+/>
+
+### Compare with direct BFS
+
+Direct BFS maintains adjacency sets as updates arrive and searches the current graph for each query. Updates take expected constant time with hash sets. With `k` queries, the worst-case total is `O(n + q + sum_t(n + m_t))` with expected-constant updates, where the sum runs over query times and `m_t` counts live edges. Adjacency uses `O(n + m_max)` space, and BFS can answer online.
+
+For rollback DSU, let `A` be the number of add operations, hence lifetimes. Each lifetime lands in `O(log(q+1))` buckets. Once the expected-linear scan has matched updates, the time including that scan is `O(n + q + (Alog(q+1) + k)log(n+1))`. Space is `O(n + q + Alog(q+1))`, including the time tree and history. BFS is simpler for small workloads or a handful of queries. The time tree is useful when repeated searches would revisit large components.
+
+## Python experiment
+
+`offline_answers` uses the time tree and rollback DSU. `bfs_answers` applies operations in order to adjacency sets and searches from scratch. It shares no interval extraction, segment tree, or DSU code. Both take valid operation logs on zero-based vertices and return booleans in query order.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections import deque
+from random import Random
+
+
+class RollbackDSU:
+    def __init__(self, n):
+        self.parent = list(range(n))
+        self.size = [1] * n
+        self.history = []
+
+    def find(self, u):
+        while self.parent[u] != u:
+            u = self.parent[u]
+        return u
+
+    def union(self, u, v):
+        u, v = self.find(u), self.find(v)
+        if u == v:
+            return
+        if self.size[u] < self.size[v]:
+            u, v = v, u
+        self.history.append((v, u, self.size[u]))
+        self.parent[v] = u
+        self.size[u] += self.size[v]
+
+    def rollback(self, snapshot):
+        while len(self.history) > snapshot:
+            child, parent, old_size = self.history.pop()
+            self.parent[child] = child
+            self.size[parent] = old_size
+
+
+def offline_answers(n, ops):
+    q = len(ops)
+    if q == 0:
+        return []
+    tree = [[] for _ in range(4 * q)]
+
+    def place(node, lo, hi, start, stop, edge):
+        if stop <= lo or hi <= start:
+            return
+        if start <= lo and hi <= stop:
+            tree[node].append(edge)
+            return
+        mid = (lo + hi) // 2
+        place(2 * node, lo, mid, start, stop, edge)
+        place(2 * node + 1, mid, hi, start, stop, edge)
+
+    opened = {}
+    for t, (kind, u, v) in enumerate(ops):
+        if kind == "ask":
+            continue
+        edge = (min(u, v), max(u, v))
+        if kind == "add":
+            opened[edge] = t
+        else:
+            place(1, 0, q, opened.pop(edge), t, edge)
+    for edge, start in opened.items():
+        place(1, 0, q, start, q, edge)
+
+    dsu = RollbackDSU(n)
+    answers = []
+
+    def visit(node, lo, hi):
+        snapshot = len(dsu.history)
+        for u, v in tree[node]:
+            dsu.union(u, v)
+        if hi - lo == 1:
+            kind, u, v = ops[lo]
+            if kind == "ask":
+                answers.append(dsu.find(u) == dsu.find(v))
+        else:
+            mid = (lo + hi) // 2
+            visit(2 * node, lo, mid)
+            visit(2 * node + 1, mid, hi)
+        dsu.rollback(snapshot)
+
+    visit(1, 0, q)
+    return answers
+
+
+def bfs_answers(n, ops):
+    neighbors = [set() for _ in range(n)]
+    answers = []
+    for kind, u, v in ops:
+        if kind == "add":
+            neighbors[u].add(v)
+            neighbors[v].add(u)
+        elif kind == "remove":
+            neighbors[u].remove(v)
+            neighbors[v].remove(u)
+        else:
+            seen = {u}
+            queue = deque([u])
+            while queue and v not in seen:
+                for neighbor in neighbors[queue.popleft()]:
+                    if neighbor not in seen:
+                        seen.add(neighbor)
+                        queue.append(neighbor)
+            answers.append(v in seen)
+    return answers
+
+
+def check(n, ops):
+    expected = bfs_answers(n, ops)
+    actual = offline_answers(n, ops)
+    assert actual == expected, (n, ops, actual, expected)
+    return actual
+
+
+trace = [
+    ("add", 0, 1), ("add", 1, 2), ("ask", 0, 2), ("remove", 1, 0),
+    ("ask", 0, 2), ("add", 1, 0), ("ask", 0, 2), ("remove", 2, 1),
+]
+cycle = [
+    ("add", 0, 1), ("add", 1, 2), ("add", 2, 0), ("ask", 0, 2),
+    ("remove", 0, 2), ("ask", 0, 2),
+    ("remove", 1, 2), ("ask", 0, 2),
+]
+fixed = [
+    (1, [], []),
+    (2, [("ask", 0, 0), ("ask", 0, 1)], [True, False]),
+    (2, [("add", 0, 1), ("remove", 1, 0), ("ask", 0, 1)], [False]),
+    (2, [("add", 0, 1), ("ask", 1, 0)], [True]),
+    (3, trace, [True, False, True]),
+    (3, cycle, [True, True, False]),
+]
+for n, ops, expected in fixed:
+    assert check(n, ops) == expected
+print(f"{len(fixed)} hand-checked cases passed.")
+
+
+def logs(remaining, live):
+    if remaining == 0:
+        yield []
+        return
+    for u in range(3):
+        for v in range(u, 3):
+            for tail in logs(remaining - 1, live):
+                yield [("ask", u, v)] + tail
+    for edge in [(0, 1), (0, 2), (1, 2)]:
+        kind = "remove" if edge in live else "add"
+        for tail in logs(remaining - 1, live ^ {edge}):
+            yield [(kind, *edge)] + tail
+
+
+count = 0
+for ops in logs(4, set()):
+    check(3, ops)
+    count += 1
+print(f"{count:,} exhaustive four-operation cases passed.")
+
+rng = Random(31)
+for _ in range(300):
+    n = rng.randint(1, 8)
+    pairs = [(u, v) for u in range(n) for v in range(u + 1, n)]
+    live = set()
+    ops = []
+    for _ in range(rng.randint(1, 80)):
+        if pairs and rng.random() < 0.6:
+            edge = rng.choice(pairs)
+            kind = "remove" if edge in live else "add"
+            live ^= {edge}
+            u, v = edge if rng.random() < 0.5 else edge[::-1]
+            ops.append((kind, u, v))
+        else:
+            ops.append(("ask", rng.randrange(n), rng.randrange(n)))
+    check(n, ops)
+print("300 seeded random cases passed.")
+`} />
+
+## Pitfalls
+
+- Close a removed edge at the removal index. Close any edge still live at `q`.
+- Normalize endpoint order for both additions and removals. The simple-graph contract allows one live copy per pair. Parallel copies require a separate lifetime rule.
+- Take the snapshot before applying a bucket. Restore by stack length because an attempted union inside a component adds no record.
+- Keep `find` read-only. A compressed parent pointer would introduce a write outside the merge record.
+
+## Practice
+
+1. Change operation 7 to `Ask AC`. List BC's new lifetime and the segment-tree nodes that store it. Give the new answer.
+2. In a fresh DSU, apply AB and BC, then take a snapshot. Apply AC and CD in order. Count the new history records and list the components after restoring the snapshot.
+
+<details>
+  <summary>Check your work</summary>
+
+  1. BC stays live through the end, so its lifetime is `[1, 8)`. Store it at `[1, 2)`, `[2, 4)`, and `[4, 8)`. AB and BC are both present at time 7, so the answer is yes.
+  2. AC is already connected. CD adds one record. After restoring, the components are ABC and D.
+
+</details>
+
+## Quiz
+
+<Quiz id="cp-m21-rollback-dsu" tags={["graph", "rollback"]} questions={[
+  { type: "mcq", q: "An edge is added at time 2 and removed at time 5. Which times are in its lifetime?", options: ["2 through 4", "2 through 5", "3 through 5"], answer: 0, explain: "The half-open interval [2,5) includes the addition time and excludes the removal time." },
+  { type: "mcq", q: "What identifies a snapshot in this implementation?", options: ["The number of vertices", "The history stack length", "The number of attempted unions"], answer: 1, explain: "Only successful unions write a record. Popping to the saved length reverses all writes after the snapshot." },
+  { type: "mcq", q: "When can the direct BFS approach return each answer?", options: ["Only after all removals are known", "Only after building the time tree", "As soon as the query arrives"], answer: 2, explain: "It searches the adjacency sets for the current state, so it needs only the operations seen so far." },
+]} />
+
+## Further reading
+
+- The interval cover and DFS rollback method. [CP-Algorithms](https://cp-algorithms.com/data_structures/deleting_in_log_n.html#algorithm)
+- Snapshot-based rollback and the path-compression caveat. [USACO Guide](https://usaco.guide/adv/offline-del?lang=cpp#dsu-with-rollback)
