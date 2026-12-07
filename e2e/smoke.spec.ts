@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("288");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("289");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 140 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 141 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1715,6 +1715,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/regional-reliability-case-studies/design-a-single-tenant-point-in-time-restore/", [
       ["Restore away from live traffic", "Export only the approved tenant"],
       ["Switch one tenant after verification", "Activate the tenant's new generation"],
+    ], true],
+    ["/cp/game-theory-and-counting/burnside-lemma/", [
+      ["Count strings fixed by each rotation","Average to get six necklaces"],
+      ["Enumerate the six binary necklaces","Complete the list of six representatives"],
     ], true],
   ];
 
