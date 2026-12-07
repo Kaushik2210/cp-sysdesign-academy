@@ -1,0 +1,109 @@
+---
+title: "Design a Single-Tenant Point-in-Time Restore"
+track: sd
+module: regional-reliability-case-studies
+order: 5
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/observability/backups-disaster-recovery-and-chaos","sd/regional-reliability-case-studies/design-a-tenant-cell-architecture"]
+tags: ["recovery","backups","tenancy"]
+type: case-study
+furtherReading:
+  - title: "PostgreSQL documentation, continuous archiving and point-in-time recovery"
+    url: https://www.postgresql.org/docs/18/continuous-archiving.html
+---
+
+## Requirements and capacity
+
+Recover one tenant from an accidental deletion without restoring other tenants to an earlier state. Accept an approved target time in the retention window, recover to an isolated environment, validate the recovered tenant, and cut over with an audit record. The product must state what happens to legitimate changes that the tenant made after the restore point.
+
+If a shared database needs 800 GB of backup data and isolated restore throughput is 200 MB/s, reading the backup alone takes about 67 minutes in decimal units. Add replay, export, transfer, checks, and cutover. If tenant exports are regularly required, precompute suitable recovery artifacts or trade higher backup/storage costs for bounded restore scope. Validate throughput in drills rather than promising a recovery time from the read rate alone.
+
+## Contract and data model
+
+| Interface | Contract |
+| --- | --- |
+| `POST /restore-requests` | Accept tenant, recovery point, scope, and approval reference. |
+| `GET /restore-requests/{id}` | Return evidence, state, and expiration for the review artifact. |
+| `POST /restore-requests/{id}/promote` | Publish a checked generation using compare-and-set. |
+
+Give each tenant a current namespace and a generation. Restore the shared backup and transaction log into a restricted temporary environment. Export only the tenant's complete foreign-key closure and required blob versions. Import into a fresh tenant namespace. Validate counts, integrity, access isolation, and the backed-up versions of referenced objects. Capture side effects such as emails and billing as a separate reconciliation problem and keep them disabled in recovery.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  B[Backups and log] --> S[Isolated restore]
+  S --> E[Tenant export]
+  E --> V[Validation]
+  V --> N[New namespace]
+  N --> C[Placement cutover]
+  C --> R[Tenant router]`} />
+
+<ConceptWalkthrough
+  title="Restore away from live traffic"
+  nodes={[{"id":"n0","label":"Backup","x":24,"y":25},{"id":"n1","label":"Sandbox","x":50,"y":67},{"id":"n2","label":"Live","x":76,"y":25}]}
+  frames={[
+    {"title":"Pick the approved recovery point","note":"The backup and logs determine which state is recoverable.","values":{"n0":"selected","n1":"empty","n2":"active"},"active":["n0"]},
+    {"title":"Replay in isolation","note":"The recovery environment must never send customer effects.","values":{"n0":"replayed","n1":"verify","n2":"active"},"active":["n1"]},
+    {"title":"Export only the approved tenant","note":"Other tenants remain on their current generations.","values":{"n0":"archive","n1":"staged","n2":"unchanged"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Review, cutover and failure handling
+
+Fence the target tenant before cutover so writes cannot race with the final decision. Either restore exactly to the approved historical point or reconcile a declared subset of later writes using safe replay; these contracts differ. Atomically swap only that tenant's pointer after approval. Keep the old namespace quarantined for a bounded rollback period and exclude it from traffic and scheduled side effects. A backup that relies on a missing log segment or deleted blob version is not a recoverable point. Test restores and record evidence per recovery window.
+
+| Choice | Benefit | Cost |
+| --- | --- | --- |
+| Restore whole backup to an isolated environment | Replays database history consistently | More time and temporary storage |
+| Separate tenant database | Narrower restore operation | Higher fleet overhead |
+| Versioned tenant exports | Faster focused recovery in supported workflows | Must preserve transactional scope and dependencies |
+
+<ConceptWalkthrough
+  title="Switch one tenant after verification"
+  nodes={[{"id":"n0","label":"Current","x":24,"y":25},{"id":"n1","label":"Staged","x":50,"y":67},{"id":"n2","label":"Pointer","x":76,"y":25}]}
+  frames={[
+    {"title":"Stage the recovered namespace","note":"The live pointer still references the current generation.","values":{"n0":"v7","n1":"ready","n2":"v7"},"active":["n0","n1"]},
+    {"title":"Verify and fence the current owner","note":"An unchecked or stale promotion cannot win the swap.","values":{"n0":"fenced","n1":"checked","n2":"v7"},"active":["n0","n1"]},
+    {"title":"Activate the tenant's new generation","note":"Only the approved tenant now resolves to v8.","values":{"n0":"retained","n1":"active","n2":"v8"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+Explain why restoring only an orders table can leave broken references. Choose how to handle legitimate writes after the requested recovery time. Draft a drill that proves the authorization boundary stays intact. The demo models the final activation step with staged immutable data and a checked tenant generation.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Tenants:
+    def __init__(self):
+        self.active = {"A": (7, ("new",)), "B": (2, ("unchanged",))}
+        self.staged = {}
+
+    def stage(self, request, tenant, rows, validated):
+        self.staged[request] = (tenant, tuple(rows), validated)
+
+    def promote(self, request, tenant, expected):
+        owner, rows, validated = self.staged[request]
+        if owner != tenant or not validated or self.active[tenant][0] != expected:
+            return False
+        self.active[tenant] = (expected + 1, rows)
+        return True
+
+state = Tenants()
+state.stage("unchecked", "A", ["saved"], False)
+assert not state.promote("unchecked", "A", 7)
+state.stage("approved", "A", ["saved"], True)
+assert not state.promote("approved", "B", 2)
+assert not state.promote("approved", "A", 6)
+assert state.promote("approved", "A", 7)
+assert not state.promote("approved", "A", 7)
+assert state.active == {"A": (8, ("saved",)), "B": (2, ("unchanged",))}
+print("Verified tenant scoping, validation gating and stale-generation rejection.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-single-tenant-point-in-time-restore" tags={["recovery","backups","tenancy"]} questions={[
+  {"type":"mcq","q":"Why restore into an isolated environment first?","options":["Recover a consistent historical snapshot while live traffic keeps serving","Reroute other tenants through the historical data","Allow background effects to catch up automatically"],"answer":0,"explain":"The shared backup contains data for more than the tenant being restored."},
+  {"type":"mcq","q":"What prevents a stale approval from overwriting a newer activation?","options":["A conditional promotion using the expected generation","A shorter backup retention window","A different log file name"],"answer":0,"explain":"The activation checks that it is changing the generation the operator approved."},
+]} />

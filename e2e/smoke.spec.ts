@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("287");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("288");
   });
 });
 
@@ -1711,6 +1711,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/regional-reliability-case-studies/design-a-fair-multi-tenant-work-queue/", [
       ["Give quiet tenants a turn", "Claim B before the rest of A"],
       ["Skip a tenant at its lease cap", "Use the slot for eligible work"],
+    ], true],
+    ["/sd/regional-reliability-case-studies/design-a-single-tenant-point-in-time-restore/", [
+      ["Restore away from live traffic", "Export only the approved tenant"],
+      ["Switch one tenant after verification", "Activate the tenant's new generation"],
     ], true],
   ];
 
