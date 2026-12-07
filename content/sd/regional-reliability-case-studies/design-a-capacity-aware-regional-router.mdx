@@ -1,0 +1,107 @@
+---
+title: "Design a Capacity-Aware Regional Router"
+track: sd
+module: regional-reliability-case-studies
+order: 3
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/load-balancing/global-load-balancing-and-failover","sd/regional-reliability-case-studies/design-a-multi-region-write-failover"]
+tags: ["routing","admission","overload"]
+type: case-study
+furtherReading:
+  - title: "Google SRE, Addressing Cascading Failures"
+    url: https://sre.google/sre-book/addressing-cascading-failures/
+---
+
+## Requirements and capacity
+
+Route stateless read traffic across regions and contain downstream overload when a region fails. Protect critical reads ahead of bulk refreshes. Write routing follows the data owner's separate rules. This router may move a read only to a healthy, authorized region capable of meeting its freshness contract.
+
+Suppose each of three regions normally gets 5,000 requests/s and can safely process 6,000 requests/s. A one-region failure leaves 12,000 requests/s of total capacity for 15,000 requests/s of demand. Splitting the failed region's load evenly would send 7,500 requests/s to each survivor. Route only to the available 2,000 requests/s of combined headroom and shed or cheaply degrade the remaining 3,000 requests/s. Plan extra capacity for failure-time bursts and retries separately.
+
+## Contract and topology
+
+| Interface | Contract |
+| --- | --- |
+| Request admission | Classify priority and apply a bounded deadline and attempt budget. |
+| Regional capacity report | Report a timestamped safe budget and current admitted load by pool. |
+| Regional response | Distinguish overload, successful degradation, and ordinary errors. |
+
+Keep per-region state for health, freshness, safe admission limit, outstanding work, and report age. The global router assigns rollover allowances to its ingress shards so simultaneous ingress instances cannot each claim the entire headroom. Protect the backend with per-region admission limits even if the global estimate is stale. Reserve critical capacity explicitly; the demo assumes batches in highest-priority-first order.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  U[Clients] --> G[Global admission]
+  G --> A[Region A gate]
+  G --> B[Region B gate]
+  G --> C[Region C gate]
+  A --> S[Capacity reports]
+  B --> S
+  C --> S
+  S --> G`} />
+
+<ConceptWalkthrough
+  title="Fit failover traffic into spare capacity"
+  nodes={[{"id":"n0","label":"Region A","x":24,"y":25},{"id":"n1","label":"Router","x":50,"y":67},{"id":"n2","label":"Region B","x":76,"y":25}]}
+  frames={[
+    {"title":"Start with two survivors","note":"Each survivor already handles five thousand requests per second.","values":{"n0":"5k of 6k","n1":"5k lost","n2":"5k of 6k"},"active":["n0","n2"]},
+    {"title":"Grant only the measured headroom","note":"Send one thousand extra requests per second to each healthy region.","values":{"n0":"6k of 6k","n1":"2k moved","n2":"6k of 6k"},"active":["n0","n2"]},
+    {"title":"Shed the rest before it queues","note":"Three thousand requests per second cannot fit in this failure window.","values":{"n0":"at cap","n1":"3k shed","n2":"at cap"},"active":["n1"]},
+  ]}
+/>
+
+## Failure and recovery
+
+Treat an out-of-date capacity report as conservative or ineligible, depending on the service. Avoid automatic retries for explicit overload unless a remaining retry budget and alternative admitted route exist. A health check can recover while caches are still cold, so start with a small allowance, measure queue age, latency and error rates, then ramp up. Drop bulk work before it enters long queues whose responses would expire anyway.
+
+| Choice | Benefit | Cost |
+| --- | --- | --- |
+| Redirect everything on failure | Simple failover rule | Can overload every survivor |
+| Cap redirects at measured headroom | Limits cascading overload | Requires shedding or degrading some traffic |
+| Fixed regional redundancy reserve | More capacity available on failure | Uses more infrastructure in steady state |
+
+<ConceptWalkthrough
+  title="Ramp capacity after the region recovers"
+  nodes={[{"id":"n0","label":"Probes","x":24,"y":25},{"id":"n1","label":"Budget","x":50,"y":67},{"id":"n2","label":"Queue","x":76,"y":25}]}
+  frames={[
+    {"title":"Health checks start passing","note":"Cold caches can still make full traffic unsafe.","values":{"n0":"passing","n1":"zero","n2":"low"},"active":["n0"]},
+    {"title":"Admit a small test share","note":"Measure backend outcomes at the first allowance.","values":{"n0":"passing","n1":"canary","n2":"measure"},"active":["n1","n2"]},
+    {"title":"Grow only while service stays stable","note":"Hold or reduce the allowance if queue age or failure rises.","values":{"n0":"passing","n1":"ramp","n2":"stable"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+Compute minimum per-region capacity to serve all demand after one of three equal regions fails. Choose a bounded priority policy that also gives bulk work a chance as capacity recovers. Sketch an experiment where health probes are green but queue age is growing. The demo shows allocation for one short window using known budgets; production figures come from measurement.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+def admit(existing, maximum, batches):
+    room = {region: maximum[region] - used for region, used in existing.items()}
+    results = {}
+    for name, pending in batches:
+        placed = {}
+        for region in room:
+            used = min(pending, room[region])
+            placed[region] = used
+            pending -= used
+            room[region] -= used
+        results[name] = (placed, pending)
+    return results
+
+normal = {"A": 5000, "B": 5000}
+sizes = {"A": 6000, "B": 6000}
+answer = admit(normal, sizes, [("critical", 1500), ("bulk", 3500)])
+assert answer["critical"] == ({"A": 1000, "B": 500}, 0)
+assert answer["bulk"] == ({"A": 0, "B": 500}, 3000)
+assert admit({}, {}, [("critical", 3)]) == {"critical": ({}, 3)}
+assert admit(normal, sizes, [("critical", 2001)])["critical"][1] == 1
+print("Verified limited regional admission, priority, and overload shedding.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-capacity-aware-regional-router" tags={["routing","admission","overload"]} questions={[
+  {"type":"mcq","q":"How much of the failed region's traffic fits in this example?","options":["Two thousand requests per second","Five thousand requests per second","Six thousand requests per second"],"answer":0,"explain":"The two survivors have only one thousand requests/s of headroom each."},
+  {"type":"mcq","q":"Why limit traffic when health checks first recover?","options":["A live but cold backend may have less effective capacity","To guarantee DNS resolution","Because health checks disable queues"],"answer":0,"explain":"Probe success does not establish production-load capacity."},
+]} />

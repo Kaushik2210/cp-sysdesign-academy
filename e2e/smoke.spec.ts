@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("283");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("284");
   });
 });
 
@@ -1695,6 +1695,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/regional-reliability-case-studies/design-a-tenant-cell-architecture/", [
       ["Contain a tenant failure inside one cell", "Keep other placements serving"],
       ["Fence a stale route after migration", "Refresh the rejected placement"],
+    ], true],
+    ["/sd/regional-reliability-case-studies/design-a-capacity-aware-regional-router/", [
+      ["Fit failover traffic into spare capacity", "Shed the rest before it queues"],
+      ["Ramp capacity after the region recovers", "Grow only while service stays stable"],
     ], true],
   ];
 
