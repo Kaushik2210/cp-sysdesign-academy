@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("286");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("287");
   });
 });
 
@@ -1707,6 +1707,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/range-queries/wavelet-tree/", [
       ["Build a stable split", "Record the left prefix counts"],
       ["Find the fourth-smallest value", "Return 4 at the leaf"],
+    ], true],
+    ["/sd/regional-reliability-case-studies/design-a-fair-multi-tenant-work-queue/", [
+      ["Give quiet tenants a turn", "Claim B before the rest of A"],
+      ["Skip a tenant at its lease cap", "Use the slot for eligible work"],
     ], true],
   ];
 

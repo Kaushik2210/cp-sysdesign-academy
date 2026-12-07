@@ -1,0 +1,118 @@
+---
+title: "Design a Fair Multi-Tenant Work Queue"
+track: sd
+module: regional-reliability-case-studies
+order: 4
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/case-studies-data-and-transactions/design-a-distributed-message-queue","sd/regional-reliability-case-studies/design-a-tenant-cell-architecture"]
+tags: ["queues","fairness","isolation"]
+type: case-study
+furtherReading:
+  - title: "Amazon SQS fair queues"
+    url: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fair-queues.html
+---
+
+## Requirements and sizing
+
+Share a worker pool among tenants while keeping a quiet tenant's job from waiting behind a large backlog. Jobs are retriable and may be delivered more than once. Limit each tenant's active leases, and use every eligible worker slot when other tenants are idle. Fair scheduling changes who waits. It cannot raise total throughput.
+
+At 1,500 jobs/s and 250 ms mean service time, steady state needs about 375 concurrently busy workers. A fleet of 500 slots gives 75% mean utilization under those assumptions, before tail headroom and lease renewal overhead. A tenant sending 900 jobs/s would need about 225 slots by itself at the same service time. Measure ready-to-start latency and active slots per tenant as well as global backlog.
+
+## Contract and state
+
+| Interface | Contract |
+| --- | --- |
+| `POST /jobs` | Enqueue under the authenticated tenant and an idempotency key. |
+| Worker claim | Return the next eligible task with a lease token and expiration. |
+| Worker completion | Advance only when the lease is current; use an idempotent effect key. |
+
+Maintain a ready FIFO per tenant, an active ring of nonempty tenants, and an in-flight count. For jobs of roughly equal cost, pop at most one job from each eligible tenant per turn. Put a tenant with more queued work behind its peers. Skip tenants at the lease cap, and wake a tenant on an enqueue or slot release. A distributed design needs an atomic claim for the ready head and slot counter, or one owner per queue partition. A shared global counter can become a later bottleneck.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  P[Producers] --> Q[Tenant queues]
+  Q --> S[Fair scheduler]
+  S --> L[Lease ledger]
+  L --> W[Worker pool]
+  W --> F[Idempotent effects]
+  W --> L`} />
+
+<ConceptWalkthrough
+  title="Give quiet tenants a turn"
+  nodes={[{"id":"n0","label":"Tenant A","x":24,"y":25},{"id":"n1","label":"Picker","x":50,"y":67},{"id":"n2","label":"Tenant B","x":76,"y":25}]}
+  frames={[
+    {"title":"A large tenant queues four tasks","note":"B arrives with one task before scheduling starts.","values":{"n0":"4 ready","n1":"A then B","n2":"1 ready"},"active":["n0","n2"]},
+    {"title":"Claim one job from A","note":"Move A behind B in the active ring.","values":{"n0":"3 ready","n1":"B then A","n2":"1 ready"},"active":["n0","n1"]},
+    {"title":"Claim B before the rest of A","note":"The quiet tenant receives the second worker slot.","values":{"n0":"3 ready","n1":"B picked","n2":"running"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Failures and policy trade-offs
+
+Expired leases can be reclaimed and retried under a new token. Reject stale acknowledgements and deduplicate downstream effects. If cost estimates vary widely, use weighted or deficit scheduling measured in estimated work instead of equal job counts. A per-tenant cap can limit performance for the only active renter, so distinguish a hard safety limit from a borrowable entitlement with explicit reclaim behavior.
+
+| Policy | Benefit | Cost |
+| --- | --- | --- |
+| Single FIFO | Simple global ordering | A noisy tenant can increase everyone else's dwell time |
+| Per-tenant round robin | A quiet tenant obtains a turn | Equal job count need not mean equal resource share |
+| Dedicated worker pools | Stronger resource isolation | Idle capacity and more pools to operate |
+
+<ConceptWalkthrough
+  title="Skip a tenant at its lease cap"
+  nodes={[{"id":"n0","label":"Tenant A","x":24,"y":25},{"id":"n1","label":"Leases","x":50,"y":67},{"id":"n2","label":"Tenant B","x":76,"y":25}]}
+  frames={[
+    {"title":"One A job is already running","note":"The cap permits at most one active lease per tenant.","values":{"n0":"ready","n1":"A full","n2":"ready"},"active":["n0","n1"]},
+    {"title":"Check the slot before claiming","note":"Skip A without discarding its pending head.","values":{"n0":"waiting","n1":"skip A","n2":"ready"},"active":["n0","n1"]},
+    {"title":"Use the slot for eligible work","note":"B can advance while A waits for completion or expiry.","values":{"n0":"waiting","n1":"lease B","n2":"running"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+Trace one quiet job arriving behind 10,000 jobs from another tenant. Compare jobs with 10 ms and 10-second durations, and decide what your fairness budget should count. Describe how a retry returns to the active ring. The demo models one scheduler and a fixed per-tenant in-flight cap.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from collections import deque
+
+class Scheduler:
+    def __init__(self, ready, cap):
+        self.ready = {tenant: deque(jobs) for tenant, jobs in ready.items()}
+        self.ring = deque(ready)
+        self.running = dict.fromkeys(ready, 0)
+        self.cap = cap
+
+    def claim(self):
+        for _ in range(len(self.ring)):
+            tenant = self.ring.popleft()
+            self.ring.append(tenant)
+            if self.ready[tenant] and self.running[tenant] < self.cap:
+                self.running[tenant] += 1
+                return tenant, self.ready[tenant].popleft()
+        return None
+
+    def finish(self, tenant):
+        self.running[tenant] -= 1
+
+s = Scheduler({"A": [1, 2, 3, 4], "B": [5]}, 1)
+assert s.claim() == ("A", 1)
+assert s.claim() == ("B", 5)
+assert s.claim() is None
+s.finish("A")
+assert s.claim() == ("A", 2)
+s.finish("A")
+assert s.claim() == ("A", 3)
+blocked = Scheduler({"A": [1], "B": [2]}, 1)
+blocked.running["A"] = 1
+assert blocked.claim() == ("B", 2)
+assert list(blocked.ready["A"]) == [1]
+print("Verified quiet-tenant progress, lease caps and work conservation.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-fair-multi-tenant-work-queue" tags={["queues","fairness","isolation"]} questions={[
+  {"type":"mcq","q":"What does equal job-count scheduling approximate?","options":["Fairness when jobs have similar costs","Equal CPU even when jobs vary widely","Higher total worker capacity"],"answer":0,"explain":"Very different job durations can make one turn much more expensive than another."},
+  {"type":"mcq","q":"What should the scheduler do with a capped tenant?","options":["Leave work pending and try another eligible tenant","Remove its oldest job","Reset the current lease count"],"answer":0,"explain":"Reaching a cap does not change the job's ownership or durability."},
+]} />
