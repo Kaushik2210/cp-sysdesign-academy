@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("292");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("293");
   });
 });
 
@@ -1731,6 +1731,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs-ii/rollback-dsu/", [
       ["Place an edge lifetime", "Stop before removal"],
       ["Restore a DSU snapshot", "Restore before the sibling"],
+    ], true],
+    ["/sd/data-serving-case-studies/design-a-schema-registry/", [
+      ["Latest check versus replay","Transitive policy rejects v3"],
+      ["Can we delete schema ID 41?","Block deletion and keep ID 41 readable"],
     ], true],
   ];
 

@@ -1,0 +1,241 @@
+---
+title: Design a Schema Registry
+track: sd
+module: data-serving-case-studies
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/queues-and-streaming/stream-processing-basics"]
+tags: [schema-registry, avro, compatibility, replay]
+type: case-study
+problems: []
+furtherReading:
+  - title: Apache Avro 1.12.0 specification, schema resolution
+    url: https://avro.apache.org/docs/1.12.0/specification/#schema-resolution
+  - title: Confluent Schema Registry, schema evolution and compatibility
+    url: https://docs.confluent.io/platform/current/schema-registry/fundamentals/schema-evolution.html
+  - title: Confluent Schema Registry API reference
+    url: https://docs.confluent.io/platform/current/schema-registry/develop/api.html
+  - title: Confluent serializers and deserializers, wire format
+    url: https://docs.confluent.io/platform/current/schema-registry/fundamentals/serdes-develop/index.html#wire-format
+  - title: Confluent Schema Registry, schema deletion guidelines
+    url: https://docs.confluent.io/platform/current/schema-registry/schema-deletion-guidelines.html
+---
+
+## Intuition
+
+An orders producer can deploy today while a consumer replays records from last month. Every record needs a durable pointer to the schema that wrote it. The registry serves that schema by ID and gives teams a place to enforce what changes can enter each stream.
+
+Design for one registry namespace, Avro event values, independent deployments, and replay from the log and archives. Producers register through CI before emitting a new schema. The registry owns schema identity, subject history, and policy. Kafka owns event storage, and application tests cover business semantics such as currency units.
+
+## Identity and compatibility
+
+A **subject** groups revisions governed by the same policy, such as `orders-value`. A **version** is a position in that subject's history. A **schema ID** identifies an immutable schema within the namespace. The same schema can have ID 41 at version 1 in `orders-value` and version 7 in another subject. In the Confluent Avro payload-prefix format, a version byte and four-byte ID precede the payload. At decode time the ID selects the **writer** schema, and the consumer supplies its **reader** schema. [Confluent API reference](https://docs.confluent.io/platform/current/schema-registry/develop/api.html#register-a-new-schema-under-a-subject), [wire format](https://docs.confluent.io/platform/current/schema-registry/fundamentals/serdes-develop/index.html#wire-format).
+
+Write `reads(reader, writer)` for “the reader can resolve every valid datum from the writer.” Avro matches record fields by name, ignores writer-only fields, and uses a reader default when the writer lacks that field. A reader default does not let a writer omit a field from its own encoded record. [Avro schema resolution](https://avro.apache.org/docs/1.12.0/specification/#schema-resolution).
+
+| Policy | Test for each selected old version | Rollout implication |
+| --- | --- | --- |
+| `BACKWARD` | `reads(new, old)` | Upgrade readers first so they can read old writes during rollout and replay. |
+| `FORWARD` | `reads(old, new)` | Upgrade writers first. Before starting new readers, drain or translate incompatible older data, including any replay they will perform. |
+| `FULL` | Both directions | Either side may go first for the versions that passed both checks. |
+
+For each base mode, check the latest eligible version. Its `_TRANSITIVE` variant compares the candidate with every eligible previous version in the subject. Confluent defaults to `BACKWARD`. This design uses `BACKWARD_TRANSITIVE` for replaying consumers and preserves the compatibility history for any writer ID still in use.
+
+## Estimates, API, and architecture
+
+Assume 20,000 subjects with 20 versions each and 5 KB per version. That is about **2 GB** raw before deduplication, indexes, replication, and audit history. At **100,000 events/s**, a five-byte prefix adds about **0.5 MB/s** before compression and replication. If 0.1% of aggregate decode attempts miss client caches at one attempt per event, plan for **100 lookups/s** in steady state, plus synchronized cold-start bursts. Budget separately for registrations. Checking 20 historical versions means up to 20 pair checks in one direction or 40 in both.
+
+| Endpoint | Contract |
+| --- | --- |
+| `POST /compatibility/subjects/{subject}/versions?verbose=true` | Preflight the `schema` string under the effective subject policy. Return `is_compatible` and diagnostics where available. |
+| `POST /subjects/{subject}/versions` | Register the schema and return its ID. Incompatibility yields 409. Retrying the same ordinary registration returns the existing ID without appending a new version. |
+| `GET /schemas/ids/{id}` | Resolve a writer schema by ID. A missing ID yields 404. |
+| `GET /subjects/{subject}/versions/{version}` | Inspect subject, version, and schema ID. |
+| `PUT /config/{subject}` | Change policy, with subject-owner authorization in this design. |
+| `DELETE /subjects/{subject}/versions/{version}` | Admin operation. In the Confluent API the default is soft delete, and `?permanent=true` requests hard deletion after soft deletion. This design puts both behind a retention guard. |
+
+The paths follow the [Confluent API reference](https://docs.confluent.io/platform/current/schema-registry/develop/api.html).
+
+<Diagram kind="mermaid" caption="Events flow through Kafka. Registry calls carry schema metadata." code={`flowchart LR
+  CI["CI"] -->|register| R["Registry"]
+  R -->|commit policy and IDs| S["Replicated metadata"]
+  P["Producer"] -->|ID and payload| K["Kafka"]
+  K -->|record| C["Consumer"]
+  C -->|ID cache miss| R`} />
+
+Persist `id → schema`, `(subject, version) → id`, subject policy, and audit records. Use an indexed schema identity for deduplication with an equality check before reuse. Compare compatibility and append the version against the same policy and subject revision. A transaction or compare-and-swap with retry makes this safe when two registrations race or a policy changes after preflight. Publish an ID to producers only after its mapping is durable. Producers pin that ID and consumers cache immutable mappings by namespace and ID.
+
+## Worked examples
+
+### The newest comparison can miss a replay break
+
+All three versions of `Order` carry `order_id: string`. The rest of the schema changes as follows.
+
+| Version | ID | Remaining fields |
+| --- | --- | --- |
+| v1 | 41 | `tier: int` with no default |
+| v2 | 72 | No `tier` |
+| v3 candidate | Pending | `tier: string` with default `"standard"` |
+
+A v2 reader drops v1's integer `tier`, so v2 can register under backward policy. A v3 reader fills the absent field in a v2 datum with `"standard"`, so v3 passes latest-only backward. When it replays an ID 41 record, the writer already has `tier`. The reader sees an incompatible type, so backward transitive rejects v3. The default handles absence only.
+
+<ConceptWalkthrough title="Latest check versus replay" nodes={[
+  { id: "v1", label: "v1", x: 22, y: 30 },
+  { id: "v2", label: "v2", x: 78, y: 30 },
+  { id: "v3", label: "v3", x: 50, y: 67 },
+]} frames={[
+  { title: "Drop the old field", note: "The v2 reader ignores the integer tier written by v1. The first backward check passes.", active: ["v1", "v2"], values: { v1: "int tier", v2: "no tier" }, edges: [{ from: "v1", to: "v2" }] },
+  { title: "The latest check passes", note: "For a v2 record, the v3 reader supplies its string default. Latest-only backward checks this pair.", active: ["v2", "v3"], values: { v2: "no tier", v3: "default" }, edges: [{ from: "v2", to: "v3" }] },
+  { title: "Transitive policy rejects v3", note: "The v1 writer supplies an integer tier and the v3 reader expects a string. The default cannot repair that mismatch.", active: ["v1", "v3"], values: { v1: "int tier", v3: "string tier" }, edges: [{ from: "v1", to: "v3" }] },
+]} />
+
+### Roll out a compatible reader and guard deletion
+
+Instead of v3 above, add a new field `tier_label: string` with default `"standard"` to v2. Test new consumers on ID 41 and ID 72 data, deploy them first, then switch producers to the newly registered ID. Canary actual decode failures and lag. Keep old writer IDs available for replay or producer rollback. Before rolling back a reader, verify it can read records already emitted using the new ID. Here a v2 reader can ignore `tier_label`.
+
+Suppose v1 writers have stopped and Kafka aged out its ID 41 records after 30 days. A 90-day archive can still emit ID 41 during backfill. The guard uses a scoped inventory of active and rollback writers, replayable topics, mirrors, archives, backups, and schema references. Before deleting, fence new uses or restores of the affected ID, then recheck inventory and dependent registrations under the deletion workflow. Deny if reachability is present or inventory is incomplete. Keep guarded versions in compatibility history while they are replayable. A soft delete can hide a version from compatibility selection even when the ID remains readable. A hard delete can remove the last mapping for an ID. [Confluent deletion guidelines](https://docs.confluent.io/platform/current/schema-registry/schema-deletion-guidelines.html).
+
+<ConceptWalkthrough title="Can we delete schema ID 41?" nodes={[
+  { id: "log", label: "Log", x: 23, y: 29 },
+  { id: "archive", label: "Archive", x: 77, y: 29 },
+  { id: "guard", label: "Guard", x: 23, y: 67 },
+  { id: "id", label: "ID 41", x: 77, y: 67 },
+]} frames={[
+  { title: "The log ages out", note: "The live log no longer contains ID 41, and the old producers have stopped.", active: ["log", "guard"], values: { log: "expired" }, edges: [{ from: "log", to: "guard" }] },
+  { title: "The archive still replays ID 41", note: "A backfill can read a record from the 90-day archive and fetch the ID 41 writer schema on a cold cache.", active: ["archive", "id"], values: { archive: "replay" }, edges: [{ from: "archive", to: "id" }] },
+  { title: "Block deletion and keep ID 41 readable", note: "Retain the mapping and keep v1 in the compatibility history while its data can still be replayed.", active: ["archive", "guard", "id"], values: { guard: "deny", id: "retained" }, edges: [{ from: "archive", to: "guard" }, { from: "guard", to: "id" }] },
+]} />
+
+## Python model
+
+This standard-library model covers pairwise compatibility and latest versus transitive policy selection for flat records with the same name, exact `int` and `string` types, and valid defaults. It assumes validated schemas and an already selected subject history in version order. Avro encoding, unions, promotions, aliases, registry state, deployment, and deletion are outside the model.
+
+The checker inspects schemas. The independent oracle enumerates concrete writer records and attempts to project them into the reader, then compares explicit policy outcomes. Two representative values per type suffice in this model because resolution depends only on exact type and field presence. The two-field sweep covers 25 schemas and every ordered two-version history, including empty records and repeated schemas.
+
+<CodeRunner language="python" timeoutMs={30000} code={`
+from itertools import product
+
+REQUIRED = object()
+
+
+# Each field maps to (Python type, default or REQUIRED).
+def reads(reader, writer):
+    return all(
+        writer[name][0] is kind if name in writer else default is not REQUIRED
+        for name, (kind, default) in reader.items()
+    )
+
+
+def allows(candidate, history, policy):
+    direction, _, scope = policy.partition("_")
+    prior = history if scope == "TRANSITIVE" else history[-1:]
+    for old in prior:
+        if direction in ("BACKWARD", "FULL") and not reads(candidate, old):
+            return False
+        if direction in ("FORWARD", "FULL") and not reads(old, candidate):
+            return False
+    return True
+
+
+def writer_records(schema):
+    domains = {int: (0, 9), str: ("", "gold")}
+    names = list(schema)
+    for values in product(*(domains[schema[name][0]] for name in names)):
+        yield dict(zip(names, values))
+
+
+def project(record, reader):
+    result = {}
+    for name, (kind, default) in reader.items():
+        value = record.get(name, default)
+        if type(value) is not kind:
+            raise ValueError(name)
+        result[name] = value
+    return result
+
+
+def oracle(reader, writer):
+    try:
+        for record in writer_records(writer):
+            project(record, reader)
+    except ValueError:
+        return False
+    return True
+
+
+v1 = {"order_id": (str, REQUIRED), "tier": (int, REQUIRED)}
+v2 = {"order_id": (str, REQUIRED)}
+v3 = {"order_id": (str, REQUIRED), "tier": (str, "standard")}
+assert project({"order_id": "A7"}, v3) == {"order_id": "A7", "tier": "standard"}
+assert allows(v2, [v1], "BACKWARD")
+assert allows(v3, [v1, v2], "BACKWARD")
+assert not allows(v3, [v1, v2], "BACKWARD_TRANSITIVE")
+
+options = (None, (int, REQUIRED), (int, 0), (str, REQUIRED), (str, ""))
+schemas = [
+    {name: field for name, field in zip(("a", "b"), fields) if field is not None}
+    for fields in product(options, repeat=2)
+]
+policies = (
+    "BACKWARD", "FORWARD", "FULL",
+    "BACKWARD_TRANSITIVE", "FORWARD_TRANSITIVE", "FULL_TRANSITIVE",
+)
+resolved = {}
+for reader, writer in product(range(len(schemas)), repeat=2):
+    expected = oracle(schemas[reader], schemas[writer])
+    assert reads(schemas[reader], schemas[writer]) == expected
+    resolved[reader, writer] = expected
+
+for candidate, policy in product(schemas, policies):
+    assert allows(candidate, [], policy)
+
+checks = 0
+for first, latest, new in product(range(len(schemas)), repeat=3):
+    b1, b2 = resolved[new, first], resolved[new, latest]
+    f1, f2 = resolved[first, new], resolved[latest, new]
+    expected = (b2, f2, b2 and f2, b1 and b2, f1 and f2, b1 and b2 and f1 and f2)
+    history = [schemas[first], schemas[latest]]
+    for policy, verdict in zip(policies, expected):
+        assert allows(schemas[new], history, policy) == verdict
+        checks += 1
+print(f"Passed {len(resolved):,} pair checks and {checks:,} policy checks.")
+`} />
+
+The pair checker takes `O(F)` time for up to `F` reader fields with hash lookups. A single policy check takes `O(HF)` in the worst case across `H` historical versions, with `H = 1` for a nonempty latest-only check. The exhaustive oracle is for the small test space.
+
+## Failures and tradeoffs
+
+<TradeOffs caption="Schema registry design choices" rows={[
+  { option: "Latest-only policy", pros: "Fewer comparisons and easier schema evolution", cons: "Older replay or lagging readers can fail", chooseWhen: "Only adjacent revisions can coexist or be replayed" },
+  { option: "Backward transitive", pros: "A new reader can decode every checked writer revision", cons: "Long histories constrain changes and increase check cost", chooseWhen: "Consumers replay archives across many writer versions" },
+  { option: "Client cache by ID", pros: "Warm readers can continue during a registry outage", cons: "Cold starts and novel IDs still depend on registry availability", chooseWhen: "Committed ID mappings are immutable and retained for replay" },
+]} />
+
+- **Registry unavailable.** Warm clients keep using known IDs. A cold miss triggers a bounded retry with jitter and request coalescing. Preserve the offset or durably quarantine the original bytes and metadata for later replay. Falling back to the latest schema can misdecode the record.
+- **Lost registration response or failover.** Retry the same registration. Fence stale writers to the metadata store and restore the original ID mapping before enabling writes. Regenerating IDs from schema text can make old records unreadable.
+- **Semantics drift.** An integer amount can change units while every compatibility check still passes. Test representative historical events and business invariants. If the change cannot coexist with the replay contract, use a new subject and stream with an explicit bridge.
+
+## Practice — What would you choose and why?
+
+1. Starting with v2, add required `region: string` with no default. Which direction passes against v2, and when could you deploy the new reader?
+2. A Kafka topic retains 30 days, an archive retains 180 days, and a restore job can copy older snapshots back into the archive. At day 181 there have been zero recent ID 41 lookups. What evidence would you require before approving deletion?
+3. A product team wants the original v3 change while historical v1 orders must remain replayable. Choose between `tier_label` with a default and a new subject and stream with a bridge. Name one data invariant you would test.
+
+<details>
+<summary>Check your reasoning</summary>
+
+1. Forward passes because the old reader ignores `region`. Backward fails because the new reader needs `region`. Switch producers first, then start new readers only where old records have been drained, translated, or routed to a compatible reader.
+2. Check active and rollback writers, all replay stores and snapshots, and schema reference dependencies. Fence reintroduction and verify that no restorable record needs that ID. A quiet cache or lookup metric alone cannot prove this.
+3. Use a distinct field when both representations can coexist, with an explicit mapping where old numeric tiers have meaning. Use a bridged stream for an incompatible contract. Test that replay preserves business meaning, for example that numeric tier 3 still maps to the agreed label.
+
+</details>
+
+## Quiz
+
+<Quiz id="sd-design-a-schema-registry" tags={["schema-registry", "compatibility"]} questions={[
+  { type: "mcq", q: "A Kafka record carries schema ID 41. What should the consumer fetch first on a cold cache?", options: ["The current latest subject version", "The writer schema identified by 41", "Subject version 41"], answer: 1, explain: "ID 41 resolves the writer schema that encoded the payload. The reader schema comes from the consumer." },
+  { type: "mcq", q: "Why does the candidate v3 fail backward transitive in the worked example?", options: ["The v2 writer omits tier", "The candidate has a default", "A v1 writer supplies int tier where v3 expects string"], answer: 2, explain: "Backward transitive includes v1. A reader default applies when the writer lacks the field." },
+  { type: "mcq", q: "Which fleet upgrades first for a backward-only change?", options: ["Consumers", "Producers", "Either fleet in any order"], answer: 0, explain: "The new reader can read old writes, so finish upgrading consumers before switching writers." },
+  { type: "mcq", q: "What should the guard do when only an archive can replay ID 41?", options: ["Hard-delete after soft deletion", "Block deletion and keep ID 41 resolvable", "Reuse ID 41 for the latest schema"], answer: 1, explain: "A cold consumer still needs the historical writer schema when reading archived records." },
+]} />
