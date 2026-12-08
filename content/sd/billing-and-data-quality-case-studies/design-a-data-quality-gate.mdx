@@ -1,0 +1,136 @@
+---
+title: "Design a Dataset Publication Quality Gate"
+track: sd
+module: billing-and-data-quality-case-studies
+order: 3
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/data-serving-case-studies/design-a-lakehouse-table-catalog","sd/case-studies-data-and-transactions/design-a-data-pipeline"]
+tags: ["data-quality","snapshots","watermarks"]
+type: case-study
+furtherReading:
+  - title: "Apache Iceberg — Audit branches"
+    url: https://iceberg.apache.org/docs/latest/branching/#audit-branch
+---
+
+## Requirements and sizing
+
+Publish a new hourly sales rollup only after checking its source coverage, uniqueness, and reconciliation totals. Keep the last good version readable during delayed arrivals and bad backfills. Report a freshness warning if the published version ages past its target. A failed candidate and missing input are different operational states.
+
+At 120 million records/day and 200 bytes/record, incoming raw data is roughly 24 GB/day or 1 GB/hour on average before compression. Twelve hours of backfill creates about 12 GB at the same rate. A 100 MB/s raw scan reads one hour in about ten seconds at ideal throughput; include object fetch, aggregation and skew in the actual validation budget. Use partition metadata for cheap coverage checks and scan scoped columns for key uniqueness or totals.
+
+## Contract and architecture
+
+| Interface | Contract |
+| --- | --- |
+| `POST /candidates` | Register a staged snapshot, upstream watermark, expected partition set and rule revision. |
+| `GET /candidates/{id}/checks` | Return per-rule evidence with observed snapshot and input watermark. |
+| `POST /candidates/{id}/publish` | Compare-and-set the published head against the approved base. Require complete evidence for the candidate. |
+
+Pin the data snapshot and rule revision. Capture coverage from the upstream commit boundary, rather than assuming that a lack of rows means a partition is empty or complete. Persist evidence keyed by dataset, candidate, rule revision, input boundary, and run ID. A publisher checks all required evidence under the same commit condition used to move the reader pointer. Separate the ordinary hourly sequence from historical repairs, so a backfill cannot quietly replace newer valid partitions.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  S[Source watermark] --> W[Dataset builder]
+  W --> A[Staged snapshot]
+  A --> V[Validation workers]
+  S --> V
+  V --> E[Evidence store]
+  A --> P[Publisher]
+  E --> P
+  P --> R[Reader pointer]`} />
+
+<ConceptWalkthrough
+  title="Keep the last good snapshot on missing data"
+  nodes={[{"id":"n0","label":"Input","x":24,"y":25},{"id":"n1","label":"Gate","x":50,"y":67},{"id":"n2","label":"Readers","x":76,"y":25}]}
+  frames={[
+    {"title":"Stage the next hour","note":"Candidate 12 expects partitions A and B.","values":{"n0":"A only","n1":"checking","n2":"v11"},"active":["n0","n1"]},
+    {"title":"Wait for source coverage","note":"The watermark or manifest shows B is incomplete.","values":{"n0":"B late","n1":"hold","n2":"v11"},"active":["n0","n1"]},
+    {"title":"Publish only complete evidence","note":"Build a new version after B arrives and validate that version.","values":{"n0":"A and B","n1":"pass","n2":"v13"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Failure and operational choices
+
+A report about snapshot 12 does not approve snapshot 13. If a concurrent backfill changes the base, reject the stale pointer swap and create a new candidate. A late partition can be replayed into a new staged version and checked again. Make overrides scoped, signed off, time-limited, and visible to downstream consumers; prohibit overrides for rules where incorrect publication is unacceptable. Use per-rule status to distinguish a validator outage from a detected quality defect.
+
+| Policy | Benefit | Cost |
+| --- | --- | --- |
+| Hold the last good snapshot | Preserves the integrity contract | Readers see older data |
+| Publish an explicit provisional version | Supports freshness-sensitive users | Consumers must understand coverage |
+| Require a full-table scan for every change | Simple validation boundary | Expensive and slow for backfills |
+
+<ConceptWalkthrough
+  title="Reject validation from another version"
+  nodes={[{"id":"n0","label":"Stage","x":24,"y":25},{"id":"n1","label":"Proof","x":50,"y":67},{"id":"n2","label":"Pointer","x":76,"y":25}]}
+  frames={[
+    {"title":"Approve a specific snapshot","note":"Evidence names snapshot 12, rule revision 7 and the approved watermark.","values":{"n0":"v12","n1":"v12/r7","n2":"v11"},"active":["n0","n1"]},
+    {"title":"Receive a newer staged version","note":"A candidate with corrected data has a different identity.","values":{"n0":"v13","n1":"v12/r7","n2":"v11"},"active":["n0","n1"]},
+    {"title":"Hold when proof does not match","note":"The reader pointer stays on version 11 until version 13 is checked.","values":{"n0":"v13","n1":"mismatch","n2":"v11"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+Decide whether to keep serving the previous partition when an upstream source stops advancing. Design a rule to detect an accidentally duplicated hour without forcing a full-table scan. List which consumers should be told that a backfill superseded their earlier snapshot. The demo shows gating and atomic pointer publication in a single-process model.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Candidate:
+    version: int
+    base: int
+    rule: int
+    cutoff: int
+    partitions: frozenset
+
+@dataclass(frozen=True)
+class Evidence:
+    version: int
+    rule: int
+    cutoff: int
+    covered: frozenset
+    valid: bool
+
+class Catalog:
+    def __init__(self, head):
+        self.head = head
+
+    def publish(self, candidate, evidence):
+        if candidate.base != self.head:
+            return False
+        if (candidate.version, candidate.rule, candidate.cutoff) != (
+            evidence.version, evidence.rule, evidence.cutoff
+        ):
+            return False
+        if not evidence.valid or not candidate.partitions <= evidence.covered:
+            return False
+        self.head = candidate.version
+        return True
+
+required = frozenset({"A", "B"})
+table = Catalog(11)
+partial = Evidence(12, 7, 1200, frozenset({"A"}), True)
+assert not table.publish(Candidate(12, 11, 7, 1200, required), partial)
+old = Evidence(12, 7, 1200, required, True)
+new = Candidate(13, 11, 7, 1200, required)
+assert not table.publish(new, old)
+assert not table.publish(new, Evidence(13, 6, 1200, required, True))
+assert not table.publish(new, Evidence(13, 7, 1199, required, True))
+assert not table.publish(new, Evidence(13, 7, 1200, required, False))
+assert table.head == 11
+assert table.publish(new, Evidence(13, 7, 1200, required, True))
+assert not table.publish(Candidate(14, 11, 7, 1200, required),
+                         Evidence(14, 7, 1200, required, True))
+assert table.head == 13
+print("Verified coverage, snapshot binding, rule revisions, cutoff and stale-base rejection.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-data-quality-gate" tags={["data-quality","snapshots","watermarks"]} questions={[
+  {"type":"mcq","q":"What must publish check after a concurrent repair changes the head?","options":["The candidate's expected base still matches","Only the row count","The staged ID is larger"],"answer":0,"explain":"A stale candidate must never overwrite a different committed head."},
+  {"type":"mcq","q":"Can a passed rule from an older snapshot approve a newer one?","options":["Only after checking the newer snapshot or proving an explicit reuse rule","Yes when the dataset name is the same","Yes when the rule name is the same"],"answer":0,"explain":"A snapshot-specific result alone says nothing about changed files."},
+]} />

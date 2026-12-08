@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("317");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("318");
   });
 });
 
@@ -1831,6 +1831,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/range-queries/disjoint-sparse-table/", [
       ["Choose a split using the highest different bit","Join a suffix and prefix at four"],
       ["Preserve order while building summaries","Combine left before right"],
+    ], true],
+    ["/sd/billing-and-data-quality-case-studies/design-a-data-quality-gate/", [
+      ["Keep the last good snapshot on missing data","Publish only complete evidence"],
+      ["Reject validation from another version","Hold when proof does not match"],
     ], true],
   ];
 
