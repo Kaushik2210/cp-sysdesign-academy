@@ -1,0 +1,106 @@
+---
+title: "Design a Backlog-Aware Worker Autoscaler"
+track: sd
+module: platform-operations-case-studies
+order: 4
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/regional-reliability-case-studies/design-a-fair-multi-tenant-work-queue","sd/regional-reliability-case-studies/design-a-capacity-aware-regional-router"]
+tags: ["autoscaling","queues","capacity"]
+type: case-study
+furtherReading:
+  - title: "Kubernetes — Horizontal Pod Autoscaling"
+    url: https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/
+---
+
+## Requirements and sizing
+
+Size a worker fleet to keep queue wait within a stated target while respecting a hard downstream capacity limit. Keep enough workers for steady arrivals, then add capacity to drain accumulated work. Track desired, starting and ready workers separately. A process can be running before its dependencies and connection pools are ready.
+
+For 800 arriving jobs/s, a backlog of 800 jobs and a four-second target after readiness, plan for 1,000 jobs/s. If a ready worker reliably processes 25 jobs/s, request 40 workers. A downstream cap of 900 jobs/s limits effective capacity to 36 such workers; the backlog then needs at least eight seconds after capacity is ready, assuming arrivals stay at 800/s. Show that violation explicitly instead of chasing it with extra worker instances.
+
+## Model and architecture
+
+Collect a time-aligned arrival estimate, ready backlog, queue age and conservative per-worker completion rate. Estimate target rate as arrivals plus backlog divided by the target drain time. Convert to replicas by dividing by per-worker rate and rounding up. For jobs with heterogeneous costs, estimate work units per queue partition. A count of tiny jobs and a count of expensive jobs imply different demand.
+
+| State | What it means |
+| --- | --- |
+| Queue observation | Carries arrival estimate, backlog, oldest age and observation time. |
+| Scale policy | Specifies min/max, downstream budget, warmup and a downscale hold. |
+| Scale decision | Reports target, readiness gap and any unmet drain objective. |
+
+<Diagram kind="mermaid" code={`flowchart LR
+  Q[Queue metrics] --> C[Scaling controller]
+  D[Backend capacity] --> C
+  C --> F[Worker fleet]
+  F --> Q
+  F --> D`} />
+
+<ConceptWalkthrough
+  title="Separate demand from feasible throughput"
+  nodes={[{"id":"n0","label":"Demand","x":24,"y":25},{"id":"n1","label":"Limit","x":50,"y":67},{"id":"n2","label":"Fleet","x":76,"y":25}]}
+  frames={[
+    {"title":"Estimate the drain rate","note":"Steady arrivals plus the drain target call for a thousand jobs per second.","values":{"n0":"1,000","n1":"900","n2":"40 ideal"},"active":["n0"]},
+    {"title":"Constrain workers by the downstream limit","note":"Only 36 workers fit the cap at 25 jobs per second each.","values":{"n0":"1,000","n1":"900","n2":"36"},"active":["n1","n2"]},
+    {"title":"Report the missed drain objective","note":"At 900 total with 800 arrivals, the queue clears in eight seconds after capacity is ready.","values":{"n0":"800 in","n1":"100 spare","n2":"8 s"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Recovery and trade-offs
+
+If an observation is stale or missing, hold the current fleet within safety bounds and make that status visible. Scale up before batches hit their wait target, accounting for startup. Use a recent recommendation window to avoid downscaling on a momentary dip. When terminating workers, stop new claims and drain or release leases. Retain per-tenant and per-partition views: a balanced fleet-wide average can hide one stuck queue.
+
+| Policy | Benefit | Risk |
+| --- | --- | --- |
+| Scale on CPU alone | Simple and available | Low CPU can hide blocked workers and queue age |
+| Use backlog and arrival rate | Makes drain budget explicit | Requires meaningful estimates under skew |
+| Reserve a warm fleet | Quicker response | Pays for idle readiness |
+
+<ConceptWalkthrough
+  title="Hold steady through a transient queue dip"
+  nodes={[{"id":"n0","label":"Queue","x":24,"y":25},{"id":"n1","label":"Policy","x":50,"y":67},{"id":"n2","label":"Fleet","x":76,"y":25}]}
+  frames={[
+    {"title":"Observe the first low sample","note":"A quiet window suggests fewer workers.","values":{"n0":"low","n1":"new low","n2":"36"},"active":["n0","n1"]},
+    {"title":"Keep the larger recent recommendation","note":"A short dip does not yet justify terminating workers.","values":{"n0":"low","n1":"hold","n2":"36"},"active":["n1","n2"]},
+    {"title":"Drain worker leases before scaling down","note":"After the hold expires, process existing leases before terminating.","values":{"n0":"low","n1":"confirmed","n2":"drain"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Practice
+
+Estimate catch-up time with a 20-second warmup and a changing arrival rate. Explain why doubling workers against a saturated dependency can lower useful throughput. Choose a downscale hold for a workload with five-minute batches. The demo calculates recommendations from supplied estimates; it does not start workers.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from math import ceil, inf
+
+def recommend(arrivals, backlog, target_seconds, per_worker, service_cap):
+    desired = ceil((arrivals + backlog / target_seconds) / per_worker)
+    capacity = max(0, service_cap // per_worker)
+    workers = min(desired, capacity)
+    spare = workers * per_worker - arrivals
+    eta = 0 if not backlog else (backlog / spare if spare > 0 else inf)
+    return workers, eta
+
+def stabilize(current, recent):
+    if not recent:
+        return current
+    return max(recent)
+
+assert recommend(800, 800, 4, 25, 1000) == (40, 4)
+assert recommend(800, 800, 4, 25, 900) == (36, 8)
+assert recommend(800, 800, 4, 25, 800) == (32, inf)
+assert recommend(800, 0, 4, 25, 800) == (32, 0)
+assert stabilize(36, [36, 20]) == 36
+assert stabilize(36, [20, 20]) == 20
+assert stabilize(36, []) == 36
+print("Verified feasible drain time, saturation, and downscale stabilization.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-backlog-aware-worker-autoscaler" tags={["autoscaling","queues","capacity"]} questions={[
+  {"type":"mcq","q":"Which capacity determines how fast the backlog drains?","options":["Spare end-to-end capacity after new arrivals","The worker count alone","Reported CPU alone"],"answer":0,"explain":"Existing arrivals consume throughput before it can reduce queued work."},
+  {"type":"mcq","q":"What should a missing metrics window do in this design?","options":["Hold within safety bounds and report missing data","Always scale to zero","Assume maximum demand unconditionally"],"answer":0,"explain":"The controller cannot distinguish a reporting outage from a temporary dip with no observation."},
+]} />

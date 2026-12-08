@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("321");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("322");
   });
 });
 
@@ -1847,6 +1847,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/game-theory-and-counting/subset-convolution/", [
       ["Collect candidates by rank","Keep track of their actual unions"],
       ["Read only the union-size coefficient","Keep the two disjoint pairs at the full mask"],
+    ], true],
+    ["/sd/platform-operations-case-studies/design-a-backlog-aware-worker-autoscaler/", [
+      ["Separate demand from feasible throughput","Report the missed drain objective"],
+      ["Hold steady through a transient queue dip","Drain worker leases before scaling down"],
     ], true],
   ];
 
