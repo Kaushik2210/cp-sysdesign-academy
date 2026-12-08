@@ -1,0 +1,166 @@
+---
+title: "Design a Tamper-Evident Audit Log"
+track: sd
+module: trust-and-governance-case-studies
+order: 2
+difficulty: hard
+estMinutes: 35
+prerequisites: []
+tags: ["audit-logs", "integrity", "retention"]
+type: case-study
+furtherReading:
+  - title: "RFC 9162 — Certificate Transparency Version 2.0"
+    url: https://datatracker.ietf.org/doc/html/rfc9162
+---
+
+## What an auditor should be able to prove
+
+A company records privileged actions such as role grants, policy changes, and data exports. During an investigation, an auditor must be able to verify that the records they received match a previously committed history. The ledger assigns each accepted event a durable position and makes changes to witnessed history detectable even if an operator controls the ledger’s storage. Completeness begins at ingestion. For actions in the same database, commit the action and its audit outbox record in one transaction, then relay with a stable event ID. Reconcile source outboxes and alert on relay lag. A perfectly valid ledger can still omit an action that never reached it.
+
+Use one ordered stream per tenant by default. Within a stream, committed sequence numbers start at 1 and have no gaps. Producer timestamps are evidence about when actions happened. Sequence numbers give the authoritative order in which the ledger committed them.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  P[Service with transactional outbox] --> A[Append API]
+  A --> Q[(Replicated ledger)]
+  Q --> S[Checkpoint signer]
+  S --> W[Independent witness]
+  Q --> R[Auditor]
+  W --> R
+  Q --> C[(Sealed segment archive)]
+  C --> R
+`} />
+
+## API and durable sequencing
+
+| Operation | Contract |
+| --- | --- |
+| `POST /v1/streams/{streamId}/events` | Accept an event ID, action, subject reference, source timestamp, and minimal audit metadata. Authenticate the producer, derive actor identity from trusted context, and authorize the stream. Return `201` with sequence and entry digest after durable commit. The same ID and canonical request return the original receipt. Reusing the ID with a different request returns `409`. |
+| `GET /v1/streams/{streamId}/entries?after=100&through=200&limit=50` | Return authorized entries in ascending order within the fixed upper bound. Continue from the last returned sequence. Report the retained range explicitly and return `410` for an unavailable expired range. |
+| `GET /v1/streams/{streamId}/checkpoints/latest` | Return the latest log-signed checkpoint. Auditors obtain the endorsed checkpoint and its witness signature from the witness over an independently authenticated channel. |
+
+For each stream, keep a head containing the last committed sequence and digest. In one transaction, lock the head, check the stream-scoped event ID, allocate the next number, write the entry and idempotency receipt, and advance the head. Acknowledge after the transaction is durable on the required replica quorum. A rollback leaves the head where it was, so a failed append consumes no sequence. Keep idempotency receipts through the maximum replay window and route older deliveries to reconciliation. Fence an old leader after failover. When an append times out, retry with the original event ID because the transaction may already have committed.
+
+<ConceptWalkthrough
+  title="Commit one sequence per event"
+  nodes={[{"id":"writer","label":"Writer","x":24,"y":25},{"id":"ledger","label":"Ledger","x":50,"y":67},{"id":"receipt","label":"Receipt","x":76,"y":25}]}
+  frames={[
+    {"title":"Start at sequence 41","note":"Event E arrives and the writer locks the stream head.","values":{"writer":"event E","ledger":"head 41","receipt":"pending"},"active":["writer","ledger"]},
+    {"title":"Commit sequence 42","note":"The entry, head, and receipt commit together. The response times out.","values":{"writer":"timeout","ledger":"head 42","receipt":"saved at 42"},"active":["ledger","receipt"]},
+    {"title":"Return the original receipt","note":"The retry uses event ID E and receives sequence 42 again.","values":{"writer":"retry E","ledger":"head 42","receipt":"returns 42"},"active":["writer","receipt"]}
+  ]}
+/>
+
+## Chain records and witness checkpoints
+
+Hash a versioned, canonical encoding of the stream ID, sequence, prior digest, and immutable event fields. Use an unambiguous encoding with explicit field boundaries and a defined genesis digest. A verifier reads consecutive entries, checks their sequence and previous-digest links, and recomputes each digest from the committed bytes. It compares its final digest to a trusted checkpoint for that exact sequence.
+
+Every minute, sign a checkpoint over the stream ID, format version, committed sequence, head digest, timestamp, and signing key ID. Keep the signing key in a managed key service and distribute trusted verification keys independently. Retain public keys and their validity history across rotations. A separate organization or security domain runs the witness with its own key and durable checkpoint store. It validates the log signature and replays the intervening range from its last accepted sequence and digest. It rejects regressions, conflicting digests at the same sequence, and extensions with missing or invalid entries. It stores the accepted checkpoint before returning an endorsement. Auditors pin the witness key and latest observed position, check both signatures and checkpoint freshness, and request the range through that position.
+
+A submitted range that jumps from 40 to 42 has an internal gap. A range ending at 41 can still have valid links, but it is incomplete when the trusted checkpoint covers 42. If the last witness only covers 40, neither its signature nor the chain alone proves that a later suffix existed. Track the time and entry count between the committed and witnessed heads, compare producer receipts where available, and alert when witnessing falls outside the agreed window. A single witness reduces equivocation risk under the assumption that it keeps consistent state and remains independent. Multiple witnesses under separate control can compare views and reduce reliance on one.
+
+<ConceptWalkthrough
+  title="Detect a truncated suffix"
+  nodes={[{"id":"ledger","label":"Ledger","x":24,"y":25},{"id":"audit","label":"Auditor","x":50,"y":67},{"id":"witness","label":"Witness","x":76,"y":25}]}
+  frames={[
+    {"title":"Witness sequence 42","note":"The witness verifies the extension and stores sequence 42 and its digest.","values":{"ledger":"head 42","audit":"pending","witness":"42 / H42"},"active":["ledger","witness"]},
+    {"title":"Read a valid prefix","note":"The returned records end at 41, and their internal links agree.","values":{"ledger":"ends at 41","audit":"valid links","witness":"42 / H42"},"active":["ledger","audit"]},
+    {"title":"Reject the short response","note":"The witness commits to 42, so the response is missing at least entry 42.","values":{"ledger":"ends at 41","audit":"missing 42","witness":"42 / H42"},"active":["audit","witness"]}
+  ]}
+/>
+
+## Run the hash-chain verifier
+
+This in-memory model saves the expected sequence and digest before testing altered copies. That saved pair represents a trusted checkpoint obtained independently of the records being checked. The verifier expects exactly the prefix through that checkpoint. The single-stream toy uses fixed-width sequence and digest fields and places the UTF-8 payload last.
+
+<CodeRunner language="python" code={`
+from hashlib import sha256
+
+GENESIS = bytes(32)
+
+
+def entry_digest(sequence, previous, payload):
+    return sha256(sequence.to_bytes(8, "big") + previous + payload.encode("utf-8")).digest()
+
+
+def append(entries, payload):
+    sequence = len(entries) + 1
+    previous = entries[-1][3] if entries else GENESIS
+    digest = entry_digest(sequence, previous, payload)
+    entries.append((sequence, previous, payload, digest))
+
+
+def verify(entries, saved_sequence, saved_digest):
+    if len(entries) != saved_sequence:
+        return False
+    previous = GENESIS
+    for expected, (sequence, link, payload, digest) in enumerate(entries, 1):
+        if sequence != expected or link != previous:
+            return False
+        computed = entry_digest(sequence, previous, payload)
+        if digest != computed:
+            return False
+        previous = computed
+    return previous == saved_digest
+
+
+log = []
+for payload in ("grant reviewer", "export report", "revoke reviewer"):
+    append(log, payload)
+saved_sequence, saved_digest = len(log), log[-1][3]
+
+sequence, link, _, digest = log[1]
+edited = [log[0], (sequence, link, "export summary", digest), log[2]]
+
+rehashed_copy = []
+for payload in ("grant reviewer", "export summary", "revoke reviewer"):
+    append(rehashed_copy, payload)
+
+checks = [
+    ("intact prefix", log, True),
+    ("edited event", edited, False),
+    ("missing middle entry", [log[0], log[2]], False),
+    ("sequence gap at the same length", [log[0], log[2], log[2]], False),
+    ("truncated suffix", log[:-1], False),
+    ("reordered entries", [log[1], log[0], log[2]], False),
+    ("rehashed history", rehashed_copy, False),
+]
+for label, candidate, expected in checks:
+    result = verify(candidate, saved_sequence, saved_digest)
+    assert result is expected, label
+    print(f"{label}: {'accepted' if result else 'rejected'}")
+`} />
+
+## Capacity and tradeoffs
+
+Assume 2,000 events/s on average, a 10,000 events/s peak, and 800 bytes per stored entry including sequencing and hash metadata. That is 172.8 million events and about 138 GB per day, or 4.15 TB for 30 hot days at one copy. Three complete hot replicas take about 12.44 TB before indexes, receipts, backups, and storage overhead. The peak logical write rate is 8 MB/s. A one-minute witness interval covers about 120,000 entries at the average rate or 600,000 at peak. A witness replaying every stream reads roughly one full copy of the incoming event bytes, so size its read, hashing, and catch-up capacity separately.
+
+A serialized head gives an unambiguous order but can bottleneck a hot tenant. Batch appends into one quorum commit to amortize coordination at the cost of queueing latency. If a tenant can accept several independent ordering scopes, split by scope and witness each separately. There is then no single tenant-wide commit sequence. A hash chain is simple to append and verify in order. Verifying an extension costs a scan of its new entries. A Merkle tree can make individual inclusion and prefix-consistency proofs compact, with more proof-serving state and implementation work. [RFC 9162 §2.1.3–2.1.4](https://datatracker.ietf.org/doc/html/rfc9162#section-2.1.3)
+
+## Retention and failure handling
+
+Seal segments at witnessed checkpoints. Archive sealed segments with immutable storage controls and retain a signed manifest that binds each segment’s sequence range, starting and ending digests, and archive checksum. Verify archive bytes and restore access before removing hot copies. On scheduled expiry, keep a separately recorded, witnessed retention boundary with the last expired sequence and digest. A verifier starts from that anchor and checks the first retained record at the next sequence. Track expiry in the retention record and expose the boundary to readers. After the bytes expire, the boundary can anchor verification of later records. Replay of the expired events requires their original bytes. Keep legal holds distinct from routine expiry and minimize sensitive fields at ingestion.
+
+| Failure | Detection and response |
+| --- | --- |
+| Lost response or leader failover | Retry by event ID. Recover the head and receipt from committed quorum state. Fence stale writers before reopening appends. |
+| Missing entry or corrupt segment | Stop verification at the first discontinuity. Compare with the witness and restore the original bytes from a verified replica or archive. Never fill the gap with a new event. |
+| Rollback or conflicting checkpoint | Reject older positions and same-position digest conflicts. Preserve signed evidence and isolate the affected stream while checking independent copies. |
+| Signer or witness outage | Continue durable appends under the normal policy while reporting delayed witnessing. Alert on checkpoint age and backlog. Hold workflows that require witnessed evidence until endorsement resumes. |
+| Signing key compromise | Revoke the affected key, preserve known-good witnessed checkpoints, and establish a trusted rotation before resuming endorsements. Investigate the interval since the last trusted checkpoint. |
+| Legal hold or failed archive verification | Suspend expiry for the affected segments. Investigate the hold or restore failure before deleting any required copy. |
+
+## Practice
+
+The witness has endorsed sequence 200. The export contains entries 151–174 and 176–199, and the retention record authorizes expiry through 150. Explain how you would use the retention anchor, where verification first fails, and what additional evidence the checkpoint at 200 provides. Then describe how you would investigate a producer receipt for sequence 202 while the witness is still at 200.
+
+## Quiz
+
+<Quiz id="sd-design-a-tamper-evident-audit-log" tags={["audit-logs","integrity","retention"]} questions={[
+  {"type":"mcq","q":"A committed append times out. How should the producer retry?","options":["Reuse the same event ID and payload","Request a new sequence for the same event","Generate a new event ID"],"answer":0,"explain":"The original ID retrieves the durable receipt for the committed event."},
+  {"type":"mcq","q":"All returned links verify through 41. The independent checkpoint covers 42. What does the auditor know?","options":["The range is complete","The returned range is missing at least entry 42","Entry 41 must have been edited"],"answer":1,"explain":"A valid prefix can be shorter than the independently witnessed history."},
+  {"type":"mcq","q":"Which data lets a verifier start after authorized expiry through 150?","options":["The archive object name","The timestamp of entry 151","A trusted retention anchor at 150 and the entries starting at 151"],"answer":2,"explain":"The verifier needs the authenticated position and digest to check the first retained link."}
+]} />
+
+## Further reading
+
+Certificate Transparency specifies signed Merkle tree heads, consistency proofs between heads, and the risk of conflicting views. This lesson uses a linear chain and an independently operated witness to illustrate the same need for a verifier to compare against trusted history. [RFC 9162 §4.10–4.11](https://datatracker.ietf.org/doc/html/rfc9162#section-4.10), [§11.3](https://datatracker.ietf.org/doc/html/rfc9162#section-11.3)
