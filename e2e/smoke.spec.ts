@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("293");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("294");
   });
 });
 
@@ -1735,6 +1735,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/data-serving-case-studies/design-a-schema-registry/", [
       ["Latest check versus replay","Transitive policy rejects v3"],
       ["Can we delete schema ID 41?","Block deletion and keep ID 41 readable"],
+    ], true],
+    ["/sd/data-serving-case-studies/design-an-incremental-view-service/", [
+      ["Apply an order move and delete","Keep both buckets empty on replay"],
+      ["Rebuild while readers hold a snapshot","Publish g2 and keep the old cursor pinned"],
     ], true],
   ];
 

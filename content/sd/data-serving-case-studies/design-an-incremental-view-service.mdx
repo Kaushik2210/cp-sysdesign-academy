@@ -1,0 +1,232 @@
+---
+title: "Design an Incremental View Service"
+track: sd
+module: data-serving-case-studies
+order: 9
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/data-serving-case-studies/design-a-change-data-capture-pipeline","sd/databases-1/acid-and-transactions"]
+tags: ["materialized-views","cdc","idempotency","snapshots"]
+type: case-study
+furtherReading:
+  - title: "Debezium PostgreSQL connector: row images, deletes, and tombstones"
+    url: https://debezium.io/documentation/reference/stable/connectors/postgresql.html
+  - title: "PostgreSQL streaming replication protocol: exported snapshot and consistent point"
+    url: https://www.postgresql.org/docs/current/protocol-replication.html
+  - title: "PostgreSQL SET TRANSACTION: repeatable reads"
+    url: https://www.postgresql.org/docs/current/sql-set-transaction.html
+  - title: "KafkaConsumer: storing offsets outside Kafka"
+    url: https://kafka.apache.org/40/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html
+---
+
+## Requirements and estimates
+
+A merchant dashboard needs daily paid-order counts and gross totals. An order can become paid, change amount or merchant, return to unpaid, or be deleted. Serve the current contribution of each order, grouped by merchant, UTC order day, and currency. Keep amounts in integer minor units. Assume immutable order IDs, one authoritative source database, and an ordered stream of complete committed transactions. Historical accounting and arbitrary point-in-time reads are outside scope.
+
+| Assumption or target | Estimate |
+| --- | --- |
+| 2,000 changes/s steady, 8,000/s peak, 600 bytes per change | 1.2 MB/s steady, 4.8 MB/s peak, about 104 GB/day at steady rate before replication and overhead. |
+| 50 million live orders at 100 bytes per projected row and version, plus 5 million delete markers at 40 bytes | About 5.2 GB of logical key state per generation before indexes, aggregates, and database overhead. Two generations can coexist during rebuild. |
+| 500 view reads/s, p95 under 100 ms, p95 freshness under 5 s in steady state | Measure read latency and source commit-to-visible lag separately. |
+| 20-minute outage at steady rate, recovery worker at 6,000 changes/s | 2.4 million changes queued. With 2,000/s still arriving, recovery takes about 10 minutes. Sustained input above apply capacity grows lag. |
+
+## Architecture and apply contract
+
+<Diagram kind="mermaid" code={`flowchart LR
+  O[Orders DB] --> C[CDC]
+  C --> L[Ordered log]
+  L --> A[Apply]
+  A --> V[Active view]
+  O --> S[Source snapshot]
+  S --> R[Rebuild]
+  L --> R
+  R --> H[Shadow view]
+  H --> P[Publish pointer]
+  V --> Q[Read API]
+  P --> Q`} />
+
+The normalizer emits `order_id`, `version = (commit_position, row_ordinal)`, `before`, and `after`. Versions increase for each key, including across delete and recreation. The ordinal disambiguates repeated writes inside a transaction. Both images include the fields needed to decide eligibility and grouping. An insert has an empty before image. A delete has an empty after image. A broker compaction tombstone is a separate transport record and produces no aggregate delta. With PostgreSQL and Debezium, verify the replica identity and image coverage before trusting old values. [Debezium row images and delete events](https://debezium.io/documentation/reference/stable/connectors/postgresql.html)
+
+The sink stores `OrderState[generation, order_id] = (last_version, row_or_deleted)`, `Totals[generation, merchant, day, currency] = (count, gross_minor)`, and a completed stream checkpoint per generation. The invariant at any published checkpoint is that each bucket equals the sum of the paid rows visible at that source cut.
+
+1. Apply source transactions in stream order. Skip an already committed transaction by its durable checkpoint. For each change in a new transaction, skip versions at or below the generation's bootstrap cut or the key's stored version. This includes a stale update for a deleted key.
+2. For an accepted change, check that `before` agrees with the stored projected row, or that both indicate absence. Subtract the eligible before contribution and add the eligible after contribution. A move touches two buckets, even if the amount is unchanged. Keep a delete marker with the new version.
+3. Commit the affected buckets, key state, and checkpoint in one sink transaction per source transaction. A retry before commit sees the old state. A retry after commit sees the saved checkpoint. On takeover, fence the previous worker and resume from the sink checkpoint. External offset storage can make results and the resume point atomic. [Kafka consumer offset storage](https://kafka.apache.org/40/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html#offsetstorage)
+
+A version check handles stale deliveries. It cannot fill a gap in a before/after stream. Hold later transactions when continuity breaks and recover the missing log range. Verify continuity using the transport's resume contract rather than arithmetic on raw database positions. Stop advancement on an unknown schema or a mismatched before image and investigate upstream gaps or image loss.
+
+### Worked example: move, delete, replay
+
+All amounts below are USD minor units on the same UTC day. Other orders are absent, and each numbered change commits separately.
+
+| Change for order `o1` | A (count, gross) | B (count, gross) |
+| --- | --- | --- |
+| 11 inserts paid A at 1,200 | (1, 1,200) | (0, 0) |
+| 12 moves paid A at 1,200 to paid B at 1,500 | (0, 0) | (1, 1,500) |
+| 13 deletes paid B at 1,500 | (0, 0) | (0, 0) |
+| Replay 12 and 13 | (0, 0) | (0, 0) |
+| 14 recreates paid A at 500 | (1, 500) | (0, 0) |
+
+<ConceptWalkthrough
+  title="Apply an order move and delete"
+  nodes={[{"id":"a","label":"A","x":23,"y":70},{"id":"key","label":"Order","x":50,"y":25},{"id":"b","label":"B","x":77,"y":70}]}
+  frames={[
+    {"title":"Add the paid order","note":"Insert version 11 into merchant A. The buckets show count / gross minor units.","values":{"a":"1 / 1200","key":"v11","b":"0 / 0"},"active":["a","key"]},
+    {"title":"Move the contribution","note":"Version 12 subtracts 1200 from A and adds 1500 to B in one commit.","values":{"a":"0 / 0","key":"v12","b":"1 / 1500"},"active":["a","key","b"]},
+    {"title":"Keep both buckets empty on replay","note":"Version 13 deletes the row. Retain its version so replayed updates and deletes cannot change either bucket.","values":{"a":"0 / 0","key":"gone v13","b":"0 / 0"},"active":["a","key","b"]},
+  ]}
+/>
+
+## Rebuild and snapshot reads
+
+1. Acquire a source-consistent snapshot paired with an ordered-log resume boundary `B`. In this design `B` denotes the last included commit. Translate the source protocol's boundary into that convention and stream the first excluded transaction onward. A PostgreSQL logical slot can provide an exported snapshot and a consistent starting point. Retain the ordered suffix while scanning. [PostgreSQL logical slot creation](https://www.postgresql.org/docs/current/protocol-replication.html)
+2. Seed a hidden generation with the source rows and their grouped totals as of `B`. Treat `B` as a floor for every key, including keys absent from the snapshot. Only after the seed is complete, replay whole transactions after `B` into the shadow. If the snapshot boundary or required log history is lost, discard the shadow and start from a fresh pair.
+3. For a planned cutover, pause and fence the writers when both generations can reach a common complete commit `F` reached by both generations. Validate the shadow at `F` against independently grouped source rows at the same cut, or against a trusted reconciliation baseline at that cut. Switch the active pointer atomically with a generation/epoch check and resume from the new generation's checkpoint. A failed check leaves the active pointer in place. For recovery after a gap that blocks the active generation, fence it at its last good cut and publish a source-validated shadow at a cut at least that high. Existing cursors continue to read their copied results.
+
+| API | Contract |
+| --- | --- |
+| `GET /v1/order-totals?merchant_id=A&from=2026-11-01&to=2026-12-01` | Inclusive UTC start and exclusive UTC end. Accept a bounded page size. Return rows with day, currency, count, and gross minor units, ordered by day and currency, with `generation`, `as_of_commit`, and an optional opaque `next_cursor`. An empty result has the same snapshot metadata. |
+| `GET /v1/order-totals?cursor=…` | Return the next page of the exact original result and its original metadata. Bind the cursor to the authorized caller and query, check access on each request, and return `410 Gone` on expiry. |
+| `GET /v1/order-totals/status` | Report active generation, applied source commit, measured freshness lag, and rebuild phase. |
+
+For the first page, use one repeatable-read transaction to read the active pointer, its checkpoint and the query rows. Materialize the bounded result into an immutable cursor record before returning the first page. Cap each query at 1,000 buckets and ask for a narrower range when it exceeds the cap. Give cursor records a five-minute TTL. The snapshot is a complete committed prefix of the source, and it can lag live orders. A fresh request may see a later cut or generation. [PostgreSQL repeatable-read transaction semantics](https://www.postgresql.org/docs/current/sql-set-transaction.html)
+
+### Worked example: rebuild across a read
+
+At cut 20, the source has two daily buckets for A with one order each, for 700 and 200. B has one daily bucket with one order for 300. With a page size of one, a request for A gets the first bucket and a cursor. Commit 21 deletes B while the shadow is seeding. The shadow replays 21, preserving both A buckets and removing B. After publish, the cursor for A still returns its second bucket at cut 20. After a cutover at 21, a new query for B returns an empty result at 21. The old cursor still reports 20 until it expires.
+
+<ConceptWalkthrough
+  title="Rebuild while readers hold a snapshot"
+  nodes={[{"id":"old","label":"Active","x":22,"y":25},{"id":"new","label":"Shadow","x":78,"y":25},{"id":"read","label":"Cursor","x":50,"y":72}]}
+  frames={[
+    {"title":"Seed at commit 20","note":"Copy source rows into the hidden generation. A cursor captures the active result at 20.","values":{"old":"g1 @20","new":"seed @20","read":"g1 @20"},"active":["old","new","read"]},
+    {"title":"Replay through commit 21","note":"Both generations apply the delete. Validate the shadow at the common commit.","values":{"old":"g1 @21","new":"g2 @21","read":"g1 @20"},"active":["old","new"]},
+    {"title":"Publish g2 and keep the old cursor pinned","note":"New requests read g2 at 21. The existing cursor serves its copied g1 result at 20 until expiry.","values":{"old":"retired","new":"active g2","read":"g1 @20"},"active":["new","read"]},
+  ]}
+/>
+
+## Run and verify
+
+This in-memory model uses one change per commit and dense integer positions in one ordered log. A method call represents a successful atomic apply. The model seeds and catches up a shadow, then switches a local pointer and checks a copied result from the old generation. It omits database crashes, worker concurrency, multi-row commits, storage and cursor expiry. The independent oracle rebuilds source row state from commands and scans live rows for each prefix, without reading sink state or using the delta logic.
+
+<CodeRunner language="python" code={`
+class View:
+    def __init__(self, cut, rows):
+        self.floor = self.cut = cut
+        self.keys = {key: (cut, row) for key, row in rows.items()}
+        self.totals = {}
+        for row in rows.values():
+            self.adjust(row, 1)
+
+    def adjust(self, row, sign):
+        if row is None or not row[2]:
+            return
+        bucket, amount, _ = row
+        count, gross = self.totals.get(bucket, (0, 0))
+        if count + sign:
+            self.totals[bucket] = (count + sign, gross + sign * amount)
+        else:
+            del self.totals[bucket]
+
+    def apply(self, key, version, before, after):
+        last_version, old = self.keys.get(key, (self.floor, None))
+        if version <= last_version or version <= self.cut:
+            return False
+        if version != self.cut + 1 or before != old:
+            raise ValueError("gap or mismatched before image")
+        self.adjust(before, -1)
+        self.adjust(after, 1)
+        self.keys[key] = (version, after)
+        self.cut = version
+        return True
+
+    def snapshot(self, generation):
+        return generation, self.cut, self.totals.copy()
+
+
+def oracle(rows):
+    paid = [(bucket, amount) for bucket, amount, paid in rows.values() if paid]
+    return {
+        bucket: (
+            sum(group == bucket for group, _ in paid),
+            sum(amount for group, amount in paid if group == bucket),
+        )
+        for bucket in {group for group, _ in paid}
+    }
+
+
+a = ("A", "2026-11-01", "USD")
+b = ("B", "2026-11-01", "USD")
+a1200, a500 = (a, 1200, True), (a, 500, True)
+b1500, b_unpaid = (b, 1500, True), (b, 1500, False)
+base = {"o2": (a, 700, True)}
+commands = [
+    ("o1", a1200), ("o1", b1500), ("o1", None),
+    ("o1", a500), ("o3", b1500), ("o3", b_unpaid),
+]
+view = View(10, base)
+source = base.copy()
+events = []
+for version, (key, after) in enumerate(commands, start=11):
+    event = (key, version, source.get(key), after)
+    events.append(event)
+    assert view.apply(*event)
+    if after is None:
+        del source[key]
+    else:
+        source[key] = after
+    assert not view.apply(*event)
+    assert view.totals == oracle(source)
+    if version == 11:
+        pinned = view.snapshot("g1")
+        seed_rows = source.copy()
+    if version == 13:
+        assert not view.apply(*events[1])
+        assert view.keys["o1"] == (13, None)
+
+shadow = View(11, seed_rows)
+assert not shadow.apply("absent-at-seed", 10, None, b1500)
+for event in events[1:]:
+    assert shadow.apply(*event)
+assert shadow.totals == oracle(source) == view.totals
+active = ("g2", shadow)
+assert active[1].snapshot(active[0]) == ("g2", 16, {a: (2, 1200)})
+assert pinned == ("g1", 11, oracle(seed_rows)) == ("g1", 11, {a: (2, 1900)})
+
+for invalid in [("o1", 18, a500, None), ("o1", 17, None, b1500)]:
+    before = shadow.snapshot("g2")
+    keys_before = shadow.keys.copy()
+    try:
+        shadow.apply(*invalid)
+    except ValueError:
+        assert shadow.snapshot("g2") == before
+        assert shadow.keys == keys_before
+    else:
+        raise AssertionError("invalid change accepted")
+
+print("Verified 6 source prefixes, replay, rebuild, pinned reads, and rejection.")
+`} />
+
+## Failures and trade-offs
+
+| Situation | Response and cost |
+| --- | --- |
+| Crash before sink commit or before delivery acknowledgement | Resume at the stored checkpoint. An atomic transaction prevents partial moves and the key version blocks stale changes. Large transactions increase lock time. |
+| Late stream, expired log range, or incompatible schema | Expose the lagging cut. Recover from retained log, or rebuild when continuity cannot be restored. Alert on oldest unapplied commit age, retained log bytes, and rejected images. |
+| Replay after delete | Retain deletion versions until the checkpoint and generation fences prove older records cannot be admitted. A TTL based solely on wall time is insufficient. |
+| Hot bucket or sustained write peak | Batch work within the ordered apply path and combine deltas per bucket inside an atomic commit. Logical bucket stripes spread write pressure across more rows and require consistent summation on reads. Benchmark commit throughput before promising the peak. |
+| Rebuild and pinned pagination | The shadow costs extra write bandwidth, disk, and retained history. Bounded copied results consume reader storage but let cursors survive cutover without keeping long database transactions open. |
+
+## Practice
+
+1. A paid order moves from A at 900 USD minor units to B at 1,100 in the same transaction that deletes another paid B order at 400. Compute both bucket deltas and list the sink state that must commit atomically. Check your result against A losing one order and 900, and B keeping the same count with gross increasing by 700.
+2. The active generation is at 50 and the shadow was seeded at 43. Commit 46 is missing from the retained log. Explain why accepting larger key versions cannot certify the shadow, and identify the snapshot/resume pair you would acquire next.
+3. Two pages are served five seconds apart across a cutover. Explain how a pinned cursor and a fresh query can return different values while each meets the snapshot contract.
+
+## Quiz
+
+<Quiz id="sd-design-an-incremental-view-service" tags={["materialized-views","cdc","idempotency","snapshots"]} questions={[
+  {"type":"mcq","q":"How should a paid order moving from merchant A to B change the view?","options":["Add to B and leave A alone","Subtract the before contribution from A and add the after contribution to B atomically","Move the per-key version without updating totals"],"answer":1,"explain":"The two images determine the old and new buckets. Committing both changes together prevents readers from seeing a partial move."},
+  {"type":"mcq","q":"What can safely justify garbage collecting a delete marker?","options":["The dashboard reports zero orders","The worker restarted","Checkpoint and generation fences exclude every older delivery that could be admitted"],"answer":2,"explain":"Once older deliveries cannot reach the apply path, they cannot resurrect the deleted contribution."},
+  {"type":"mcq","q":"After cutover, which data should the second page of an unexpired cursor use?","options":["The result copied at the original generation and cut","The latest generation with the original sort key","Whichever generation has less lag"],"answer":0,"explain":"Every page must come from the same immutable query result."},
+]} />
