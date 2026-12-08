@@ -1,0 +1,143 @@
+---
+title: "Offline Tree Path Updates with Difference Arrays"
+track: cp
+module: trees
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/trees/lowest-common-ancestor", "cp/trees/euler-tour-subtree-queries"]
+tags: ["trees", "lca", "difference-arrays"]
+type: lesson
+furtherReading:
+  - title: "CSES — Counting Paths"
+    url: https://cses.fi/problemset/task/1136/
+---
+
+## Turn each path into four marks
+
+Given a rooted tree and a batch of weighted paths, find the total weight touching every vertex or edge. A path from u to v consists of two ancestor chains meeting at L = LCA(u,v). Place endpoint marks, then accumulate each child's total into its parent's in reverse traversal order. An array entry after accumulation is exactly the sum of all initial marks in that vertex's subtree.
+
+For vertex updates of weight w, add w at u and v, subtract w at L, and subtract w at parent(L) when L is not the root. Each branch carries a mark to L. The subtraction at L leaves exactly one contribution there, and the parent subtraction stops that contribution above L. If u equals v, its two endpoint marks and the subtraction leave one w there. If L is the root, there is nothing above it to cancel.
+
+<ConceptWalkthrough
+  title="Count the shared ancestor once"
+  nodes={[{id:"a",label:"A",x:24,y:25},{id:"root",label:"L",x:50,y:67},{id:"b",label:"B",x:76,y:25}]}
+  frames={[
+    {title:"Mark endpoints A and B",note:"Each endpoint starts a contribution of one toward the shared root L.",values:{a:"+1",root:"0",b:"+1"},active:["a","b"]},
+    {title:"Subtract once at L",note:"L is the root. There is no parent mark to place.",values:{a:"+1",root:"−1",b:"+1"},active:["root"]},
+    {title:"Accumulate both child marks into L",note:"The two child contributions and the subtraction leave one visit at L.",values:{a:"1",root:"1",b:"1"},active:["a","root","b"]},
+  ]}
+/>
+
+## Track edges at their child endpoints
+
+To update edges, add w at u and v and subtract 2w at L. After accumulation, the value at each non-root x is the weight on edge (parent(x),x). Removing this edge partitions the tree into the subtree of x and everything else. A path crosses the edge exactly when one endpoint is inside. Two endpoints inside also place L inside, cancelling their contribution. One endpoint inside places L outside, leaving w. Zero endpoints inside leaves zero.
+
+<ConceptWalkthrough
+  title="Read edge totals below the shared ancestor"
+  nodes={[{id:"a",label:"A",x:24,y:25},{id:"root",label:"L",x:50,y:67},{id:"b",label:"B",x:76,y:25}]}
+  frames={[
+    {title:"Start from the same endpoints",note:"The path uses the two edges A–L and L–B.",values:{a:"+1",root:"0",b:"+1"},active:["a","b"]},
+    {title:"Subtract twice at L",note:"The branches must contribute nothing to an edge above L.",values:{a:"+1",root:"−2",b:"+1"},active:["root"]},
+    {title:"Read one visit on each child edge",note:"A and B store one each. L accumulates zero, and the root has no parent edge.",values:{a:"1",root:"0",b:"1"},active:["a","b"]},
+  ]}
+/>
+
+## Complexity and practice
+
+For n vertices and q paths, binary lifting takes O(n log n) preprocessing time and space. Each LCA takes O(log n), each path creates a constant number of marks, and the accumulation scan takes O(n). Use this technique when you can wait for all updates before querying. For online mixed updates and queries, use a structure such as heavy-light decomposition.
+
+1. For a chain of four vertices rooted at one end, apply a path joining the two middle vertices. Compare the vertex and edge totals.
+2. Trace a path with equal endpoints and explain why it touches one vertex and zero edges.
+3. Extend both variants to signed path weights and explain why the accumulation still works.
+
+## Run and verify
+
+<CodeRunner language="python" code={`from collections import deque
+from random import Random
+
+def totals(graph, paths):
+    size = len(graph)
+    parent, depth = [0] * size, [0] * size
+    order = [0]
+    for u in order:
+        for v in graph[u]:
+            if v != parent[u]:
+                parent[v] = u
+                depth[v] = depth[u] + 1
+                order.append(v)
+    up = [parent]
+    for _ in range(1, size.bit_length()):
+        last = up[-1]
+        up.append([last[last[v]] for v in range(size)])
+
+    def lca(u, v):
+        if depth[u] < depth[v]:
+            u, v = v, u
+        distance = depth[u] - depth[v]
+        for bit, layer in enumerate(up):
+            if distance >> bit & 1:
+                u = layer[u]
+        if u == v:
+            return u
+        for layer in reversed(up):
+            if layer[u] != layer[v]:
+                u, v = layer[u], layer[v]
+        return parent[u]
+
+    vertices, edges = [0] * size, [0] * size
+    for u, v, weight in paths:
+        joint = lca(u, v)
+        for node in (u, v):
+            vertices[node] += weight
+            edges[node] += weight
+        vertices[joint] -= weight
+        if joint != 0:
+            vertices[parent[joint]] -= weight
+        edges[joint] -= 2 * weight
+    for node in reversed(order[1:]):
+        vertices[parent[node]] += vertices[node]
+        edges[parent[node]] += edges[node]
+    return vertices, {frozenset((v, parent[v])): edges[v]
+                      for v in range(1, size)}
+
+def walk_oracle(graph, paths):
+    vertices = [0] * len(graph)
+    edges = {frozenset((u, v)): 0 for u, row in enumerate(graph) for v in row}
+    for source, target, weight in paths:
+        queue, previous = deque([source]), {source: None}
+        while target not in previous:
+            u = queue.popleft()
+            for v in graph[u]:
+                if v not in previous:
+                    previous[v] = u
+                    queue.append(v)
+        v = target
+        while v is not None:
+            vertices[v] += weight
+            u = previous[v]
+            if u is not None:
+                edges[frozenset((u, v))] += weight
+            v = u
+    return vertices, edges
+
+rng = Random(173)
+for _ in range(300):
+    n = rng.randrange(1, 20)
+    graph = [[] for _ in range(n)]
+    for vertex in range(1, n):
+        parent = rng.randrange(vertex)
+        graph[parent].append(vertex)
+        graph[vertex].append(parent)
+    paths = [(rng.randrange(n), rng.randrange(n), rng.randrange(-4, 5))
+             for _ in range(30)]
+    assert totals(graph, paths) == walk_oracle(graph, paths)
+print("Verified vertex and edge totals against direct paths on 300 seeded trees.")
+`} />
+
+## Quiz
+
+<Quiz id="cp-tree-path-differences" tags={["trees","lca","difference-arrays"]} questions={[
+  {type:"mcq",q:"Where are edge totals stored after accumulation?",options:["At each edge's child endpoint","Always at the parent endpoint","Only at each path's LCA"],answer:0,explain:"The child subtree is one side of the cut made by removing the edge."},
+  {type:"mcq",q:"What is the contribution at the LCA for a vertex update?",options:["One copy of the path weight","Two copies","Zero copies"],answer:0,explain:"Two endpoint contributions meet there, and its mark subtracts one copy."},
+]} />
