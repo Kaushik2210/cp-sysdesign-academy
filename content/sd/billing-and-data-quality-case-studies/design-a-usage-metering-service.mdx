@@ -1,0 +1,238 @@
+---
+title: "Design a Usage Metering Service"
+track: sd
+module: billing-and-data-quality-case-studies
+order: 1
+difficulty: hard
+estMinutes: 35
+prerequisites: []
+tags: ["usage-metering", "event-time", "idempotency", "billing"]
+type: case-study
+furtherReading:
+  - title: "Stripe Billing Meters — Record usage with the API"
+    url: https://docs.stripe.com/billing/subscriptions/usage-based/recording-usage-api
+  - title: "Stripe Billing Meters — Create and configure a meter"
+    url: https://docs.stripe.com/billing/subscriptions/usage-based/meters/configure
+  - title: "AWS Marketplace — Configuring metering for usage with SaaS subscriptions"
+    url: https://docs.aws.amazon.com/marketplace/latest/userguide/metering-for-usage.html
+---
+
+## Measure an action once, even when delivery repeats
+
+An API platform records units of read and write usage. A worker sends a measurement, times out, and retries. Another worker reports usage after the billing window closes. A third discovers that a previously reported quantity was too high. The service needs to answer two questions independently. What usage can we reconstruct now? What exact usage did we hand to the invoice system?
+
+Support authenticated ingestion, provisional totals, versioned closes, and reproducible invoice inputs. Keep pricing and payment execution downstream. Assume additive integer units and daily UTC windows for this case study. A monthly invoice run can pin a manifest of daily windows. Use one region with replicated storage as a starting point. Aim for a p99 durable acknowledgment under 150 ms and provisional totals within one minute in steady state. Prefer delaying an export to publishing a partial snapshot.
+
+## Event identity, event time, and the write path
+
+A measurement has a stable identity `(tenantId, producerId, eventId)`, an account, a meter, an event timestamp, and an integer quantity. Derive tenant and producer identity from authentication and check account and meter authorization. The producer commits the action and its measurement outbox entry together where they share a database. Otherwise reconcile against a durable source of completed actions. A generated ID must identify the action across retries and recovery.
+
+The aggregation key is `(tenantId, accountId, meterId, windowStart)`. Use the event timestamp to assign the half-open UTC window `[start, end)`. A measurement at exactly midnight belongs to the new day. Record receipt time and log position separately to explain when the service learned about it. Validate plausible clock skew and the supported historical horizon. Route events beyond that horizon to reconciliation with their evidence.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  P[Product service and outbox] --> A[Ingest API]
+  A --> L[(Replicated fact log and receipts)]
+  L --> C[Counter projector]
+  C --> U[(Provisional counters and checkpoints)]
+  L --> W[Close or revision coordinator]
+  U --> W
+  W --> S[(Immutable snapshots)]
+  S --> E[Invoice export worker]
+  E --> O[(Pinned manifests and export outbox)]
+  O --> I[Invoice system with effect ledger]
+  I --> R[Receipt reconciliation]
+  O --> R
+`} />
+
+Shard by tenant and account so a measurement and its corrections share an ordering domain. In one replicated transaction, enforce uniqueness of the event identity, append the canonical fact, and save the receipt. Check identity across the full allowed replay horizon, including when a malformed retry names a different account. The storage routing or a transactional uniqueness index must enforce that scope. A matching retry returns the saved receipt. A different payload under the same identity conflicts. Acknowledge after quorum commit. Keep receipts at least as long as producers and replay jobs can resubmit their IDs. Older backfills use an explicit reconciliation path with access to archived identities.
+
+Read the durable log in partition order. Commit counter updates and the corresponding consumed offset together, with a fenced writer per partition. A crash can then replay an uncommitted batch without applying its increments twice. A correction is its own immutable event with its own ID. Reference the original fact and the expected prior revision, and submit a replacement quantity. Serialize corrections per original fact and reject stale revisions. Apply the signed difference between the replacement and the previous effective quantity to the original event's key and window. Hold a correction with a missing original for reconciliation and retry once the original arrives.
+
+<ConceptWalkthrough
+  title="Record one fact across a retry"
+  nodes={[{"id":"producer","label":"Producer","x":22,"y":26},{"id":"log","label":"Fact log","x":50,"y":68},{"id":"counter","label":"Reads","x":78,"y":26}]}
+  frames={[
+    {"title":"Send measurement R1","note":"The producer reports 100 read units with a stable event ID.","values":{"producer":"R1 · 100","log":"empty","counter":"0"},"active":["producer","log"]},
+    {"title":"Commit before replying","note":"The fact and receipt commit together. The projector applies 100 units, and the API reply is lost.","values":{"producer":"timeout","log":"R1 saved","counter":"100"},"active":["log","counter"]},
+    {"title":"Replay the receipt","note":"Retrying R1 returns its original receipt. The read counter stays at 100.","values":{"producer":"retry R1","log":"same receipt","counter":"100"},"active":["producer","log"]}
+  ]}
+/>
+
+## Close a window and pin the invoice export
+
+1. **Open.** Show provisional counters with their processed positions. An event that arrives after the day ends can still enter the first snapshot while the window is open.
+2. **Close.** After a two-hour grace period, persist a close marker on every participating partition and record their positions as a vector. The markers define the cut for this window. Wait for source backlog checks and for each projector to reach its marker. Seal counters exactly at the vector by capturing each shard's state at its marker or replaying through those positions. A counter read after a projector has moved beyond its marker can include later facts. Publish version 1 and its content digest once all shards are ready. Persist the close job and marker identities so a retry resumes the same cut.
+3. **Revise.** Facts and corrections after the cut still affect the historical window they belong to. Build a new immutable version from a later cut. Save its lineage and reason. The first snapshot stays available for reproducing the original invoice input.
+
+Create the base export in a transaction that pins an exact manifest of window IDs, versions, and content digests, saves its payload, and inserts a delivery outbox row. Give the base export a single logical identity for the invoice run and enforce ownership of each covered key/window so a second run cannot export the same base units. A retry sends the saved bytes and stable effect IDs. The invoice system deduplicates those IDs in the same durable transaction that records its line effects. Reconcile unknown outcomes by effect ID. A timeout after sending means the result is unknown until the receiver confirms it.
+
+After the base is confirmed, reconcile a revision per key using `target units − confirmed exported units`. Include the union of keys, treating missing counters as zero. The baseline includes the base and all prior confirmed adjustments. Persist a single in-flight batch per invoice scope in a transaction that pins the target and expected baseline. Derive each effect ID from the invoice scope, target version or manifest, and key. Retry that same batch until reconciled, then advance the baseline; a subsequent revision waits behind it. In this model the receiver applies each signed unit difference to its original line context. Real invoice systems need an explicit mapping for adjustments, especially when pricing is tiered or configuration is versioned. A difference in usage units alone does not determine a difference in money.
+
+<ConceptWalkthrough
+  title="Export only revised usage differences"
+  nodes={[{"id":"base","label":"Base","x":22,"y":26},{"id":"latest","label":"Counters","x":50,"y":68},{"id":"delta","label":"Delta","x":78,"y":26}]}
+  frames={[
+    {"title":"Pin version 1","note":"The invoice export records 100 read units and 40 write units from version 1.","values":{"base":"100/40","latest":"100/40","delta":"pending"},"active":["base"]},
+    {"title":"Publish version 2","note":"Late read usage adds 10. A correction lowers writes by 10. The combined total is still 140.","values":{"base":"100/40","latest":"110/30","delta":"pending"},"active":["latest"]},
+    {"title":"Apply each delta once","note":"Version 1 stays pinned. Apply +10 read and −10 write once each. Retrying either export adds no units.","values":{"base":"v1 pinned","latest":"110/30","delta":"+10/−10"},"active":["base","delta"]}
+  ]}
+/>
+
+## API contract
+
+| Operation | Contract |
+| --- | --- |
+| `POST /v1/measurements` | Accept `eventId`, `accountId`, `meterId`, `occurredAt`, and `quantity`. Return `201` with a durable receipt on first acceptance and `200` with the same receipt on replay. Return `409` on changed payload under the same ID and `422` for invalid event time or units. A receipt confirms durability. Projection may still be pending. |
+| `POST /v1/corrections` | Accept a correction ID, original event reference, expected revision, and replacement quantity. Apply the same receipt and replay semantics. Return `409` on stale revision or unavailable original, with a distinct error code for each. The unavailable-original response allows the same correction ID to be retried after the original arrives. |
+| `GET /v1/usage?accountId=A&day=2026-06-01&version=1` | Return per-meter counters, snapshot state, and cut positions. An explicit version selects an immutable snapshot. Omitting it returns the newest published snapshot, or provisional counters and their processed positions if none has been published. |
+| `PUT /v1/invoice-exports/{runId}` | On an internal authenticated endpoint, accept the invoice scope and exact snapshot manifest. Return the saved export and delivery status on repeat. A changed manifest under the same run ID or overlapping base coverage returns `409`. |
+| `GET /v1/invoice-exports/{runId}` | Return the saved pin, effect IDs, and destination receipt status for reconciliation. |
+
+## Run the counter and export example
+
+This single-account, single-window Python model uses dictionaries to show the state transitions. It takes snapshots by copying counters and models a destination with an effect ledger. For this example the count and effect ledger update in one sequential call. The production design uses durable transactions, partition cuts, and an outbox so those guarantees survive crashes and concurrent writers.
+
+<CodeRunner language="python" code={`
+from collections import Counter
+from datetime import datetime, timezone
+
+
+def window(occurred_at):
+    return datetime.fromisoformat(occurred_at).astimezone(timezone.utc).date().isoformat()
+
+
+class Meter:
+    def __init__(self):
+        self.facts = {}
+        self.effective = {}
+        self.counters = Counter()
+        self.snapshots = {}
+
+    def record(self, event_id, meter, occurred_at, quantity, original=None):
+        fact = (meter, occurred_at, quantity, original)
+        if event_id in self.facts:
+            if self.facts[event_id] != fact:
+                raise ValueError("event ID reused with another payload")
+            return False
+
+        key = (window(occurred_at), meter)
+        previous = 0
+        root = event_id
+        if original is not None:
+            root, expected_revision = original
+            prior_key, previous, revision = self.effective[root]
+            if key != prior_key or revision != expected_revision:
+                raise ValueError("correction key or revision conflict")
+        else:
+            revision = 0
+        if quantity < 0:
+            raise ValueError("quantity must be nonnegative")
+
+        self.facts[event_id] = fact
+        self.effective[root] = (key, quantity, revision + 1)
+        self.counters[key] += quantity - previous
+        return True
+
+    def seal(self):
+        version = len(self.snapshots) + 1
+        self.snapshots[version] = dict(self.counters)
+        return version
+
+
+class Invoice:
+    def __init__(self, pinned_version):
+        self.pinned_version = pinned_version
+        self.applied_version = 0
+        self.units = Counter()
+        self.effects = {}
+        self.batches = {}
+
+    def export(self, version, snapshots):
+        if version not in self.batches:
+            if self.applied_version == 0 and version != self.pinned_version:
+                raise ValueError("first export must use the pinned version")
+            if version <= self.applied_version:
+                raise ValueError("target version must advance")
+            target = snapshots[version]
+            keys = sorted(target.keys() | self.units.keys())
+            self.batches[version] = tuple(
+                (key, target.get(key, 0) - self.units[key])
+                for key in keys
+                if target.get(key, 0) != self.units[key]
+            )
+
+        new_effects = {}
+        for key, delta in self.batches[version]:
+            effect_id = (version, key)  # Scoped to this invoice.
+            if effect_id not in self.effects:
+                self.effects[effect_id] = delta
+                self.units[key] += delta
+                new_effects[key] = delta
+        self.applied_version = max(version, self.applied_version)
+        return new_effects
+
+
+meter = Meter()
+day = "2026-06-01"
+at = day + "T23:59:00+00:00"
+reads, writes = (day, "read"), (day, "write")
+assert window("2026-06-02T00:00:00+00:00") == "2026-06-02"
+assert meter.record("R1", "read", at, 100)
+assert not meter.record("R1", "read", at, 100)
+assert meter.record("W1", "write", at, 40)
+v1 = meter.seal()
+invoice = Invoice(v1)
+
+assert meter.record("R2", "read", at, 10)  # Arrived after the close.
+assert meter.record("C1", "write", at, 30, original=("W1", 1))
+assert not meter.record("C1", "write", at, 30, original=("W1", 1))
+v2 = meter.seal()
+
+base = invoice.export(v1, meter.snapshots)
+adjustment = invoice.export(v2, meter.snapshots)
+assert base == {reads: 100, writes: 40}
+assert adjustment == {reads: 10, writes: -10}
+assert invoice.export(v1, meter.snapshots) == {}
+assert invoice.export(v2, meter.snapshots) == {}
+assert meter.snapshots[v1] == base
+assert invoice.units == {reads: 110, writes: 30}
+print("Pinned v1: read 100, write 40")
+print("v2 effects: read +10, write -10")
+print("Both exports replayed: zero new effects")
+`} />
+
+## Capacity and failure tradeoffs
+
+At 5,000 measurements/s on average and 25,000/s at peak, expect 432 million facts/day. At 300 bytes per fact, that's about 130 GB/day at one copy, 3.89 TB for 30 days, and 11.66 TB with three hot copies before indexes, receipts, and backups. Peak logical writes reach 7.5 MB/s. With 250,000 accounts and an average of eight active meters per day, an initial daily snapshot contains about two million counter rows. At 100 bytes per row, that's about 200 MB per version before storage overhead. Use immutable shard files and share unchanged files across manifests when revisions touch few shards.
+
+Raw durable facts support replay and explain individual corrections. Batch projection to reduce write amplification at the cost of provisional freshness. Partitioning by account keeps corrections local but concentrates a very large tenant's traffic. Split hot accounts by a stable, original-event-based bucket within the account if needed, route corrections to that same bucket, and merge bucket totals at the same manifest cut. Load-test skew and recovery throughput separately from average ingestion.
+
+| Failure | Detection and response |
+| --- | --- |
+| Source outbox backlog or clock skew | Track unpublished outbox age and event-versus-receipt drift. Hold the affected close when a known backlog threatens completeness. Route ambiguous timestamps for source reconciliation. A healthy watermark is an estimate of progress. |
+| Projector crash or stranded close | Resume from the committed offset, fence old workers, and reuse the stored close markers. Alert on lag, oldest pending close, and snapshot-versus-replay differences. |
+| Duplicate ID with conflicting content | Reject the conflicting delivery, preserve the first fact, and investigate producer identity generation. Apply verified changes through a correction event. |
+| Late event or correction after export | Publish a revised snapshot, compare each key to its confirmed exported units, and apply each signed adjustment with a stable effect ID. |
+| Sink times out or returns partial success | Keep the pinned batch pending. Reconcile receipts per effect and replay pending effects with the original IDs and payloads. If the destination's deduplication guarantee has expired, resolve the outcome before replay. |
+
+## Practice
+
+Version 1 exports 100 reads and 40 writes. Versions 2 and 3 arrive before the exporter has started any adjustments. Version 2 contains 110 reads and 30 writes. Version 3 contains 105 reads and 30 writes. Write the adjustment batch if the exporter skips directly to version 3. Then describe what changes if it already sent the version 2 batch and only the read effect is confirmed. Specify the baseline and effect IDs your recovery process uses.
+
+## Quiz
+
+<Quiz id="sd-design-a-usage-metering-service" tags={["usage-metering","event-time","idempotency"]} questions={[
+  {"type":"mcq","q":"An event occurs at 23:59 UTC and arrives at 00:04 UTC before its window closes. Where does it count?","options":["The day containing 23:59 UTC","The day containing 00:04 UTC","Both days"],"answer":0,"explain":"Event time assigns the window. Receipt time and the close cut determine which version first includes it."},
+  {"type":"mcq","q":"An export retry starts after a newer snapshot publishes. What should it send?","options":["The latest counters with the existing IDs","The pinned payload with the original effect IDs","The pinned payload with new effect IDs"],"answer":1,"explain":"The manifest freezes the inputs and the effect IDs let the destination deduplicate delivery."},
+  {"type":"mcq","q":"Confirmed exports total 100 reads and 40 writes. The target contains 110 reads and 30 writes. What adjustment goes out?","options":["Zero, because the totals agree","110 reads and 30 writes","Plus 10 reads and minus 10 writes"],"answer":2,"explain":"Compute differences per key against confirmed exported usage. A grand total can hide offsetting changes."}
+]} />
+
+## Further reading
+
+Stripe Billing Meters documents asynchronous aggregation, caller-supplied event identifiers, timestamp acceptance limits, and the distinction between accepting an event and including it on an invoice. [Stripe Billing Meters API guide](https://docs.stripe.com/billing/subscriptions/usage-based/recording-usage-api)
+
+Stripe also documents raw and pre-aggregated inputs, cancellation for events sent within the last 24 hours, and how cancellation leaves finalized invoices as issued. [Stripe meter configuration and corrections](https://docs.stripe.com/billing/subscriptions/usage-based/meters/configure#fix-incorrect-usage-data)
+
+AWS Marketplace documents hourly deduplication by product or license, customer, and dimension. For the same hourly key, retrying with a different quantity leaves the original billed quantity in place. [AWS Marketplace SaaS metering](https://docs.aws.amazon.com/marketplace/latest/userguide/metering-for-usage.html#configure-your-product-to-meter-usage)
+
+The two-hour grace period, close markers, snapshot versions, invoice manifests, and signed per-key effects are behaviors defined by this case study. A provider adapter needs to map its delivery and correction operations to the provider's documented semantics.

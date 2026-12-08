@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("314");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("315");
   });
 });
 
@@ -1819,6 +1819,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/game-theory-and-counting/xor-linear-basis/", [
       ["Build the basis from 6, 5, 3","The third input reduces to zero"],
       ["Maximize from offset 4","Take the bit-1 pivot and finish at 7"],
+    ], true],
+    ["/sd/billing-and-data-quality-case-studies/design-a-usage-metering-service/", [
+      ["Record one fact across a retry","Replay the receipt"],
+      ["Export only revised usage differences","Apply each delta once"],
     ], true],
   ];
 
