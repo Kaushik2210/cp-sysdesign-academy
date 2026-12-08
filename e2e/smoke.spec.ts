@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("309");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("310");
   });
 });
 
@@ -1799,6 +1799,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/game-theory-and-counting/kitamasa-recurrences/", [
       ["Turn the recurrence into a reduction rule","Reduce x³ to 3x − 2"],
       ["Use the bits of 5 to find the seed weights","Take the last bit and recover s[5] = 17"],
+    ], true],
+    ["/sd/platform-operations-case-studies/design-a-progressive-delivery-controller/", [
+      ["Advance on complete canary evidence","Authorize the 25% step with fresh evidence"],
+      ["Abort while an analysis callback is in flight","Confirm stable traffic and finish the abort"],
     ], true],
   ];
 

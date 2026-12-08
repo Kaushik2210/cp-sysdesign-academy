@@ -1,0 +1,275 @@
+---
+title: Design a Progressive Delivery Controller
+track: sd
+module: platform-operations-case-studies
+order: 1
+difficulty: hard
+estMinutes: 35
+prerequisites: []
+tags: [progressive-delivery, canary, reconciliation, rollback, observability]
+type: case-study
+problems: []
+furtherReading:
+  - title: "Argo Rollouts: Canary Deployment Strategy"
+    url: https://argo-rollouts.readthedocs.io/en/stable/features/canary/
+  - title: "Argo Rollouts: Analysis and Progressive Delivery"
+    url: https://argo-rollouts.readthedocs.io/en/stable/features/analysis/
+  - title: "Argo Rollouts: Basic Usage"
+    url: https://argo-rollouts.readthedocs.io/en/stable/getting-started/
+  - title: "Argo Rollouts: Rollback Window"
+    url: https://argo-rollouts.readthedocs.io/en/stable/features/rollback/
+---
+
+## Problem and guarantees
+
+Deploy a new version of a stateless HTTP service to 5% and then 25% of traffic. At each step, the controller waits for the traffic change to take effect and measures the candidate before proceeding. After both gates pass, route 100% to the candidate and record it as stable once the router confirms the change. Operators can pause measurement, resume it with fresh evidence, or abort an update. Keep the previous stable cohort ready for full traffic through cutover and retain its immutable revision for recovery.
+
+Give each accepted release a monotonically increasing generation scoped to an immutable rollout ID. A generation binds a candidate artifact digest, the stable digest at release start, and a policy snapshot. Retries of the same submission reuse the generation. A rollback submitted after promotion creates a new generation even when its artifact digest appeared before. Keep at most one active generation per rollout and return a conflict for a new release until the active one reaches a terminal state.
+
+A start response acknowledges committed intent. Status exposes both desired and confirmed routing. Measure an abort objective from accepted command to confirmed stable routing, for example p99 within 30 seconds while the datastore, router, and stable cohort are healthy. Routing cannot converge during a router outage. Report the elapsed time and observed traffic explicitly.
+
+## Reconcile desired and observed state
+
+<Diagram kind="mermaid" caption="Each traffic transition waits for confirmation of the current route intent." code={`stateDiagram-v2
+  [*] --> Preparing
+  Preparing --> Routing: candidate ready
+  Routing --> Measuring: current route confirmed
+  Measuring --> Routing: first gate passes
+  Measuring --> Promoting: final gate passes
+  Measuring --> Paused: operator pause or evidence budget expires
+  Paused --> Measuring: resume with a fresh window
+  Promoting --> Succeeded: cutover confirmed
+  Preparing --> Aborting: abort
+  Routing --> Aborting: abort
+  Measuring --> Aborting: failed gate or abort
+  Paused --> Aborting: abort
+  Promoting --> Aborting: abort wins before success commits
+  Aborting --> Aborted: stable route confirmed
+  Succeeded --> [*]
+  Aborted --> [*]`} />
+
+The reconciler consumes queue hints and periodically scans due rows to recover lost wakeups. On each run it reads the current rollout row and observations, evaluates one transition, and commits it with a compare-and-swap on the row version. The transaction also records any next action in an outbox. After a crash, another worker can reconstruct the next action from the durable state. Partition the queue by rollout ID and use leases to limit duplicate work. The compare-and-swap settles races between workers and operator commands.
+
+Assign each route intent a monotonically increasing route epoch within the rollout. An outbox worker sends the complete desired routing snapshot with that epoch. The router or its controlling adapter persists the highest accepted epoch and rejects older writes at the point where route state is mutated, including deferred writes from an earlier worker. Repeating an epoch with identical content is idempotent. A readback counts as confirmation only when the matching epoch and expected weights are effective across the serving scope. A router API that only supports blind asynchronous writes cannot provide this fence without additional coordination at the mutation boundary.
+
+Entering `Aborting` invalidates the analysis and commits a higher-epoch intent for 100% traffic to the stable cohort. Keep retrying it with bounded backoff and alert on the recovery deadline. Drain the candidate after stable routing is confirmed. If promotion and abort race, their transactions serialize. An accepted abort prevents the older route acknowledgement from recording success. If success has already committed, the operator can request a rollback to the retained revision. Recovery assumes data compatibility with the target revision. Reverting traffic leaves database writes and external effects in place.
+
+## Metric windows and sample thresholds
+
+Start each event-time window after the route is confirmed and a 30-second settling period ends. Bind the query to the generation, step, immutable window bounds, and expected revision labels. Select canary and stable cohorts from the same region and interval. Wait for the provider's completeness watermark through the end of the half-open interval, for example `[12:00:30, 12:02:30)`. Treat malformed counters, missing series, excessive ingest lag, and invalid cohort labels as unavailable evidence. Allow a bounded query deadline and show the operator the specific cause.
+
+For this exercise, use two-minute windows and require at least 500 eligible requests for **each** cohort. Count terminal HTTP responses, including 5xx, under one consistent attribution rule. Given complete counts, fail if the canary 5xx fraction exceeds 2% or exceeds the stable 5xx fraction by more than one percentage point. Equality passes. The thresholds are this service's example policy. Calibrate thresholds, cohort selection, and evaluation frequency against baseline variance, traffic mix, SLOs, and the cost of a bad promotion. The minimum sample count alone gives no statistical confidence guarantee. Include other service-specific signals where they matter, such as latency, saturation, and business outcomes.
+
+On a transport timeout where the result may still arrive, redeliver or poll using the same analysis key. On a declared attempt failure, advance the attempt number before retrying the same window. On a complete window with insufficient requests, advance the attempt and schedule a new, disjoint window at the same weight. Allow up to three scheduled windows or ten minutes per measuring step, whichever comes first. Bound provider retries within each window's deadline. If the evidence budget expires, persist a pause reason. An operator may also pause a measuring rollout. A paused rollout holds the confirmed weight and invalidates the active analysis. Resume starts a new evidence budget at the same weight and records the operator's decision. Limit the time operators can leave exposure unresolved through alerting and an explicit abort decision. An independent incident monitor can request abort while analysis is paused.
+
+Accept a metric result only in `Measuring` when its rollout ID, generation, step, and attempt match the active analysis. That key binds the exact window and cohort selection. Require the result to match that stored query and validate its watermark and counts. Consume a result and change state in the same transaction so duplicates cannot advance a second step. A retry that replaces an attempt, manual pause, and abort all invalidate old callbacks, even if workers cannot cancel the underlying queries.
+
+<ConceptWalkthrough title="Advance on complete canary evidence" nodes={[
+  { id: "router", label: "Routing", x: 22, y: 30 },
+  { id: "window", label: "Evidence", x: 78, y: 30 },
+  { id: "step", label: "Decision", x: 50, y: 70 },
+]} frames={[
+  { title: "Confirm the 5% route", note: "Wait for the current route epoch and the settling period before opening the window.", active: ["router", "window"], values: { router: "5% effective", window: "wait" }, edges: [{ from: "router", to: "window" }] },
+  { title: "Hold at 5% on sparse evidence", note: "The completed window has 499 canary requests. Schedule a new disjoint window with a new attempt number.", active: ["window", "step"], values: { window: "499 canary", step: "hold 5%" }, edges: [{ from: "window", to: "step" }] },
+  { title: "Authorize the 25% step with fresh evidence", note: "The new window has 500 requests per cohort and 10 canary versus 5 stable errors. Both thresholds are met at equality. Confirm the 25% route before measuring it.", active: ["window", "step"], values: { window: "2% / 1%", step: "request 25%" }, edges: [{ from: "window", to: "step" }] },
+]} />
+
+<ConceptWalkthrough title="Abort while an analysis callback is in flight" nodes={[
+  { id: "analysis", label: "Analysis", x: 22, y: 28 },
+  { id: "controller", label: "Controller", x: 78, y: 28 },
+  { id: "router", label: "Router", x: 78, y: 70 },
+]} frames={[
+  { title: "Generation 41 is measuring at 25%", note: "The active attempt has an outstanding query against the two revision cohorts.", active: ["analysis", "controller"], values: { analysis: "gen 41", controller: "measuring" }, edges: [{ from: "controller", to: "analysis" }] },
+  { title: "Abort invalidates the attempt", note: "The abort commits a newer route epoch for stable-only traffic. A successful result from the invalidated attempt arrives and is discarded.", active: ["analysis", "controller", "router"], values: { analysis: "late success", controller: "aborting", router: "drain" }, edges: [{ from: "analysis", to: "controller" }, { from: "controller", to: "router" }] },
+  { title: "Confirm stable traffic and finish the abort", note: "The router confirms the stable-only epoch. Record Aborted and drain the candidate. A subsequent generation has its own analysis keys.", active: ["controller", "router"], values: { controller: "aborted", router: "stable" }, edges: [{ from: "router", to: "controller" }] },
+]} />
+
+## API and durable schema
+
+| Operation | Contract |
+| --- | --- |
+| `POST /v1/rollouts/{id}/releases` | Accept an artifact digest, policy version, expected current generation, and idempotency key. Return 202 and the allocated generation. A retained digest can be the rollback target. This design applies the regular gates to that release. |
+| `GET /v1/rollouts/{id}` | Return generation, phase, step, pause reason, stable and candidate digests, desired and confirmed route epochs and weights, last result, and next deadline. |
+| `POST /v1/rollouts/{id}/commands` | Accept pause, resume, or abort with expected generation, expected row version, and idempotency key. Require an authorized operator and record actor and reason. Return 409 for stale preconditions or an invalid transition. Pause is available while measuring, resume while paused, and abort during an active update. |
+| `POST /internal/v1/analysis-results` | Authenticate the analysis worker. Accept the analysis key, window bounds, cohort counts and watermark or a typed failure. Acknowledge ignored duplicates and superseded callbacks so retries stop. |
+
+Look up an existing idempotency record before evaluating freshness preconditions. Scope it to rollout, actor and operation, and bind it to the original payload. A retry after a lost response returns the original result. Serialize new submissions and operator commands with the rollout row. Record their audit entries in the same transaction.
+
+| Table and key | Contents |
+| --- | --- |
+| `rollout(rollout_id)` | Tenant and service scope, active generation, row version, stable digest, route epoch, desired route, confirmed route and confirmation time. |
+| `release(rollout_id, generation)` | Immutable candidate and starting stable digests and policy snapshot. Mutable phase, step, active attempt, pause reason and next deadline. |
+| `analysis(rollout_id, generation, step, attempt)` | Window bounds, query parameters, deadline, completeness watermark, cohort counts, and outcome. Index due active work by deadline. |
+| `outbox(action_id)` | Unique logical action key, payload, dispatch state, retry deadline and attempt count. Route actions are keyed by rollout and epoch. Analysis actions use the analysis key. |
+| `command_receipt(rollout_id, actor, operation, idempotency_key)` and `audit(event_id)` | Request digest and recorded response for replay. Actor, reason, generation, row version, timestamp, and transition for investigation. |
+
+## Sizing and alternatives
+
+| Planning input | Implication |
+| --- | --- |
+| 10,000 managed services, 600 measuring at peak | One completed window query per rollout every 120 seconds is 5 queries/s steady state at that concurrency if a query returns both cohorts. If 600 timers align within 10 seconds, plan for 60 queries/s before retries. Spread allowed scheduling times and cap per-provider concurrency. |
+| 600 active rollouts scanned every 15 seconds | About 40 baseline evaluations/s. Event-driven wakeups speed up progress and abort. Index due work and reserve dispatch capacity for abort actions when metric work backs up. |
+| 2,000 releases/day, 10 persisted analysis attempts per release, 1 KB per attempt | About 20 MB/day of analysis rows or 600 MB for 30 days, before indexes, replication, and audit or outbox storage. Store aggregate evidence and a query reference. |
+| 50 eligible requests/s at an effective 5% canary share | Expect about 300 canary requests in two minutes under uniform traffic. Accumulating 500 at that rate takes about 200 seconds. Tune the window or pause policy for quiet services and measure actual routed and eligible counts. |
+
+A durable workflow engine can supply timers and retry history. Its activities still need fencing and idempotency at the router. A reconciler with a relational store and periodic repair is compact when the main activity is converging on external state. A rolling deployment with readiness probes costs less and suits changes whose health can be evaluated per replica. Blue-green cutover keeps a separate candidate environment and can simplify switching back, at the cost of duplicate capacity and a larger traffic shift at cutover. Weighted canaries trade longer release time and instrumentation work for incremental exposure.
+
+## Incident drills
+
+| Incident | What to look for and how to recover |
+| --- | --- |
+| Metric provider times out and later returns success | Compare the callback key with the active analysis. If the controller replaced the attempt, ignore the result. Check ingest lag, request pressure, and missing labels. Alert and pause when the evidence budget expires. |
+| Worker loses the router response during abort | Read back the epoch and effective weights. Replay the same intent if necessary and leave the rollout in `Aborting` until confirmed. Escalate on elapsed recovery time and inspect stable capacity before draining the candidate. |
+| Candidate 5xx rises during promotion | Before success commits, an abort can restore the starting stable cohort with a newer route epoch. After success, submit a rollback generation. Inspect data compatibility and monitor the revision serving requests during convergence. |
+| Reconciler restarts with a queue backlog | Rebuild due work from persisted state, prioritizing aborts. Inspect oldest outbox age, route drift, and last successful reconciliation. Compare the durable route intent with effective routing before closing the incident. |
+
+Track time in phase, route convergence and abort latency, retry and stale-result counts, missing and sparse evidence, observed weights, and full stable capacity. Correlate events by rollout, generation, route epoch, and analysis key.
+
+## Python model
+
+The runner starts just after 5% routing is confirmed. It models two analysis steps, route confirmations as events, and single-rollout state transitions. Each call is atomic in this fixture. Treat counts as already attributed and complete. Production scheduling, storage, and router fencing are described above. The runner checks exact integer comparisons at the rate thresholds and uses fixed expected state snapshots for callback and operator sequences.
+
+<CodeRunner language="python" code={`from dataclasses import dataclass, replace
+
+
+@dataclass(frozen=True)
+class Rollout:
+    generation: int
+    phase: str = "Measuring"
+    step: int = 0
+    attempt: int = 1
+    epoch: int = 1
+
+    @property
+    def analysis_key(self):
+        return self.generation, self.step, self.attempt
+
+
+def gate(canary_n, canary_bad, stable_n, stable_bad):
+    if min(canary_n, stable_n) < 500:
+        return "sparse"
+    above_absolute = 100 * canary_bad > 2 * canary_n
+    above_delta = (
+        100 * (canary_bad * stable_n - stable_bad * canary_n)
+        > canary_n * stable_n
+    )
+    return "fail" if above_absolute or above_delta else "pass"
+
+
+def abort(state):
+    if state.phase in ("Routing", "Measuring", "Paused", "Promoting"):
+        return replace(state, phase="Aborting", epoch=state.epoch + 1)
+    return state
+
+
+def pause(state):
+    if state.phase == "Measuring":
+        return replace(state, phase="Paused")
+    return state
+
+
+def resume(state):
+    if state.phase == "Paused":
+        return replace(state, phase="Measuring", attempt=state.attempt + 1)
+    return state
+
+
+def analysis(state, key, counts):
+    if state.phase != "Measuring" or key != state.analysis_key:
+        return state
+    # None represents a declared provider failure, after transport retries.
+    outcome = "retry" if counts is None else gate(*counts)
+    if outcome in ("retry", "sparse"):
+        return replace(state, attempt=state.attempt + 1)
+    if outcome == "fail":
+        return abort(state)
+    if state.step == 0:
+        return replace(state, phase="Routing", step=1, attempt=1,
+                       epoch=state.epoch + 1)
+    return replace(state, phase="Promoting", epoch=state.epoch + 1)
+
+
+def confirmed(state, generation, epoch):
+    if (generation, epoch) != (state.generation, state.epoch):
+        return state
+    next_phase = {"Routing": "Measuring", "Promoting": "Succeeded",
+                  "Aborting": "Aborted"}.get(state.phase)
+    return replace(state, phase=next_phase) if next_phase else state
+
+
+def snapshot(state):
+    return state.generation, state.phase, state.step, state.attempt, state.epoch
+
+
+# Hand-computed cases include exact equality and unequal denominators.
+healthy = (500, 10, 500, 5)
+assert gate(*healthy) == "pass"              # 2% vs 1%
+assert gate(500, 11, 500, 10) == "fail"     # 2.2% vs 2%, absolute only
+assert gate(600, 11, 1000, 8) == "fail"     # 1.833...% vs 0.8%, delta only
+assert gate(499, 0, 500, 0) == "sparse"
+assert gate(500, 0, 499, 0) == "sparse"
+
+s = Rollout(41, epoch=100)
+s = analysis(s, (41, 0, 1), None)
+assert snapshot(s) == (41, "Measuring", 0, 2, 100)
+assert analysis(s, (41, 0, 1), healthy) == s
+s = analysis(s, (41, 0, 2), (499, 0, 500, 0))
+assert snapshot(s) == (41, "Measuring", 0, 3, 100)
+s = pause(s)
+assert snapshot(s) == (41, "Paused", 0, 3, 100)
+assert analysis(s, (41, 0, 3), healthy) == s
+s = resume(s)
+assert snapshot(s) == (41, "Measuring", 0, 4, 100)
+assert analysis(s, (41, 0, 3), healthy) == s
+s = analysis(s, (41, 0, 4), healthy)
+assert snapshot(s) == (41, "Routing", 1, 1, 101)
+assert analysis(s, (41, 1, 1), healthy) == s
+assert confirmed(s, 41, 100) == s
+s = confirmed(s, 41, 101)
+assert snapshot(s) == (41, "Measuring", 1, 1, 101)
+assert analysis(s, (41, 0, 4), healthy) == s
+
+cutover = analysis(s, (41, 1, 1), healthy)
+assert snapshot(cutover) == (41, "Promoting", 1, 1, 102)
+assert snapshot(confirmed(cutover, 41, 102)) == (41, "Succeeded", 1, 1, 102)
+
+stop = abort(cutover)
+assert snapshot(stop) == (41, "Aborting", 1, 1, 103)
+assert abort(stop) == stop
+assert confirmed(stop, 41, 102) == stop
+assert analysis(stop, (41, 1, 1), healthy) == stop
+assert snapshot(confirmed(stop, 41, 103)) == (41, "Aborted", 1, 1, 103)
+
+failed = analysis(s, (41, 1, 1), (600, 11, 1000, 8))
+assert snapshot(failed) == (41, "Aborting", 1, 1, 102)
+next_release = Rollout(42, epoch=104)  # A new release after the abort is confirmed.
+assert analysis(next_release, (41, 0, 1), healthy) == next_release
+assert confirmed(next_release, 41, 104) == next_release
+assert snapshot(analysis(next_release, (42, 0, 1), healthy)) == (
+    42, "Routing", 1, 1, 105
+)
+
+print("Metric boundaries and sample floors passed")
+print("Retries, pause, resume, and step fencing passed")
+print("Promotion, abort, and generation fencing passed")`} />
+
+## Practice
+
+1. At 12:00:00 the router confirms 5%. The ingestion watermark reaches 12:02:12 when the query first runs. At 12:03:00 it reaches 12:02:30 and the canary count is 499. Trace readiness, sample eligibility, and the next window. What evidence should appear in the status?
+2. An abort commits with epoch 57 while a promotion write for epoch 56 is delayed. Draw two sequences, one with fencing at mutation and one with a check only at dispatch. Identify the conditions for declaring recovery complete.
+3. Extend the runner with a bounded attempt budget. Exhaust it during a sparse window, verify a late callback leaves the rollout paused, and choose what budget a deliberate resume should receive.
+
+## Quiz
+
+<Quiz id="sd-platform-operations-progressive-delivery-controller" tags={["canary", "reconciliation", "rollback"]} questions={[
+  { type: "mcq", q: "A complete window has zero 5xx responses and 499 canary requests. What does the example policy do?", options: ["Advance to the next weight", "Hold and schedule a fresh window within the evidence budget", "Abort due to the error rate"], answer: 1, explain: "Both cohorts need at least 500 requests before the rate gates can decide." },
+  { type: "mcq", q: "Why does the router need to fence writes at the mutation boundary?", options: ["To make the provider ingest metrics faster", "To free the stable cohort at the first pause", "To stop a delayed promotion from overwriting newer stable-only routing"], answer: 2, explain: "Discarding an old acknowledgement cannot undo a route mutation that already took effect." },
+  { type: "mcq", q: "Generation 42 deploys a digest previously used by generation 40. Which analysis result is eligible?", options: ["One that matches the active generation 42 query and its window", "Any recent result for that digest", "The latest passing result from generation 40"], answer: 0, explain: "The current generation, step, attempt and window identify evidence for this release." },
+  { type: "mcq", q: "The abort command returns 202. When can status say Aborted?", options: ["As soon as the command is queued", "When the stable-only route for the abort epoch is confirmed", "When the analysis provider stops sending callbacks"], answer: 1, explain: "Aborted describes confirmed traffic recovery for the recorded intent." },
+]} />
+
+## Primary sources
+
+- Argo Rollouts documents ordered canary steps, including configured traffic weights, timed pauses, and indefinite pauses. With a traffic-routing integration it supports finer traffic control than replica ratios alone. [Argo Rollouts Canary Deployment Strategy](https://argo-rollouts.readthedocs.io/en/stable/features/canary/).
+- Argo Rollouts documents inline and background analysis, conditions and limits, and inconclusive runs that pause a rollout. The sample floors and fixed windows in this lesson belong to the example policy. [Argo Rollouts Analysis](https://argo-rollouts.readthedocs.io/en/stable/features/analysis/).
+- The basic usage guide demonstrates aborting to the stable version while the desired version still differs. It then reapplies the stable spec to restore the desired state. Argo also documents a configurable rollback window for fast-tracking qualifying revisions. [Argo Rollouts Basic Usage](https://argo-rollouts.readthedocs.io/en/stable/getting-started/#4-aborting-a-rollout), [Argo Rollouts Rollback Window](https://argo-rollouts.readthedocs.io/en/stable/features/rollback/).
