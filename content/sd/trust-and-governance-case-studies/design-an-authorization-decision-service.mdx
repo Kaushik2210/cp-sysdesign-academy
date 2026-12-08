@@ -1,0 +1,213 @@
+---
+title: Design an Authorization Decision Service
+track: sd
+module: trust-and-governance-case-studies
+order: 1
+difficulty: hard
+estMinutes: 35
+prerequisites: []
+tags: [authorization, rebac, acl, snapshots, zanzibar]
+type: case-study
+problems: []
+furtherReading:
+  - title: "Pang et al., Zanzibar: Google's Consistent, Global Authorization System (USENIX ATC 2019)"
+    url: https://www.usenix.org/system/files/atc19-pang.pdf
+---
+
+## Problem and guarantees
+
+Design a shared authorization service for a multi-tenant document platform. It answers whether an authenticated user may view a document. Owners manage sharing, and groups can contain users or other groups. The document service enforces the result at the point where it releases bytes. It derives the user from verified identity, binds the tenant and document to the requested version, and sends that version's freshness token. The authorization service authenticates the calling workload and checks its delegated scope.
+
+A successful check proves a decision at one committed ACL snapshot. New document versions carry a minimum ACL revision that includes causally prior revocations. Ordinary reads can use bounded staleness for older versions. For a read that starts after an acknowledged revocation and must observe it even on old versions, require a linearizable revision barrier at check start. A delivery already authorized before a concurrent revocation may finish. A product that needs to stop in-flight transfers needs a fence at delivery time as well.
+
+## Tuples and the evaluation snapshot
+
+Store tuples as `(tenant, object, relation, subject)`. The subject is either a user or a userset such as `group:team#member`. For example, `doc:plan#viewer@group:team#member` lets members qualify for the viewer branch. A group tuple such as `group:team#member@group:eng#member` delegates membership to another group. For this document class, the policy is:
+
+`can_view = (owner ∪ viewer) ∩ cleared`
+
+Even an owner needs clearance. Validate object and subject types, permitted relations, and tenant equality on every write. Authorize ACL changes against the pre-write state and commit the authorization preconditions with the mutation. In particular, a requester cannot authorize a write using the grant it is trying to create. Record the authenticated actor, request ID, and commit revision in the audit log.
+
+Partition by tenant, then shard by object within large tenants. Index MVCC tuples by tenant, object, and relation, with the subject in the key. Multi-object ACL writes in a tenant commit atomically at one revision. The coordinator chooses one readable revision `s` across every shard the check can touch and pins the policy version visible there. Each subrequest carries that same pair, including nested group traversal. A replica can serve `s` once its applied-through watermark certifies that all commits through `s` are visible and the history is still retained. Merge resolved Boolean branches with union and intersection. A true branch settles a union, and a false branch settles an intersection. If an unresolved branch could change the outcome, treat a budget or storage failure as indeterminate.
+
+At revision 40, Imani is cleared but outside the engineering group. Revision 41 atomically adds Imani to engineering and removes clearance. Team includes engineering, and team is a viewer of the plan. Both committed snapshots deny Imani. Combining membership from 41 with clearance from 40 would manufacture an allow.
+
+<ConceptWalkthrough title="Evaluate both branches at one revision" nodes={[
+  { id: "viewer", label: "Viewer via team", x: 24, y: 29 },
+  { id: "clear", label: "Clearance", x: 76, y: 29 },
+  { id: "check", label: "Can view?", x: 50, y: 67 },
+]} frames={[
+  { title: "Revision 40 has clearance only", note: "Imani is cleared. The viewer branch follows team to engineering, where Imani is absent. Imani is also outside the owner branch.", active: ["viewer", "clear", "check"], values: { viewer: "absent at 40", clear: "yes at 40", check: "deny" }, edges: [{ from: "viewer", to: "check" }, { from: "clear", to: "check" }] },
+  { title: "Revision 41 flips both inputs", note: "One commit adds Imani to engineering and removes clearance. Team now includes Imani, so the union succeeds. The clearance intersection fails.", active: ["viewer", "clear", "check"], values: { viewer: "yes at 41", clear: "absent at 41", check: "deny" }, edges: [{ from: "viewer", to: "check" }, { from: "clear", to: "check" }] },
+  { title: "Both committed snapshots deny Imani", note: "Membership at 41 and clearance at 40 would allow. Pin the same revision throughout the check so that combination is impossible.", active: ["viewer", "clear", "check"], values: { viewer: "same revision", clear: "same revision", check: "deny at 40 or 41" }, edges: [{ from: "viewer", to: "check" }, { from: "clear", to: "check" }] },
+]} />
+
+## API and request path
+
+| Endpoint | Contract |
+| --- | --- |
+| `POST /v1/check` | Accept tenant, authenticated subject context, resource, action, and optional minimum revision token. Return allow or deny and the evaluated revision token. Use a bounded-staleness floor plus any supplied floor, or acquire a linearizable floor for strict reads. Return a retryable error if a qualifying snapshot is unavailable by the deadline. |
+| `POST /v1/relationships:write` | Apply a typed batch of grants and revocations within one tenant, with preconditions and an idempotency key bound to caller and payload. Return the committed revision token. Conflicting preconditions return 409. Replay after a lost response returns the initial commit token. |
+| `POST /v1/check-for-publication` | Check the publisher's edit permission at a fresh, linearizable snapshot after observing any predecessor ACL writes. Accept a predecessor token when the workflow has one. Return the checked revision token on allow. The document service stores it atomically with the immutable version pointer. |
+
+Revision tokens are opaque, integrity-protected, and scoped to the tenant and revision domain. Reject malformed or out-of-scope tokens. A valid token is a freshness bound and carries no authority. The document service uses the stored token and raises the minimum if the request carries a higher trusted bound. For strict reads the linearizable floor also participates in that maximum.
+
+<Diagram kind="mermaid" caption="The document service gates delivery on an authorization check for the selected version." code={`flowchart LR
+  W["ACL writer"] -->|validated tuple batch| A["Authorization service"]
+  D["Document service"] -->|check with version floor| A
+  A -->|pinned revision and policy| C["Decision and subproblem cache"]
+  A -->|snapshot reads| T["Replicated MVCC tuple store"]
+  A -->|outcome and checked revision| D
+  D -->|version pointer and floor| V["Version metadata"]
+  D -->|fetch exact version after allow| B["Private blob store"]`} />
+
+## Revocation, publication, and caching
+
+At revision 50, Ren has a direct viewer grant and clearance. An admin removes Ren's only viewer path at 51. After the revocation is acknowledged, a publisher gets an edit check at 51 or later and publishes version 2 with that revision floor. Stage the blob privately and commit its immutable pointer and token together. On read, resolve that pair, authorize it, then fetch exactly that blob. If the current pointer changes during the check, serve the pinned version where allowed by the endpoint contract, or restart against the new pointer. Reusing the check for a different version would lose the freshness guarantee.
+
+This ordering must be real: the workflow waits for the revocation acknowledgment or propagates its revision token into the publication check. A revocation ordered after the publication check can fall outside the published floor. If the requirement is to include every revocation acknowledged before the pointer becomes visible, serialize publication visibility and ACL edits in the relevant domain or use a shared transactional fence. Independently, strict reads take the current barrier before evaluating.
+
+Select `s` before consulting the cache. Key complete decisions by tenant, user, resource, action, policy version, and exact selected revision, plus any decision-relevant context if policies gain contextual inputs. Cache only resolved allow and deny outcomes. A cached result at 50 cannot serve a check pinned to 51, even when a TTL is still running. Apply the same scope and revision rule to cached subproblems. Evict by TTL or size for memory control. Use change notifications to warm or evict entries, with correctness derived from the snapshot key and permitted freshness window.
+
+<ConceptWalkthrough title="Carry the revocation into publication" nodes={[
+  { id: "acl", label: "ACL log", x: 23, y: 27 },
+  { id: "version", label: "Version 2", x: 77, y: 27 },
+  { id: "cache", label: "Decision cache", x: 23, y: 66 },
+  { id: "read", label: "Read gate", x: 77, y: 66 },
+]} frames={[
+  { title: "Revision 50 allows Ren", note: "Ren has viewer and clearance. A check at 50 caches an allow.", active: ["acl", "cache"], values: { acl: "grant at 50", cache: "allow at 50" }, edges: [{ from: "acl", to: "cache" }] },
+  { title: "Publish with a floor of 51", note: "The revoke commits at 51. The publisher's fresh check sees 51, and the version pointer and its floor become visible together.", active: ["acl", "version"], values: { acl: "revoked at 51", version: "floor 51" }, edges: [{ from: "acl", to: "version" }] },
+  { title: "Reject the cached allow and deny Ren", note: "The reader requires at least 51. The allow at 50 is ineligible, and the check at 51 denies. While only revision 50 is readable, the service withholds the bytes and returns a retryable error.", active: ["version", "cache", "read"], values: { version: "floor 51", cache: "50 too old", read: "deny at 51" }, edges: [{ from: "version", to: "read" }, { from: "cache", to: "read" }] },
+]} />
+
+## Python model
+
+The demo covers one tenant and a fixed policy on one document. It uses tiny, immutable, in-memory ACL snapshots and finite acyclic usersets. It exercises direct grants, two-hop membership, union, intersection, snapshot selection, and revision-keyed caching. Its revision integers represent trusted floors. Authentication, policy rollouts, mutation validation, distributed replica watermarks, and publication storage are outside the simulation.
+
+<CodeRunner language="python" code={`from itertools import product
+
+DOC = "doc:plan"
+TEAM = ("group:team", "member")
+ENG = ("group:eng", "member")
+IMANI = "user:imani"
+REN = "user:ren"
+
+
+def contains(tuples, key, user):
+    obj, relation = key
+    for row_obj, row_relation, subject in tuples:
+        if (row_obj, row_relation) != (obj, relation):
+            continue
+        if isinstance(subject, tuple):
+            if contains(tuples, subject, user):
+                return True
+        elif subject == user:
+            return True
+    return False
+
+
+def can_view(tuples, user):
+    owner = contains(tuples, (DOC, "owner"), user)
+    viewer = contains(tuples, (DOC, "viewer"), user)
+    cleared = contains(tuples, (DOC, "cleared"), user)
+    return (owner or viewer) and cleared
+
+
+def check(history, readable_through, floor, user, cache):
+    # The fixture holds only complete, retained snapshots.
+    eligible = [r for r in history if floor <= r <= readable_through]
+    if not eligible:
+        return "unavailable", None
+    revision = max(eligible)
+    key = (user, DOC, "view", revision)  # Fixed tenant and policy.
+    if key not in cache:
+        cache[key] = can_view(history[revision], user)
+    return ("allow" if cache[key] else "deny"), revision
+
+
+edges = [
+    (DOC, "owner", IMANI),
+    (DOC, "viewer", IMANI),
+    (DOC, "viewer", TEAM),
+    (*TEAM, ENG),
+    (*ENG, IMANI),
+    (DOC, "cleared", IMANI),
+]
+for flags in product((False, True), repeat=len(edges)):
+    rows = frozenset(edge for edge, present in zip(edges, flags) if present)
+    owner, direct, viewer_to_team, team_to_eng, eng_to_user, cleared = flags
+    chain = viewer_to_team and team_to_eng and eng_to_user
+    assert can_view(rows, IMANI) == ((owner or direct or chain) and cleared)
+
+r40 = frozenset({edges[2], edges[3], edges[5]})
+r41 = (r40 - {edges[5]}) | {edges[4]}
+r50 = frozenset({(DOC, "viewer", REN), (DOC, "cleared", REN)})
+r51 = r50 - {(DOC, "viewer", REN)}
+history = {40: r40, 41: r41, 50: r50, 51: r51}
+cache = {}
+
+assert check(history, 40, 40, IMANI, cache) == ("deny", 40)
+assert check(history, 41, 40, IMANI, cache) == ("deny", 41)
+assert contains(r41, (DOC, "viewer"), IMANI)
+assert contains(r40, (DOC, "cleared"), IMANI)
+
+assert check(history, 50, 50, REN, cache) == ("allow", 50)
+assert check(history, 50, 51, REN, cache) == ("unavailable", None)
+assert check(history, 51, 51, REN, cache) == ("deny", 51)
+assert check(history, 51, 51, REN, cache) == ("deny", 51)
+assert cache[(REN, DOC, "view", 50)] is True
+assert cache[(REN, DOC, "view", 51)] is False
+
+print("64 tuple combinations passed")
+print("Imani: deny at both 40 and 41")
+print("Ren: allow at 50, unavailable below floor 51, deny at 51")`} />
+
+The exhaustive test toggles six tuples. The expected result comes from the independent presence flags for the direct grants, all three links in the nested path, and clearance. The revision tests also show that a higher eligible snapshot can satisfy a lower floor, and that a cache can safely hold decisions from both sides of a revocation.
+
+## Capacity and tradeoffs
+
+Use these planning assumptions, then measure the distribution of graph depth and group width under production-shaped load.
+
+| Input | Implication |
+| --- | --- |
+| 1 billion live tuples at 120 bytes each | About 120 GB raw or 360 GB for three copies, before indexes, MVCC history, audit records, and backups. |
+| 100,000 peak checks/s and 2,000 tuple mutations/s | Reads dominate. At 120 bytes per mutation, the unreplicated mutation stream is roughly 240 KB/s before metadata. With 24 hours of peak churn, that is about 21 GB of raw mutation payload. |
+| 80% exact-snapshot decision cache hit rate and 6 tuple lookups per miss on average | Roughly 120,000 logical tuple lookups/s before subproblem caching. Plan for 600,000/s at the same average fan-out with a cold cache. Measure cache reuse by freshness mode and size for bursts and skew. |
+| 25 ms p95 decision target for ordinary reads | Budget 5 ms for ingress and response and 20 ms for snapshot selection and evaluation. Track strict checks separately and measure cross-region fallback and tail fan-out. |
+
+| Choice | Benefit and cost |
+| --- | --- |
+| Bounded-staleness snapshots versus linearizable floors | Bounded staleness improves local reads and reuse. Linearizable floors observe acknowledged edits at check start and cost coordination. Both honor content floors. |
+| Traverse normalized tuples versus materialize group closure | Traversal keeps mutations cheap but can make popular or wide groups expensive. Materialization accelerates reads at the cost of write amplification and a revision-aware build. Use a materialized result only when it is complete for the selected revision, or fall back to the primary tuples. |
+| Parallel versus serial branch evaluation | Parallel reads reduce tail latency on independent required branches and increase load. Batch reads by shard, share repeated subproblems within a check, and cancel work once the result is determined. |
+
+## Failures and recovery
+
+| Failure | Handling |
+| --- | --- |
+| Replica lags behind a required revision | Route to a replica that can serve the pinned snapshot, wait within deadline, or return unavailable. If it is necessary to choose a new snapshot, restart the whole evaluation. |
+| Wide group, cycle, or deadline exhaustion | Bound nodes, edges, recursion depth, and wall time. This design rejects cycle-creating group writes using transactional validation and detects cycles defensively at evaluation. Return indeterminate if a failed branch can change the outcome. |
+| Cold cache or hot shared group | Coalesce identical in-flight subproblems by snapshot and scope. Limit per-tenant fan-out and retry budgets. Track work per check and storage load by shard. |
+| Write times out after committing | Replay with the same idempotency key. The service returns the original revision and avoids repeating the audit mutation. |
+| Publisher crashes after staging bytes | Keep the blob private. Retry the version-pointer transaction idempotently and reclaim unreachable blobs after a grace period. A visible version always has a stored floor. |
+| Authorization service unavailable | Withhold protected bytes and report a retryable error. Track unavailability separately from resolved denies. |
+
+Track stale-replica fallbacks, freshness wait time, depth and fan-out, allow and deny rates, and errors. Correlate checks with version IDs, selected revisions, and request IDs. Restrict access to audit data and avoid logging full group membership or portable tokens.
+
+## Practice
+
+1. At 72, a collection-level membership revoke commits. A publisher observes its token and commits document version 3 with floor 73. A local replica is complete through 72, another through 75, and a cached allow exists at 71. Trace snapshot selection, cache eligibility, and what happens if the second replica times out.
+2. A publisher gets its authorization at 90, a revoke commits at 91, and then the version pointer becomes visible. Explain which reads can still see an allow and sketch a commit protocol if every revoke acknowledged before visibility must be included.
+3. Extend the Python fixture with a second viewer path for Ren through a group. Predict the revision 51 outcome when only the direct viewer tuple is revoked, then add an assertion.
+
+## Quiz
+
+<Quiz id="sd-trust-and-governance-authorization-decision-service" tags={["rebac", "acl", "snapshots", "zanzibar"]} questions={[
+  { type: "mcq", q: "Why must every union branch, intersection operand, and nested group lookup share a revision?", options: ["To combine facts from one committed ACL state", "To avoid validating tuple types", "To make denials cache forever"], answer: 0, explain: "Independent read revisions can combine facts that never coexisted, including an allow that no committed state would produce." },
+  { type: "mcq", q: "The document requires revision 51, but the cache holds an allow at 50 and the replica is readable only through 50. What should the service do?", options: ["Use the allow until its TTL ends", "Return a resolved denial and cache it at 51", "Wait or route to a qualifying replica, then return unavailable if the deadline expires"], answer: 2, explain: "Revision 50 is ineligible. Missing evidence cannot establish a decision at revision 51." },
+  { type: "mcq", q: "Does a content floor of 51 guarantee visibility of a later revoke at 52?", options: ["Yes, a floor always selects the latest revision", "Only if the chosen snapshot is at least 52", "Yes, if decision-cache invalidation has run"], answer: 1, explain: "The floor constrains the minimum. A strict check acquires a fresh barrier when later acknowledged revocations must be visible." },
+]} />
+
+## Referenced system
+
+Google's Zanzibar paper describes relation tuples and userset rewrites in §§2.1 and 2.3, and the causal revocation and content-publication problem in §2.2. Its content-change check obtains an opaque zookie at a fresh snapshot. The client stores it atomically with the content version and sends it to subsequent checks as a minimum snapshot timestamp, as detailed in §2.4.4. This case study uses tenant-scoped revisions and a simplified policy and cache model. [Pang et al., Zanzibar: Google's Consistent, Global Authorization System, USENIX ATC 2019](https://www.usenix.org/system/files/atc19-pang.pdf).

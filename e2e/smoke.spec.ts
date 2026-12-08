@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("298");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("299");
   });
 });
 
@@ -1755,6 +1755,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/media-and-collaboration-case-studies/design-a-large-data-export-service/", [
       ["Read one snapshot across ranges","Read the original row versions"],
       ["Resume a range and publish its parts","Publish parts in range order"],
+    ], true],
+    ["/sd/trust-and-governance-case-studies/design-an-authorization-decision-service/", [
+      ["Evaluate both branches at one revision","Both committed snapshots deny Imani"],
+      ["Carry the revocation into publication","Reject the cached allow and deny Ren"],
     ], true],
   ];
 
