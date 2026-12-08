@@ -1,0 +1,221 @@
+---
+title: "Design a Large Data Export Service"
+track: sd
+module: media-and-collaboration-case-studies
+order: 4
+difficulty: hard
+estMinutes: 40
+prerequisites: ["sd/media-and-collaboration-case-studies/design-a-resumable-upload-service"]
+tags: ["storage","snapshots","batch-processing"]
+type: case-study
+furtherReading:
+  - title: "PostgreSQL SET TRANSACTION and snapshot import"
+    url: https://www.postgresql.org/docs/18/sql-set-transaction.html
+  - title: "PostgreSQL snapshot synchronization"
+    url: https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION
+  - title: "Amazon S3 presigned URLs"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html
+  - title: "Amazon S3 object expiration"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html
+---
+
+## Requirements and sizing
+
+A customer requests an export and closes their laptop. A remote job reads the selected tenant data, stores the result as downloadable parts, and reports when the complete dataset is ready. The export represents one database snapshot pinned when processing starts. Every matching row version in that snapshot appears once, in key order. The job can retry while that snapshot is available. The customer can resume downloads of the completed export until its retention window ends.
+
+Assume 60 jobs/hour, 20 GB scanned per job, and 5 GB of compressed output per job. Using decimal units, average scan demand is about 333 MB/s and object writes are about 83 MB/s. At one complete download per job, average egress is another 83 MB/s. A ten-minute processing target requires about 33 MB/s of scan throughput per job and implies about ten running jobs at steady state. At 64 MB per compressed part, expect roughly 80 parts per job, with extra short parts possible at range boundaries. Keeping completed jobs for 24 hours costs about 7.2 TB before staging, retries, and redundancy. Budget for peak load and cap concurrent scans against measured database headroom. Queue bursts and use per-tenant limits so one export cannot consume the whole scan budget.
+
+## API and architecture
+
+| Interface | Contract |
+| --- | --- |
+| `POST /exports` | Accept a validated filter and format with an idempotency key. Return `202` and a job ID. Scope the key to the caller and tenant. Replay the same job for the same request and reject a changed request under the same key. |
+| `GET /exports/{id}` | Return `queued`, `running`, `ready`, `failed`, `canceled`, or `expired`. Include the snapshot time once pinned, the number of completed ranges, and the retention deadline once ready. |
+| `GET /exports/{id}/manifest` | Authorize the caller and serve the published manifest while the job is ready and unexpired. Return `409` while pending and `410` after expiry for an authorized owner. |
+| `POST /exports/{id}/parts/{ordinal}/access` | Recheck authorization and expiry, resolve the ordinal through the published manifest, and return a short-lived signed GET URL for that immutable part. |
+| `DELETE /exports/{id}` | Request cancellation or revoke future access to the export. Return the same outcome for repeat requests. |
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Client] --> A[Export API]
+  A --> M[Job metadata and outbox]
+  M --> Q[Work queue]
+  Q --> S[Snapshot coordinator]
+  S --> D[(Source database)]
+  S --> Q
+  Q --> W[Range workers]
+  W --> D
+  W --> O[Private object storage]
+  W --> M
+  M --> F[Finalizer]
+  F --> O
+  F --> M
+  C -->|Signed downloads| O`} />
+
+Persist the job and outbox entry in one transaction. The coordinator claims the job, pins the snapshot and request parameters, and records an immutable range plan before scheduling work. Workers stream bytes directly to private object storage and update progress in job metadata. The finalizer publishes a manifest pointer through job metadata after every planned range is sealed. The API handles authorization and signing while clients fetch the bytes directly from storage.
+
+## Pin one snapshot and split the key space
+
+In PostgreSQL, the coordinator opens a read-only `REPEATABLE READ` transaction and calls `pg_export_snapshot()`. Every worker connects to the same source database and imports the snapshot in its own read-only `REPEATABLE READ` transaction before its first query. Keep the exporting transaction open until all ranges are sealed so a replacement worker can import it too. Store an internal generation with the range plan and checkpoint records. An exported snapshot identifier is usable for new imports only while its exporting transaction is alive. [PostgreSQL snapshot import](https://www.postgresql.org/docs/18/sql-set-transaction.html), [snapshot synchronization](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION).
+
+Choose a unique, non-null order key, such as a tenant-local `id`. Persist adjacent half-open ranges `[low, high)` whose union covers the selected key space. Use unbounded ends where needed. Within a range, read a bounded page using `id >= low AND id < high` plus `id > last_committed_id` after the first page, ordered by `id`. Apply the tenant and fixed export filter on every query. Use an index that supports the scan, such as `(tenant_id, id)`. For a time sort with ties, use the same tuple `(created_at, id)` for both range bounds and the cursor. Resolve relative filter times once. Adjacent ranges give each key one owner, and strict cursor advancement gives each key one position within its range.
+
+<ConceptWalkthrough
+  title="Read one snapshot across ranges"
+  nodes={[{"id":"source","label":"Live source","x":24,"y":25},{"id":"snapshot","label":"Pinned snapshot","x":50,"y":67},{"id":"workers","label":"Range workers","x":76,"y":25}]}
+  frames={[
+    {"title":"Pin the visible rows","note":"The pinned view contains IDs 1, 3, 5 and 7. A boundary at 5 puts ID 5 in the second range.","values":{"source":"1, 3, 5, 7","snapshot":"1, 3, 5, 7","workers":"Split at 5"},"active":["snapshot","workers"]},
+    {"title":"Change the live source","note":"The source updates ID 5, deletes ID 7 and inserts ID 6 while the workers are running.","values":{"source":"1, 3, 5, 6","snapshot":"1, 3, 5, 7","workers":"Reading"},"active":["source"]},
+    {"title":"Read the original row versions","note":"The first range exports IDs 1 and 3. The second exports the original ID 5 and still-visible ID 7.","values":{"source":"1, 3, 5, 6","snapshot":"1, 3, 5, 7","workers":"1, 3 | 5, 7"},"active":["snapshot","workers"]},
+  ]}
+/>
+
+## Resume workers and join the parts
+
+Make each part independently decodable. For example, write UTF-8 NDJSON with fixed field order and newline rules, and compress each production part independently with a pinned codec configuration. Freeze the schema, encoder, and part-cutting rule for a generation. Use an object key scoped to the generation, range and part sequence plus the payload digest. Use conditional creation so a retry that produces identical bytes can reuse the existing verified object.
+
+A worker seals a part by uploading it, verifying its size and checksum, and then atomically recording the part reference and advancing the range cursor in metadata. Compare the generation, lease token, expected sequence, and previous cursor in the same transaction. After a crash before that commit, a replacement reads the old cursor and replays the uncommitted part. After a crash after commit, it reads the advanced cursor and skips that part. A stale worker cannot advance progress. A worker seals the range only after reading to its end, including ranges with zero matches.
+
+The finalizer checks the exact planned range IDs, their sealed state, and their contiguous part sequences. It orders part entries by range ordinal and then part ordinal. The canonical manifest contains the generation, format and schema version, ordered immutable object references, row counts, byte lengths, and SHA-256 digests. Keep signed URLs out of the manifest so re-signing and worker completion order leave its bytes unchanged. Upload the manifest privately and conditionally transition the live generation to `ready` with its pointer. The client fetches parts in any order, checks their bytes against the manifest, and decodes and joins rows in manifest order. A client can persist verified part ordinals and request fresh access only for missing parts.
+
+<ConceptWalkthrough
+  title="Resume a range and publish its parts"
+  nodes={[{"id":"checkpoint","label":"Checkpoint","x":24,"y":25},{"id":"parts","label":"Private parts","x":50,"y":67},{"id":"manifest","label":"Manifest","x":76,"y":25}]}
+  frames={[
+    {"title":"Commit the first page","note":"The second range finishes first. The first range commits its page containing ID 1, advancing its cursor to 1.","values":{"checkpoint":"Cursor 1","parts":"5, 7 | 1","manifest":"Pending"},"active":["checkpoint","parts"]},
+    {"title":"Replay the uncommitted page","note":"A worker writes the part for ID 3 and crashes before committing its checkpoint. Its replacement resumes after ID 1 on the same snapshot.","values":{"checkpoint":"Cursor 1","parts":"ID 3 staged","manifest":"Pending"},"active":["checkpoint","parts"]},
+    {"title":"Publish parts in range order","note":"After both ranges are sealed, the manifest lists [1], [3], then [5, 7], regardless of which worker finished first.","values":{"checkpoint":"Both sealed","parts":"1 | 3 | 5, 7","manifest":"Ready"},"active":["parts","manifest"]},
+  ]}
+/>
+
+## Run and verify
+
+This model pins four immutable row versions and uses one or two rows per part. The in-memory checkpoint assignment stands in for an atomic metadata transaction. The expected NDJSON is a hand-written oracle independent of partition selection, paging, serialization, and manifest assembly.
+
+<CodeRunner language="python" code={`
+from hashlib import sha256
+import json
+
+live = {7: "seven", 1: "one", 5: "five", 3: "three"}
+snapshot = tuple(live.items())
+live[5] = "updated"
+del live[7]
+live[6] = "new"
+
+ranges = ((0, 5), (5, 10))
+page_sizes = (1, 2)
+
+
+def digest(payload):
+    return sha256(payload).hexdigest()
+
+
+class Export:
+    def __init__(self):
+        self.objects = {}
+        self.checkpoints = [(None, ()) for _ in ranges]
+        self.sealed = set()
+
+    def step(self, part_range, expected, crash=False):
+        if part_range in self.sealed or self.checkpoints[part_range] != expected:
+            return "stale"
+        cursor, committed = expected
+        low, high = ranges[part_range]
+        rows = sorted(
+            (key, value) for key, value in snapshot
+            if low <= key < high and (cursor is None or key > cursor)
+        )[:page_sizes[part_range]]
+        if not rows:
+            self.sealed.add(part_range)
+            return "sealed"
+
+        payload = "".join(
+            json.dumps({"id": key, "value": value}, separators=(",", ":")) + chr(10)
+            for key, value in rows
+        ).encode("utf-8")
+        checksum = digest(payload)
+        key = (part_range, len(committed), checksum)
+        assert self.objects.setdefault(key, payload) == payload
+        if crash:
+            return "crashed"
+
+        entry = {"key": key, "rows": len(rows), "bytes": len(payload), "sha256": checksum}
+        self.checkpoints[part_range] = (rows[-1][0], committed + (entry,))
+        return "committed"
+
+    def manifest(self):
+        if self.sealed != set(range(len(ranges))):
+            return None
+        parts = [entry for _, entries in self.checkpoints for entry in entries]
+        return json.dumps({"format": "ndjson", "parts": parts}, sort_keys=True,
+                          separators=(",", ":")).encode("utf-8")
+
+
+def finish_range(export, part_range):
+    while export.step(part_range, export.checkpoints[part_range]) == "committed":
+        pass
+    assert part_range in export.sealed
+
+
+retried = Export()
+finish_range(retried, 1)
+assert retried.manifest() is None
+assert retried.step(0, retried.checkpoints[0]) == "committed"
+before_crash = retried.checkpoints[0]
+assert retried.step(0, before_crash, crash=True) == "crashed"
+assert retried.checkpoints[0] == before_crash
+assert len(retried.objects) == 3 and retried.manifest() is None
+assert retried.step(0, before_crash) == "committed"
+assert retried.step(0, before_crash) == "stale"
+assert len(retried.objects) == 3
+finish_range(retried, 0)
+
+clean = Export()
+finish_range(clean, 0)
+finish_range(clean, 1)
+manifest = retried.manifest()
+assert manifest == clean.manifest()
+parts = json.loads(manifest)["parts"]
+assert [entry["key"][:2] for entry in parts] == [[0, 0], [0, 1], [1, 0]]
+payloads = [retried.objects[tuple(entry["key"])] for entry in parts]
+for entry, payload in zip(parts, payloads):
+    assert (len(payload), len(payload.splitlines()), digest(payload)) == (
+        entry["bytes"], entry["rows"], entry["sha256"]
+    )
+
+expected_rows = [
+    b'{"id":1,"value":"one"}',
+    b'{"id":3,"value":"three"}',
+    b'{"id":5,"value":"five"}',
+    b'{"id":7,"value":"seven"}',
+]
+newline = bytes((10,))
+assert b"".join(payloads) == newline.join(expected_rows) + newline
+print("Verified pinned rows, retry from the committed cursor, and deterministic part order.")
+`} />
+
+## Failure modes, expiry, and trade-offs
+
+| Situation | Design response |
+| --- | --- |
+| Queue redelivery, lost acknowledgement, or worker crash | Claim work from authoritative metadata with a lease and fencing token. Retry with backoff from the committed cursor. Reclaim unreferenced objects after the generation reaches a terminal state and in-flight writers have drained. |
+| Snapshot owner disconnects or database fails over | If a range still needs work, fail the generation and offer a new job with a fresh snapshot. If every range was already sealed, the finalizer can finish from metadata and objects alone. |
+| A range is slow or the source is under pressure | Use approximate index statistics to choose boundaries, measure rows and bytes per range, throttle scans, and enforce a snapshot-age limit. Long-lived reads retain old row versions. Track snapshot age, queue delay, retry rate, and source lag if scanning a dedicated replica. |
+| Finalizer crashes or cancellation wins the race | A retried finalizer can reuse the same manifest bytes. A conditional state transition allows only the active generation to publish. If cancellation wins, the objects stay private and become eligible for cleanup. |
+
+Set the retention deadline to 24 hours after publication. At issuance, cap each signed URL at the earliest of five minutes, the export deadline, or signing-credential expiry. Treat URLs as bearer credentials and keep them out of logs. The API denies fresh access at cancellation or expiry. A previously issued S3 URL can remain usable until its own expiry, and a transfer started in time can continue. Use an authenticated download gateway if immediate revocation is a requirement. Janitors remove expired data and abandoned uploads, with storage lifecycle rules as a backstop. Logical expiry takes effect at the API even when physical deletion is asynchronous. [S3 presigned URL behavior](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html), [S3 object expiration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html).
+
+A single keyset stream has a simpler checkpoint and naturally emits one ordered sequence, but gives up parallel scanning and smaller independent retries. Range scans reduce wall time when the source has spare capacity and let clients fetch parts independently. They introduce skew and a manifest join. If multi-hour jobs routinely exceed the database's snapshot-age budget, move scans to a separately retained, immutable point-in-time data copy. That buys longer retry windows at the cost of provisioning, storage, and potentially older data.
+
+## Practice
+
+1. Add an empty range to the model. Require explicit completion of that range, then verify that the joined output still matches the four literal rows.
+2. Trace a crash after the checkpoint for ID 1 commits but before the queue acknowledges it. Write down the first ID that a replacement worker can read after observing the checkpoint.
+3. Recalculate the scan rate and retained storage at 120 jobs/hour. If the database allows only 400 MB/s of background scans, explain what happens to the queue at sustained load.
+
+## Quiz
+
+<Quiz id="sd-design-a-large-data-export-service" tags={["storage","snapshots","batch-processing"]} questions={[
+  {"type":"mcq","q":"A worker crashes after writing a part but before committing its checkpoint. What should its replacement do?","options":["Replay from the committed cursor on the original snapshot","Advance to the highest ID in object storage","Open a fresh snapshot and continue from the old cursor"],"answer":0,"explain":"The checkpoint and part reference commit together. The original snapshot keeps the replay on the same row versions."},
+  {"type":"mcq","q":"How should the finalizer order parts when the second range finishes first?","options":["By object creation time","By range ordinal, then part ordinal","By checksum"],"answer":1,"explain":"The planned range order and each range's part order reproduce the global key order."},
+  {"type":"mcq","q":"The snapshot owner is gone and a range still needs a retry. What happens?","options":["Import the stored snapshot identifier after reconnecting","Reuse completed parts with a new snapshot","Fail this generation and offer a fresh export"],"answer":2,"explain":"A new worker cannot import the old snapshot once its exporting transaction ends. A fresh export uses one new snapshot for all ranges."},
+]} />

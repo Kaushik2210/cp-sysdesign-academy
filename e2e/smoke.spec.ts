@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("297");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("298");
   });
 });
 
@@ -1751,6 +1751,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs-ii/johnsons-algorithm/", [
       ["Reweight edges and recover an original distance","Recover A→C = −2 and keep A→D = ∞"],
       ["Detect a negative cycle in a separate component","An extra relaxation detects the cycle"],
+    ], true],
+    ["/sd/media-and-collaboration-case-studies/design-a-large-data-export-service/", [
+      ["Read one snapshot across ranges","Read the original row versions"],
+      ["Resume a range and publish its parts","Publish parts in range order"],
     ], true],
   ];
 
