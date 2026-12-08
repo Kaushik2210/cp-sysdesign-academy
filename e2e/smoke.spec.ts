@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("305");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("306");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 150 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 151 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1783,6 +1783,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/range-queries/segment-tree-beats/", [
       ["Cap only the maxima, then push","Push before reading the left half"],
       ["Descend when the cap equals the second maximum","Pull the merged maximum count"],
+    ], true],
+    ["/cp/game-theory-and-counting/berlekamp-massey/", [
+      ["Repair the recurrence as terms arrive","Repair the coefficients without raising the order"],
+      ["See what one more term tells you","The fourth term fixes the second coefficient"],
     ], true],
   ];
 
