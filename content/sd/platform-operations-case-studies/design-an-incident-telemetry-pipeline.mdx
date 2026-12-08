@@ -1,0 +1,127 @@
+---
+title: "Design an Incident Telemetry Pipeline"
+track: sd
+module: platform-operations-case-studies
+order: 3
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/observability/logs-metrics-and-traces","sd/regional-reliability-case-studies/design-a-capacity-aware-regional-router"]
+tags: ["observability","backpressure","telemetry"]
+type: case-study
+furtherReading:
+  - title: "OpenTelemetry Collector — Resiliency"
+    url: https://opentelemetry.io/docs/collector/resiliency/
+---
+
+## Requirements and capacity
+
+During an incident, preserve enough telemetry to understand what is failing without letting collectors exhaust application or backend resources. Prioritize error samples and health summaries, bound disk spooling, and show missing coverage explicitly. The path carrying telemetry-pipeline health should have an independent destination or probe so the main pipeline cannot hide its own failure.
+
+At 160,000 records/s and 500 bytes/record, raw ingest is 80 MB/s. A five-minute downstream outage accumulates 24 GB before compression and overhead. A 12 GB spool fills in about 150 seconds with zero drain. If the restored backend drains 100 MB/s while 80 MB/s still arrives, those 12 GB take about ten minutes to clear. Budget sampling and recovery headroom as a coupled decision.
+
+## Interfaces and flow
+
+| Interface | Contract |
+| --- | --- |
+| Collector intake | Attach source, partition, timestamp, signal class and sequence where assigned. |
+| Spool checkpoint | Acknowledge only the configured durability level; retain offsets until export succeeds. |
+| Coverage report | Expose attempted, accepted, deliberately sampled and dropped counts by source and time window; distinguish missing reporting. |
+
+Reserve space for critical signals, cap bulk occupancy, and keep these reservations bounded as well. Apply deliberate sampling before expensive export. Record which population and sampling rule each estimate represents. A preferential sample of errors cannot estimate the raw error rate without denominators or explicit inclusion probabilities.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  A[Apps] --> C[Collector]
+  C --> L[Priority spool]
+  L --> E[Bounded exporter]
+  E --> S[Search backend]
+  C --> H[Coverage metrics]
+  H --> P[Independent monitor]`} />
+
+<ConceptWalkthrough
+  title="Reserve room for critical telemetry"
+  nodes={[{"id":"n0","label":"Bulk","x":24,"y":25},{"id":"n1","label":"Spool","x":50,"y":67},{"id":"n2","label":"Errors","x":76,"y":25}]}
+  frames={[
+    {"title":"Fill the bulk allocation","note":"Bulk has a cap of three records.","values":{"n0":"3 ready","n1":"bulk full","n2":"empty"},"active":["n0","n1"]},
+    {"title":"Drop the next bulk record","note":"The bulk cap preserves the critical reservation.","values":{"n0":"1 drop","n1":"bounded","n2":"empty"},"active":["n0","n1"]},
+    {"title":"Accept and export the error first","note":"Use the independent critical queue.","values":{"n0":"3 ready","n1":"drain","n2":"first"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Failure analysis and practice
+
+If spool fills, drop explicitly and count losses. A lack of error records amid missing or known-dropped inputs means uncertainty. Use direct synthetic checks and last-seen heartbeats during a telemetry outage. A consumer retry can duplicate events, so make aggregates replay-aware or retain duplicates as a stated limitation.
+
+| Policy | Benefit | Cost |
+| --- | --- | --- |
+| Fixed reservation | Isolation for critical signals | Some capacity can sit idle |
+| Borrow with eviction | Higher utilization | Requires a safe and measurable reclaim policy |
+| Persistent spool | Survives a process restart | Disk pressure, replay and catch-up time |
+
+<ConceptWalkthrough
+  title="Distinguish silence from missing telemetry"
+  nodes={[{"id":"n0","label":"Reports","x":24,"y":25},{"id":"n1","label":"Counts","x":50,"y":67},{"id":"n2","label":"Status","x":76,"y":25}]}
+  frames={[
+    {"title":"Observe a complete quiet window","note":"The pipeline reported coverage and no errors.","values":{"n0":"present","n1":"0 errors","n2":"quiet"},"active":["n0","n1"]},
+    {"title":"Observe a window with drops","note":"Some error records may be unavailable.","values":{"n0":"present","n1":"drops","n2":"partial"},"active":["n1","n2"]},
+    {"title":"Mark a missing report unknown","note":"There is no basis for declaring the service quiet.","values":{"n0":"missing","n1":"unknown","n2":"unknown"},"active":["n0","n2"]},
+  ]}
+/>
+
+1. Recompute time to fill if the backend still drains 40 MB/s.
+2. Draw an incident dashboard that distinguishes known drops from a missing collector report.
+3. Pick a signal that cannot share a spool with bulk traces, and explain why.
+
+The demo models two distinct fixed queues, critical-first draining, and whole-record capacity.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from collections import deque
+
+class Spool:
+    def __init__(self, limits):
+        self.limits = limits
+        self.pending = {kind: deque() for kind in limits}
+        self.drops = dict.fromkeys(limits, 0)
+
+    def accept(self, kind, event):
+        queue = self.pending[kind]
+        if len(queue) >= self.limits[kind]:
+            self.drops[kind] += 1
+            return False
+        queue.append(event)
+        return True
+
+    def drain(self, limit):
+        output = []
+        for kind in ("critical", "bulk"):
+            queue = self.pending[kind]
+            while queue and len(output) < limit:
+                output.append(queue.popleft())
+        return output
+
+def coverage(report):
+    if report is None:
+        return "unknown"
+    return "partial" if report["dropped"] else "complete"
+
+s = Spool({"critical": 1, "bulk": 3})
+assert all(s.accept("bulk", i) for i in range(3))
+assert not s.accept("bulk", 3)
+assert s.accept("critical", "first error")
+assert not s.accept("critical", "second error")
+assert s.drain(2) == ["first error", 0]
+assert s.drain(8) == [1, 2]
+assert s.drops == {"critical": 1, "bulk": 1}
+assert coverage(None) == "unknown"
+assert coverage({"dropped": 2}) == "partial"
+assert coverage({"dropped": 0}) == "complete"
+print("Verified priority, bounded loss and three coverage states.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-an-incident-telemetry-pipeline" tags={["observability","backpressure","telemetry"]} questions={[
+  {"type":"mcq","q":"Why report coverage together with error counts?","options":["Missing records could hide a failure","Drops imply zero service errors","Coverage makes the spool unbounded"],"answer":0,"explain":"An absent observation differs from an observed zero."},
+  {"type":"mcq","q":"What determines catch-up speed after recovery?","options":["Drain capacity minus new arrivals","Drain capacity alone","The original sampling interval only"],"answer":0,"explain":"The backlog shrinks only by the surplus over incoming traffic."},
+]} />

@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("318");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("319");
   });
 });
 
@@ -1835,6 +1835,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/billing-and-data-quality-case-studies/design-a-data-quality-gate/", [
       ["Keep the last good snapshot on missing data","Publish only complete evidence"],
       ["Reject validation from another version","Hold when proof does not match"],
+    ], true],
+    ["/sd/platform-operations-case-studies/design-an-incident-telemetry-pipeline/", [
+      ["Reserve room for critical telemetry","Accept and export the error first"],
+      ["Distinguish silence from missing telemetry","Mark a missing report unknown"],
     ], true],
   ];
 
