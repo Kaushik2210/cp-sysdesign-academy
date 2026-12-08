@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("301");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("302");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 147 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 148 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1767,6 +1767,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-strings/lyndon-factorization/", [
       ["Follow the comparison cursor in ababaa","Stop at the smaller incoming character"],
       ["Emit the Lyndon factors of ababaa","Finish with two one-letter factors"],
+    ], true],
+    ["/cp/computational-geometry/minkowski-sum/", [
+      ["Merge two triangle boundaries","Take Q's first edge and finish the sweep"],
+      ["Combine matching rectangle edges","Close the sum with four corners"],
     ], true],
   ];
 
