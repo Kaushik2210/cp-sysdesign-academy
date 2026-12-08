@@ -1,0 +1,184 @@
+---
+title: "Segment Tree Beats for Range Chmin and Range Sum"
+track: cp
+module: range-queries
+order: 8
+difficulty: hard
+estMinutes: 25
+prerequisites: ["cp/range-queries/lazy-propagation"]
+tags: ["segment-tree", "range-queries", "amortized-analysis"]
+type: lesson
+furtherReading:
+  - title: "USACO Guide, Segment Tree Beats (Subtask 1)"
+    url: https://usaco.guide/adv/segtree-beats#subtask-1
+  - title: "Algorithm, Segment tree beats (Complexity)"
+    url: https://algorithm.tamnd.com/segment-tree-beats/#complexity
+---
+
+## What a node can update
+
+`chmin(l, r, x)` sets each `a[i]` in `[l, r)` to `min(a[i], x)`. `range_sum(l, r)` returns the sum on the same half-open interval. Each node stores `total`, the maximum `max1`, the largest value strictly below it `max2` (or negative infinity for a uniform segment), and the number `count` of entries equal to `max1`.
+
+- Skip disjoint nodes and nodes with `x >= max1`.
+- On full coverage with `max2 < x < max1`, only the maxima change. Subtract `(max1 - x) * count` from `total` and set `max1 = x`. The second maximum and count stay valid.
+- Otherwise, push pending caps, descend, and pull summaries from the children. At `x == max2`, the old maxima join the entries already equal to `x`. The one-step subtraction would give the right sum, but the count and strict second maximum need to be rebuilt.
+
+On a pull, add the child sums. When their maxima tie, add their counts and take the larger second maximum. When one child has the greater maximum, inherit its count and take the larger of its second maximum and the other child’s maximum. [USACO Guide, Subtask 1](https://usaco.guide/adv/segtree-beats#subtask-1).
+
+## Worked examples
+
+<ConceptWalkthrough
+  title="Cap only the maxima, then push"
+  nodes={[
+    {"id":"root","label":"[0, 4)","x":50,"y":23},
+    {"id":"left","label":"[0, 2)","x":25,"y":70},
+    {"id":"right","label":"[2, 4)","x":75,"y":70}
+  ]}
+  edges={[{"from":"root","to":"left"},{"from":"root","to":"right"}]}
+  frames={[
+    {"title":"Summarize [9, 2, 9, 5]","note":"The root has maximum 9, strict second maximum 5, and two copies of 9.","active":["root"],"values":{"root":"sum 25","left":"sum 11","right":"sum 14"}},
+    {"title":"Apply cap 7 at the root","note":"Since 5 < 7 < 9, subtract (9 - 7) × 2. The root now holds cap 7 while both child summaries still reflect 9.","active":["root"],"values":{"root":"sum 21","left":"old 11","right":"old 14"}},
+    {"title":"Push before reading the left half","note":"The partial query pushes cap 7 to both children. Their sums become 9 and 12. The query on [0, 2) returns 9.","active":["left","right"],"values":{"root":"sum 21","left":"sum 9","right":"sum 12"}}
+  ]}
+/>
+
+The parent’s current maximum acts as an implicit cap. If a child’s stored maximum exceeds it, that child’s strict second maximum is below it. Each cap deferred at the parent was strictly above the parent’s second maximum at the time, so any child still above the cap can absorb it in constant time. Push before any partial sum read or update descent. [Algorithm, Segment tree beats](https://algorithm.tamnd.com/segment-tree-beats/).
+
+<ConceptWalkthrough
+  title="Descend when the cap equals the second maximum"
+  nodes={[
+    {"id":"root","label":"[0, 4)","x":50,"y":23},
+    {"id":"left","label":"[0, 2)","x":25,"y":70},
+    {"id":"right","label":"[2, 4)","x":75,"y":70}
+  ]}
+  edges={[{"from":"root","to":"left"},{"from":"root","to":"right"}]}
+  frames={[
+    {"title":"Compare cap 5 with the root summary","note":"Start from [7, 2, 7, 5]. The root has strict second maximum 5, so the shortcut fails at equality.","active":["root"],"values":{"root":"max 7, count 2","left":"[7, 2]","right":"[7, 5]"}},
+    {"title":"Apply on the left and descend on the right","note":"The left child absorbs cap 5 since its second maximum is 2. The right child also hits equality, so cap its 7 leaf and skip its 5 leaf.","active":["left","right"],"values":{"root":"awaiting pull","left":"[5, 2]","right":"[5, 5]"}},
+    {"title":"Pull the merged maximum count","note":"Pull gives sum 17, maximum 5, strict second maximum 2, and three copies of 5. The next cap to 4 can use the root shortcut and subtract 3.","active":["root"],"values":{"root":"max 5, count 3","left":"sum 7","right":"sum 10"}}
+  ]}
+/>
+
+## Cost across a sequence
+
+Build takes O(n) time and space. A sum query takes O(log(n + 1)) worst-case time. An individual cap can visit Θ(n) nodes. For example, capping `[1, 2, …, n]` to `0` makes every internal node descend. Across `q` operations, total time is O((n + q) log(n + 1)), including the initial potential.
+
+Sum the number of distinct logical values in each node’s interval. Initially this potential is O(n log(n + 1)), since each element belongs to one interval per level. A cap can introduce at most one new distinct value per partially covered node, with at most two such nodes per level. Fully covered nodes never gain distinct values, and each fully covered node forced to descend loses at least one because its top two values become `x`. Charging these descents to the potential gives the total bound. [Algorithm, Complexity](https://algorithm.tamnd.com/segment-tree-beats/#complexity).
+
+## Run and verify
+
+The Python runner takes a nonempty list of integers and valid half-open ranges, including empty ranges. The oracle updates a plain list element by element and compares sums after each seeded cap.
+
+<CodeRunner language="python" code={`from dataclasses import dataclass
+from random import Random
+
+NEG_INF = float("-inf")
+
+
+@dataclass
+class Node:
+    lo: int
+    hi: int
+    total: int = 0
+    max1: int = 0
+    max2: int | float = NEG_INF
+    count: int = 1
+    left: "Node | None" = None
+    right: "Node | None" = None
+
+    def pull(self):
+        left, right = self.left, self.right
+        self.total = left.total + right.total
+        if left.max1 == right.max1:
+            self.max1 = left.max1
+            self.max2 = max(left.max2, right.max2)
+            self.count = left.count + right.count
+        else:
+            top, other = (left, right) if left.max1 > right.max1 else (right, left)
+            self.max1 = top.max1
+            self.max2 = max(top.max2, other.max1)
+            self.count = top.count
+
+    def lower_maxima(self, x):
+        assert self.max2 < x < self.max1
+        self.total -= (self.max1 - x) * self.count
+        self.max1 = x
+
+    def push(self):
+        for child in (self.left, self.right):
+            if child.max1 > self.max1:
+                child.lower_maxima(self.max1)
+
+    def chmin(self, l, r, x):
+        if l == r or r <= self.lo or self.hi <= l or x >= self.max1:
+            return
+        if l <= self.lo and self.hi <= r and self.max2 < x:
+            self.lower_maxima(x)
+            return
+        self.push()
+        self.left.chmin(l, r, x)
+        self.right.chmin(l, r, x)
+        self.pull()
+
+    def range_sum(self, l, r):
+        if l == r or r <= self.lo or self.hi <= l:
+            return 0
+        if l <= self.lo and self.hi <= r:
+            return self.total
+        self.push()
+        return self.left.range_sum(l, r) + self.right.range_sum(l, r)
+
+
+def build(values, lo, hi):
+    if hi - lo == 1:
+        value = values[lo]
+        return Node(lo, hi, total=value, max1=value)
+    mid = (lo + hi) // 2
+    node = Node(lo, hi, left=build(values, lo, mid), right=build(values, mid, hi))
+    node.pull()
+    return node
+
+
+tree = build([9, 2, 9, 5], 0, 4)
+tree.chmin(0, 4, 7)
+assert tree.range_sum(0, 4) == 21
+assert tree.range_sum(0, 2) == 9
+tree.chmin(0, 4, 5)
+assert (tree.total, tree.max1, tree.max2, tree.count) == (17, 5, 2, 3)
+tree.chmin(0, 4, 4)
+assert tree.range_sum(0, 4) == 14
+assert tree.range_sum(1, 3) == 6
+
+rng = Random(804)
+checks = 0
+for n in (1, 2, 3, 8, 17, 32):
+    for _ in range(20):
+        plain = [rng.randint(-10, 10) for _ in range(n)]
+        tree = build(plain, 0, n)
+        for _ in range(40):
+            l, r = sorted(rng.choices(range(n + 1), k=2))
+            x = rng.randint(-12, 12)
+            tree.chmin(l, r, x)
+            for i in range(l, r):
+                plain[i] = min(plain[i], x)
+            a, b = sorted(rng.choices(range(n + 1), k=2))
+            for start, stop in ((a, b), (l, r), (0, n)):
+                assert tree.range_sum(start, stop) == sum(plain[start:stop])
+                checks += 1
+print(f"{checks:,} seeded range sums match the plain-array oracle.")
+`} />
+
+## Practice
+
+1. **Trace a push.** Start with `[8, 3, 8, 6]`. Cap `[0, 4)` to `7`, then query `[0, 2)`. Record the root summary after the cap and both child sums after the push.
+2. **Catch an equality bug.** Start with `[8, 5, 8, 2]`. Cap the full range to `5` and then to `4`. Predict both sums, then change the update shortcut to allow equality and identify the first incorrect field.
+
+## Quiz
+
+<Quiz id="cp-ranges-segment-tree-beats" tags={["segment-tree", "range-queries", "amortized-analysis"]} questions={[
+  {"type":"mcq","q":"A fully covered node has max1 = 9, max2 = 5, and count = 2. When the cap is 7, how much does its sum decrease?","options":["2","4","8"],"answer":1,"explain":"Only the two copies of 9 change, each by 2."},
+  {"type":"mcq","q":"Why descend when the cap equals max2?","options":["The maximum group absorbs the old second-maximum group","The sum cannot change","Every value is already below the cap"],"answer":0,"explain":"The old maximum count misses entries already equal to the cap, and the new strict second maximum must lie below it."},
+  {"type":"mcq","q":"What must happen before a partial sum query reads a child?","options":["Rebuild the whole subtree","Push the parent cap to children whose maxima exceed it","Push the child maximum up into the parent"],"answer":1,"explain":"A child may still store a sum from before a cap was applied to the parent."},
+  {"type":"mcq","q":"Which nodes can gain a distinct value during a cap?","options":["Fully covered nodes","Disjoint nodes","Partially covered nodes"],"answer":2,"explain":"A partial cap can introduce x while leaving an uncapped copy of an old value outside the update range."}
+]} />
+

@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("304");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("305");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 149 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 150 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1779,6 +1779,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/trust-and-governance-case-studies/design-a-data-erasure-workflow/", [
       ["Erase live copies and suppress replay","Drop the replayed upsert"],
       ["Gate a restore on the deletion ledger","Promote only at the current watermark"],
+    ], true],
+    ["/cp/range-queries/segment-tree-beats/", [
+      ["Cap only the maxima, then push","Push before reading the left half"],
+      ["Descend when the cap equals the second maximum","Pull the merged maximum count"],
     ], true],
   ];
 
