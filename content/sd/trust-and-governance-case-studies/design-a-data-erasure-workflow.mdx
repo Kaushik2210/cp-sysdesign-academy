@@ -1,0 +1,269 @@
+---
+title: "Design a Data Erasure Workflow"
+track: sd
+module: trust-and-governance-case-studies
+order: 3
+difficulty: hard
+estMinutes: 35
+prerequisites: []
+tags: ["data-erasure", "replay", "backups"]
+type: case-study
+furtherReading:
+  - title: "PostgreSQL 18 documentation on continuous archiving and point-in-time recovery"
+    url: https://www.postgresql.org/docs/18/continuous-archiving.html
+  - title: "Apache Kafka topic configuration for tombstone retention"
+    url: https://kafka.apache.org/43/generated/topic_config.html
+---
+
+## Requirements
+
+Design deletion for a multi-tenant application that stores profiles and user-owned rows in a primary database and projects them asynchronously into search. Assume one permanent internal subject ID per account within a tenant. A new account receives a fresh ID even if it uses the same email. Inventory each copy, its owner, how it finds rows by subject, and how it proves cleanup. Scope this design to the registered primary tables, serving search indexes and replicas, and retained recovery artifacts. Define explicit ownership rules for shared rows before including them in a deletion task.
+
+Once a request is accepted, block writes for the subject and hide the subject's records from live reads, including search results from lagging replicas. Do the physical cleanup asynchronously. Treat restore and index rebuild as write paths that can recreate the same data.
+
+## API and durable state
+
+| Interface | Contract |
+| --- | --- |
+| `POST /v1/erasure-requests` | Authorize the caller for the tenant and subject. Accept an idempotency key and return `202` with the request ID after the deletion fence commits. Reuse the original result for a retry with the same key and subject. Return `409` if the key is reused for a different subject in that tenant. Coalesce requests for the same subject even when their keys differ. |
+| `GET /v1/erasure-requests/{request_id}` | Authorize access to the request and return the latest receipt. States are `pending`, `blocked`, `live_erased`, and `complete`. |
+
+Keep the subject-state table, deletion ledger, request, and outbox in the same transactional control store, outside the set of application databases eligible for historical rollback. The acceptance transaction locks the subject, marks it deleted, appends an immutable tombstone keyed by tenant and subject, and records the request and outbox entry. The relay retries publication until it succeeds. Require all primary write transactions to serialize against acceptance. For a separate data store, use a storage-enforced fence: first install the permanent subject fence at each primary write owner and confirm it under the same local lock used by its writes, then commit acceptance. Persist the in-progress request so a crash during fence installation resumes.
+
+Require read paths to consult authoritative subject state or a projection with an enforced freshness bound that covers all accepted fences before serving. When that freshness check fails, withhold affected reads. Index sinks serialize updates and deletes for the same subject and retain a local fence alongside their purge progress. An event processed before its local fence can leave a document for the purge to remove. An event processed after the local fence is dropped, even if its message offset is newer. Search readers applying the authoritative fence cover the gap.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  A[Erasure API] --> L[Deletion ledger and outbox]
+  L --> W[Retryable cleanup workers]
+  W --> P[Primary tables]
+  W --> I[Serving search indexes]
+  P --> C[Change stream]
+  C --> I
+  L --> I
+  L --> R[Restore gate]
+  B[Backup and archived logs] --> S[Isolated restore]
+  S --> R
+  R --> N[Verified serving generation]
+  W --> E[Versioned receipt]
+  B --> X[Recovery artifact inventory]
+  X --> E`} />
+
+<ConceptWalkthrough
+  title="Erase live copies and suppress replay"
+  nodes={[{"id":"ledger","label":"Ledger","x":24,"y":25},{"id":"primary","label":"Primary","x":76,"y":25},{"id":"index","label":"Search","x":50,"y":69}]}
+  frames={[
+    {"title":"Commit the subject fence","note":"Acceptance records a durable tombstone. Live reads hide the subject while cleanup runs.","values":{"ledger":"deleted","primary":"fenced","index":"hidden"},"active":["ledger","primary"]},
+    {"title":"Purge the serving copies","note":"Workers erase owned primary rows and verify absence in the serving index generation.","values":{"ledger":"deleted","primary":"purged","index":"purged"},"active":["primary","index"]},
+    {"title":"Drop the replayed upsert","note":"The index sink sees the retained subject fence and discards a delayed event. The search document stays absent.","values":{"ledger":"deleted","primary":"purged","index":"absent"},"active":["ledger","index"]}
+  ]}
+/>
+
+## Cleanup and restore
+
+Delete in bounded batches using the indexed subject key. Record durable progress per request, target, and generation. Retry the same task identity after a timeout. A search acknowledgement requires its fence to be durable, the delete to be visible to queries, and the inventory to cover all serving generations and replicas. Coordinate registration and promotion of new generations with the same controls so a rebuild cannot make old documents visible after a receipt is issued.
+
+Restore the backup and its transaction logs in an isolated environment with serving traffic, normal consumers, and outbound side effects disabled. Load the current deletion ledger from the control store. Scrub all matching rows and rebuild derived data from scrubbed inputs. Apply subsequent tombstones and verify absence through a durable ledger watermark. For a partitioned ledger, use a vector of contiguous offsets. Compare the checked watermark with the current ledger head at promotion. Make the comparison and routing switch one serialized control-plane operation, and use read and write fences for new deletions after the switch. If a deletion advances the head during verification, catch up and verify again. If ledger history is missing, keep the restore quarantined.
+
+Retain tombstones for as long as any admitted snapshot, log, dead-letter queue, or other replay input can still reintroduce data for the subject. Before retiring one, also confirm there are no staged restores or rebuilds that can publish stale data and that old producers cannot emit writes for retired subjects. Reject replay and restore inputs that fall outside the supported bounds. A change-stream tombstone with a shorter lifetime cannot enforce this window on its own.
+
+<ConceptWalkthrough
+  title="Gate a restore on the deletion ledger"
+  nodes={[{"id":"restore","label":"Restore","x":24,"y":25},{"id":"ledger","label":"Ledger","x":76,"y":25},{"id":"route","label":"Routing","x":50,"y":69}]}
+  frames={[
+    {"title":"Restore an older snapshot in isolation","note":"The backup contains a deleted user's rows, and the restored generation has no serving route.","values":{"restore":"isolated","ledger":"head 18","route":"closed"},"active":["restore"]},
+    {"title":"Scrub through the checked watermark","note":"Scrub and verify through position 18. A new tombstone advances the ledger to 19 and prevents promotion.","values":{"restore":"checked 18","ledger":"head 19","route":"closed"},"active":["restore","ledger"]},
+    {"title":"Promote only at the current watermark","note":"Apply position 19 and verify again. Compare the checked head and switch the route atomically.","values":{"restore":"checked 19","ledger":"head 19","route":"open"},"active":["restore","ledger","route"]}
+  ]}
+/>
+
+## Versioned receipts and completion
+
+Pin a completion-policy version and target manifest revision at acceptance. Every receipt is immutable and includes `schema_version` for decoding, `policy_version` for interpreting completion, and an increasing `receipt_revision` for ordering updates within a request. Include the opaque request ID, state, timestamp, and evidence references for target acknowledgements, verified generations, and backup expiry. Keep raw subject identifiers, deleted values, and row contents out of receipts. Restrict receipt and ledger access separately. Publish a new revision on transitions, including a return from `blocked` to cleanup after recovery. Append the receipt and update the latest-revision pointer in one transaction, using a compare-and-set on the previous revision so concurrent workers cannot overwrite newer evidence. A reconciler checks for targets that accumulated during the request and attaches supplemental evidence before advancing. Later copies enter service through the same gates.
+
+| State | Required evidence |
+| --- | --- |
+| `pending` | Durable acceptance and a write fence. |
+| `blocked` | A required proof is unavailable. Record the blocking target and last verified progress. Resume when the proof is available. |
+| `live_erased` | Every required primary and serving index target has acknowledged cleanup for the applicable generation, and replay and restore controls are enforced. Backups or replay archives can still contain bytes. |
+| `complete` | All live conditions hold and the inventory confirms expiry or verified destruction of every retained recovery artifact that can contain this subject's data, including archived logs. |
+
+For the example policy, retained artifacts age out on their normal schedule. A 35-day backup window is a planning input. The last potentially containing snapshot or log, any replica or copy, and verified removal determine when the receipt may advance. Track live-erasure latency and time awaiting recovery-artifact expiry separately.
+
+## Capacity and failures
+
+At 50,000 requests/day with 20 primary rows and four search documents per subject, expect about 1.2 million record deletes/day, or 14/s on average. At 20 requests/s peak, plan for 480 deletes/s before retries, replication, write amplification, and skew. If workers sustain 900 deletes/s in aggregate after reserving capacity for foreground traffic, they have 420 deletes/s to drain backlog at that peak. A one-hour worker outage at peak creates about 1.73 million pending record deletes and takes roughly 69 minutes to drain at the same arrival rate. Measure per-store capacity independently because a bottleneck in one store can delay completion even when aggregate capacity looks healthy. Limit concurrency per shard, batch by subject, and alert on oldest unacknowledged task age.
+
+At 50,000 requests/day and 200 bytes per tombstone, 45 days of tombstones use about 450 MB of logical storage before replication and indexes. Use 45 days to size this scenario. The actual retention bound comes from the oldest admitted replay input, outstanding staged generations, and the ability to fence stale producers.
+
+| Failure | Detection and response |
+| --- | --- |
+| Process crashes after acceptance | The durable outbox republishes the task. Workers resume or retry by request, target, and generation. |
+| Search delete acknowledges late or a replica lags | Keep the subject hidden by the read fence. Verify visibility in serving generations before recording cleanup, or remove the lagging replica from service. |
+| A poisoned event sits in the retry queue | Retain the fence, surface the blocked target, and replay through the same guarded consumer after repair. |
+| Ledger is stale or unavailable during restore | Refuse promotion. Recover the independent ledger and verify the complete offset range before retrying. |
+| A backup copy has an unknown expiry | Keep the receipt at `live_erased` with expiry evidence pending if the restore gate covers the copy. If the copy can bypass the gate, mark the request `blocked` and contain that path. |
+
+## Run and verify
+
+This deterministic in-memory model uses a single ledger offset, a primary store and search index represented by sets, and a generation check for restore. Each method runs as one sequential operation. In production, storage fencing, durable acknowledgements, and the routing transaction supply that ordering across processes. A receipt revision advances when the model reaches a new state.
+
+<CodeRunner language="python" code={`
+class Erasure:
+    def __init__(self, subjects):
+        self.primary = set(subjects)
+        self.search = set(self.primary)
+        self.ledger = {}
+        self.receipts = {}
+
+    def accept(self, subject):
+        if subject not in self.ledger:
+            self.ledger[subject] = len(self.ledger) + 1
+            self.receipts[subject] = (1, 1, 1, "pending")
+        return self.ledger[subject]
+
+    def project(self, subject):
+        if subject in self.ledger:
+            return False
+        self.search.add(subject)
+        return True
+
+    def purge_primary(self, subject):
+        assert subject in self.ledger
+        self.primary.discard(subject)
+
+    def purge_search(self, subject):
+        assert subject in self.ledger
+        self.search.discard(subject)
+
+    def receipt(self, subject, *, artifacts_expired=False):
+        schema, policy, revision, previous = self.receipts[subject]
+        state = "pending"
+        if subject not in self.primary and subject not in self.search:
+            state = "complete" if artifacts_expired or previous == "complete" else "live_erased"
+        if state != previous:
+            revision += 1
+            self.receipts[subject] = (schema, policy, revision, state)
+        return self.receipts[subject]
+
+    def scrub(self, snapshot):
+        return frozenset(snapshot).difference(self.ledger), len(self.ledger)
+
+    def promote(self, checked):
+        rows, watermark = checked
+        if watermark != len(self.ledger) or not rows.isdisjoint(self.ledger):
+            return False
+        self.primary = set(rows)
+        self.search = set(rows)
+        return True
+
+
+if globals().get("__name__", "__main__") == "__main__":
+    alice, bob = ("tenant-a", "alice"), ("tenant-a", "bob")
+    service = Erasure([alice, bob])
+    snapshot = frozenset(service.primary)
+    service.accept(alice)
+    service.purge_primary(alice)
+    print(service.receipt(alice))
+    service.purge_search(alice)
+    print(service.receipt(alice))
+    print("late upsert applied:", service.project(alice))
+
+    checked = service.scrub(snapshot)
+    service.accept(bob)
+    print("stale restore promoted:", service.promote(checked))
+    print("fresh restore promoted:", service.promote(service.scrub(snapshot)))
+    print(service.receipt(alice, artifacts_expired=True))
+`} />
+
+Expected output
+
+```text
+(1, 1, 1, 'pending')
+(1, 1, 2, 'live_erased')
+late upsert applied: False
+stale restore promoted: False
+fresh restore promoted: True
+(1, 1, 3, 'complete')
+```
+
+### Independent tests
+
+Save the Python runner as `erasure.py` and the test listing as `test_erasure.py` in the same directory. Run `python -m unittest -v test_erasure`. Each test uses a fresh model and checks state independently of the demo output.
+
+```python
+import unittest
+
+from erasure import Erasure
+
+
+class ErasureTests(unittest.TestCase):
+    def setUp(self):
+        self.user = ("a", "u1")
+        self.other = ("a", "u2")
+        self.same_id = ("b", "u1")
+        self.subjects = {self.user, self.other, self.same_id}
+        self.service = Erasure(self.subjects)
+
+    def test_duplicate_acceptance_reuses_fence_and_receipt(self):
+        first = self.service.accept(self.user)
+        self.assertEqual(self.service.accept(self.user), first)
+        self.assertEqual(len(self.service.ledger), 1)
+        self.assertEqual(self.service.receipt(self.user), (1, 1, 1, "pending"))
+
+    def test_cleanup_and_replay_are_subject_scoped(self):
+        self.service.accept(self.user)
+        for _ in range(2):
+            self.service.purge_primary(self.user)
+            self.service.purge_search(self.user)
+            self.assertFalse(self.service.project(self.user))
+        expected = {self.other, self.same_id}
+        self.assertEqual(self.service.primary, expected)
+        self.assertEqual(self.service.search, expected)
+        self.assertTrue(self.service.project(self.same_id))
+
+    def test_complete_requires_both_purges_and_artifact_evidence(self):
+        self.service.accept(self.user)
+        self.service.purge_primary(self.user)
+        self.assertEqual(self.service.receipt(self.user, artifacts_expired=True),
+                         (1, 1, 1, "pending"))
+        self.service.purge_search(self.user)
+        self.assertEqual(self.service.receipt(self.user), (1, 1, 2, "live_erased"))
+        self.assertEqual(self.service.receipt(self.user), (1, 1, 2, "live_erased"))
+        self.assertEqual(self.service.receipt(self.user, artifacts_expired=True),
+                         (1, 1, 3, "complete"))
+        self.assertEqual(self.service.receipt(self.user), (1, 1, 3, "complete"))
+
+    def test_current_watermark_cannot_promote_unscrubbed_rows(self):
+        head = self.service.accept(self.user)
+        unchecked = (frozenset(self.subjects), head)
+        self.assertFalse(self.service.promote(unchecked))
+        self.assertEqual(self.service.primary, self.subjects)
+
+    def test_restore_rejects_advanced_ledger_and_preserves_other_tenant(self):
+        self.service.accept(self.user)
+        stale = self.service.scrub(self.subjects)
+        self.service.accept(self.other)
+        self.assertFalse(self.service.promote(stale))
+        self.assertEqual(self.service.primary, self.subjects)
+        self.assertEqual(self.service.search, self.subjects)
+        self.assertTrue(self.service.promote(self.service.scrub(self.subjects)))
+        self.assertEqual(self.service.primary, {self.same_id})
+        self.assertEqual(self.service.search, {self.same_id})
+```
+
+## Practice
+
+A search worker goes offline just after request A is accepted. Its retry queue still contains an upsert for A. Meanwhile, an operator restores yesterday's snapshot to a new generation, and request B arrives just after the restore checks the ledger. Draw the order of fences, purge acknowledgements, and promotion checks. List the evidence that moves A to `live_erased` and then `complete` if one archived log copy lacks a verified expiry date. Calculate the backlog drain time if arrivals stay at 480 deletes/s and the workers recover at only 600 deletes/s.
+
+## Quiz
+
+<Quiz id="sd-design-a-data-erasure-workflow" tags={["data-erasure","replay","backups"]} questions={[
+  {"type":"mcq","q":"Why does the index sink retain a subject fence after deletion?","options":["To recover the deleted search document","To discard delayed upserts for that subject","To hold the next request until backup expiry"],"answer":1,"explain":"A delayed or replayed upsert can otherwise repopulate the index after a successful purge."},
+  {"type":"mcq","q":"A restore checked ledger position 18. The head is 19 at promotion. What should happen?","options":["Open the route after clearing the search cache","Open the route because 18 was current during verification","Keep the route closed, apply the new tombstone, and verify again"],"answer":2,"explain":"Promotion requires the checked watermark to match the current head at the serialized switch."},
+  {"type":"mcq","q":"All serving copies are cleared and recovery artifacts remain behind a verified gate. Which receipt state applies?","options":["Live erased","Complete","Pending"],"answer":0,"explain":"The example policy requires verified artifact expiry or destruction before issuing a complete receipt."}
+]} />
+
+## Sources
+
+- PostgreSQL describes how restoring a base backup and replaying archived write-ahead logs can recover historical state. The restore gate in this design reapplies deletions after that recovery. [PostgreSQL 18, Continuous Archiving and Point-in-Time Recovery](https://www.postgresql.org/docs/18/continuous-archiving.html)
+- Kafka documents how the tombstone retention interval bounds a consumer's scan of a compacted topic. The deletion ledger here covers every admitted replay and restore source. [Apache Kafka, Topic Configuration](https://kafka.apache.org/43/generated/topic_config.html)

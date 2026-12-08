@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("303");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("304");
   });
 });
 
@@ -1775,6 +1775,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs-ii/bridge-tree-queries/", [
       ["From bridges to components","Contract and keep b"],
       ["One bridge, two subtree tests","Apply XOR"],
+    ], true],
+    ["/sd/trust-and-governance-case-studies/design-a-data-erasure-workflow/", [
+      ["Erase live copies and suppress replay","Drop the replayed upsert"],
+      ["Gate a restore on the deletion ledger","Promote only at the current watermark"],
     ], true],
   ];
 
