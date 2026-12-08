@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("320");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("321");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 159 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 160 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1843,6 +1843,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/number-theory-ii/primitive-roots/", [
       ["Follow powers inside a proper subgroup","Return to one after three steps"],
       ["Rule out all proper orders","Pass the final test at exponent four"],
+    ], true],
+    ["/cp/game-theory-and-counting/subset-convolution/", [
+      ["Collect candidates by rank","Keep track of their actual unions"],
+      ["Read only the union-size coefficient","Keep the two disjoint pairs at the full mask"],
     ], true],
   ];
 

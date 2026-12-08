@@ -1,0 +1,111 @@
+---
+title: "Fast Subset Convolution with Ranked Transforms"
+track: cp
+module: game-theory-and-counting
+order: 9
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/dynamic-programming-ii/sum-over-subsets-dp","cp/number-theory-ii/mobius-inversion"]
+tags: ["subset-dp","zeta-transform","convolution"]
+type: lesson
+furtherReading:
+  - title: "Björklund, Husfeldt, Kaski and Koivisto — Fourier Meets Möbius"
+    url: https://arxiv.org/abs/cs/0611101
+---
+
+## Count ordered disjoint splits
+
+For each mask S, compute the sum of f(A)·g(S minus A) over all submasks A. A and its complement within S are ordered roles, and each bit of S is assigned to exactly one. Across all output masks, the direct submask loop has 3^n pairs: every bit goes to A, to the other part, or outside S.
+
+The fast method first groups inputs by popcount. For each rank k, take the subset zeta transform of the layer containing exactly the k-bit masks. At mask S, the result is a sum over k-bit submasks of S. Multiply the two ranked sums as polynomials in a formal degree variable, separately at each S. The coefficient of degree k counts all pairs of submasks in S with total size k, including overlapping pairs.
+
+<ConceptWalkthrough
+  title="Collect candidates by rank"
+  nodes={[{"id":"n0","label":"Left","x":24,"y":25},{"id":"n1","label":"Degree","x":50,"y":67},{"id":"n2","label":"Right","x":76,"y":25}]}
+  frames={[
+    {"title":"Choose one bit from each side","note":"The ambient mask contains a and b. Each rank-one layer includes a and b.","values":{"n0":"a,b","n1":"1 + 1","n2":"a,b"},"active":["n0","n2"]},
+    {"title":"Multiply the two rank-one sums","note":"Four ordered pairs appear after multiplication for degree two.","values":{"n0":"2 terms","n1":"4 pairs","n2":"2 terms"},"active":["n0","n1","n2"]},
+    {"title":"Keep track of their actual unions","note":"Two pairs use the same bit twice. Only the cross pairs cover both bits.","values":{"n0":"aa,bb","n1":"2 cross","n2":"ab,ba"},"active":["n1"]},
+  ]}
+/>
+
+## Invert before reading the diagonal
+
+For each coefficient k, apply subset Möbius inversion over masks. A pair with union U was counted once for every S containing U, so inversion isolates its contribution at U. Now keep only the coefficient with k equal to popcount(U). Since the union has size |A|+|B|−|A∩B|, equality of rank and union size holds exactly when A and B are disjoint. These are precisely the ordered splits direct submask enumeration would visit. With additive inverses, the same construction works on modular values; use subtraction in the inverse transform.
+
+<ConceptWalkthrough
+  title="Read only the union-size coefficient"
+  nodes={[{"id":"n0","label":"Union","x":24,"y":25},{"id":"n1","label":"Degree","x":50,"y":67},{"id":"n2","label":"Result","x":76,"y":25}]}
+  frames={[
+    {"title":"Invert over mask inclusion","note":"Remove the inherited contributions with smaller unions.","values":{"n0":"exact","n1":"2","n2":"invert"},"active":["n0","n1"]},
+    {"title":"Discard the degree-two terms at a singleton","note":"A repeated singleton has total rank two and union size one.","values":{"n0":"size 1","n1":"2","n2":"discard"},"active":["n0","n2"]},
+    {"title":"Keep the two disjoint pairs at the full mask","note":"Their degree equals the size of their union.","values":{"n0":"size 2","n1":"2","n2":"keep 2"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Complexity and practice
+
+There are n+1 rank layers. Each transform takes O(n2^n) additions, and polynomial multiplication at each mask uses O(n²) operations. Discard degrees above n because they cannot appear on the output diagonal. Time is O(n²2^n) ring operations and space is O(n2^n) ring elements. In Python, arithmetic on large integers can cost more than one machine operation.
+
+1. Compute the result on a universe of one item where f and g are both one on all masks.
+2. Give an overlapping pair that contaminates a degree-two coefficient before inversion.
+3. Replace the multiplication by a min-plus combine. Identify the step that requires additive inverses and prevents using this algorithm directly.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from random import Random
+
+def transform(row, n, sign):
+    for bit in range(n):
+        flag = 1 << bit
+        for mask in range(len(row)):
+            if mask & flag:
+                row[mask] += sign * row[mask ^ flag]
+
+def ranked_convolution(f, g, n):
+    size = 1 << n
+    ranks = [mask.bit_count() for mask in range(size)]
+    left = [[0] * size for _ in range(n + 1)]
+    right = [[0] * size for _ in range(n + 1)]
+    for mask, rank in enumerate(ranks):
+        left[rank][mask], right[rank][mask] = f[mask], g[mask]
+    for row in left + right:
+        transform(row, n, 1)
+    result = [0] * size
+    for k in range(n + 1):
+        coeff = [sum(left[i][mask] * right[k - i][mask]
+                     for i in range(k + 1)) for mask in range(size)]
+        transform(coeff, n, -1)
+        for mask in range(size):
+            if ranks[mask] == k:
+                result[mask] = coeff[mask]
+    return result
+
+def brute(f, g):
+    output = []
+    for mask in range(len(f)):
+        total = f[0] * g[mask]
+        sub = mask
+        while sub:
+            total += f[sub] * g[mask ^ sub]
+            sub = (sub - 1) & mask
+        output.append(total)
+    return output
+
+assert ranked_convolution([1] * 4, [1] * 4, 2) == [1, 2, 2, 4]
+rng = Random(199)
+for n in range(8):
+    for _ in range(25):
+        f = [rng.randrange(-4, 5) for _ in range(1 << n)]
+        g = [rng.randrange(-4, 5) for _ in range(1 << n)]
+        assert ranked_convolution(f, g, n) == brute(f, g)
+print("Matched direct ordered splits on 200 seeded inputs, including n = 0.")
+`} />
+
+## Quiz
+
+<Quiz id="cp-subset-convolution" tags={["subset-dp","zeta-transform","convolution"]} questions={[
+  {"type":"mcq","q":"What does Möbius inversion isolate?","options":["The pair's exact union","The pair's smaller operand","Only mask parity"],"answer":0,"explain":"Each pair was inherited by every superset of its union."},
+  {"type":"mcq","q":"When does total rank equal the size of the union?","options":["Exactly when the subsets do not overlap","When the subsets have equal size","When both subsets are nonempty"],"answer":0,"explain":"Their difference in size is precisely the intersection size."},
+]} />
