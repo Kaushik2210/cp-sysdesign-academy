@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("300");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("301");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 146 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 147 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1763,6 +1763,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/trust-and-governance-case-studies/design-a-tamper-evident-audit-log/", [
       ["Commit one sequence per event","Return the original receipt"],
       ["Detect a truncated suffix","Reject the short response"],
+    ], true],
+    ["/cp/advanced-strings/lyndon-factorization/", [
+      ["Follow the comparison cursor in ababaa","Stop at the smaller incoming character"],
+      ["Emit the Lyndon factors of ababaa","Finish with two one-letter factors"],
     ], true],
   ];
 
