@@ -1,0 +1,225 @@
+---
+title: Johnson's Algorithm
+track: cp
+module: graphs-ii
+order: 9
+difficulty: hard
+estMinutes: 35
+prerequisites: [cp/graphs/bellman-ford, cp/graphs/dijkstra-shortest-paths, cp/graphs-ii/floyd-warshall-and-matrix-powers]
+tags: [graph, all-pairs, johnson, bellman-ford, dijkstra, reweighting]
+type: lesson
+furtherReading:
+  - title: "Donald B. Johnson, Efficient Algorithms for Shortest Paths in Sparse Networks (1977)"
+    url: https://dl.acm.org/doi/10.1145/321992.321993
+---
+
+## Intuition
+
+You need a shortest distance for every ordered pair in a sparse directed graph, and some edges have negative weights. Johnson runs Bellman–Ford once to find a potential at each vertex. These potentials turn every edge weight nonnegative while preserving the ordering of paths with the same endpoints. Then one Dijkstra run per source gives the distance table.
+
+## Definition
+
+1. Add a super-source `q` with a zero-weight edge to every original vertex and no incoming edges. Run Bellman–Ford from `q`. If an edge can still be relaxed after the usual passes, report a negative cycle and stop. The zero-weight edges make every original cycle reachable, and no cycle can include `q`.
+2. Let `h[v] = dist(q, v)`. For each original edge `u → v`, set `w'(u, v) = w(u, v) + h[u] − h[v]`. The shortest-path inequality `h[v] ≤ h[u] + w(u, v)` makes `w'` nonnegative.
+3. Run Dijkstra from each original source `s` on the reweighted original graph. Along a path from `s` to `t`, each interior potential appears with both signs and cancels. Thus every path between those endpoints changes by the same amount, `h[s] − h[t]`. Restore a finite distance with `d(s, t) = d'(s, t) − h[s] + h[t]`. Leave unreachable pairs at infinity.
+
+The implementation uses an implicit super-source. Initializing every potential to zero has the same effect as relaxing its zero-weight edges first. A shortest path after that first step can use at most `n − 1` original edges when there is no negative cycle. Scan the original edges up to `n − 1` times, stopping after a pass with no changes, then check for one more possible relaxation.
+
+## Worked examples
+
+<ConceptWalkthrough
+  title="Reweight edges and recover an original distance"
+  nodes={[
+    {id: "q", label: "q", x: 50, y: 18},
+    {id: "a", label: "A", x: 17, y: 52},
+    {id: "b", label: "B", x: 50, y: 77},
+    {id: "c", label: "C", x: 83, y: 52},
+    {id: "d", label: "D", x: 17, y: 18},
+  ]}
+  edges={[{from: "a", to: "b"}, {from: "b", to: "c"}, {from: "a", to: "c"}]}
+  frames={[
+    {
+      title: "Compute the potentials",
+      note: "The original edges A→B, B→C and A→C cost 2, −4 and 1. D is isolated. Add zero-cost edges from q. Bellman–Ford reaches C at cost −4 via q→B→C.",
+      active: ["q", "b", "c"],
+      values: {a: "h = 0", b: "h = 0", c: "h = −4", d: "h = 0"},
+      edges: [{from: "q", to: "a"}, {from: "q", to: "b"}, {from: "q", to: "c"}, {from: "q", to: "d"}, {from: "a", to: "b"}, {from: "b", to: "c"}, {from: "a", to: "c"}],
+    },
+    {
+      title: "Run Dijkstra from A",
+      note: "The reweighted A→B, B→C and A→C costs are 2, 0 and 5. Dijkstra reaches C via B at cost 2. The super-source is out of the graph, and D is unreachable.",
+      active: ["a", "b", "c"],
+      values: {a: "d′ = 0", b: "d′ = 2", c: "d′ = 2", d: "d′ = ∞"},
+    },
+    {
+      title: "Recover A→C = −2 and keep A→D = ∞",
+      note: "Undo the shift at C with 2 − h[A] + h[C] = 2 − 0 − 4 = −2. The original path A→B→C costs 2 − 4. Keep infinity at D.",
+      active: ["a", "b", "c", "d"],
+      values: {a: "d = 0", b: "d = 2", c: "d = −2", d: "d = ∞"},
+      edges: [{from: "a", to: "b"}, {from: "b", to: "c"}],
+    },
+  ]}
+/>
+
+<ConceptWalkthrough
+  title="Detect a negative cycle in a separate component"
+  nodes={[
+    {id: "q", label: "q", x: 50, y: 18},
+    {id: "s", label: "S", x: 18, y: 62},
+    {id: "b", label: "B", x: 56, y: 70},
+    {id: "c", label: "C", x: 83, y: 53},
+  ]}
+  edges={[{from: "b", to: "c"}, {from: "c", to: "b"}]}
+  frames={[
+    {
+      title: "Start at the isolated vertex",
+      note: "S cannot reach B or C. Bellman–Ford from S alone would miss the cycle B→C→B, whose edges cost −3 and +1.",
+      active: ["s"],
+      values: {s: "isolated", b: "unreachable", c: "unseen"},
+    },
+    {
+      title: "Give the super-source access",
+      note: "Zero-cost edges from q reach S, B and C. Enter the cycle at B. Each full lap lowers the walk cost by 2.",
+      active: ["q", "b", "c"],
+      values: {q: "start", b: "enter at 0", c: "−2/lap"},
+      edges: [{from: "q", to: "s"}, {from: "q", to: "b"}, {from: "q", to: "c"}, {from: "b", to: "c"}, {from: "c", to: "b"}],
+    },
+    {
+      title: "An extra relaxation detects the cycle",
+      note: "After the allotted Bellman–Ford passes, some edge still improves a distance. Johnson reports a negative cycle before reweighting or running Dijkstra.",
+      active: ["b", "c"],
+      values: {b: "cycle", c: "sum −2"},
+    },
+  ]}
+/>
+
+## Code and experiment
+
+The runner returns a matrix of distances, with infinity for unreachable pairs, or `None` if the graph contains a negative cycle. Its independent Floyd–Warshall oracle works directly on the original weights and uses a negative diagonal to detect cycles. The checks cover both walkthroughs, parallel edges, self-loops, isolated vertices, and all 729 loop-free three-vertex graphs with each arc absent or weighted −2 or 3.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from heapq import heappop, heappush
+from itertools import product
+
+INF = float("inf")
+
+
+def bellman_ford_potentials(n, edges):
+    h = [0] * n  # The zero-weight edges from q have already been relaxed.
+    for _ in range(n - 1):
+        changed = False
+        for u, v, weight in edges:
+            candidate = h[u] + weight
+            if candidate < h[v]:
+                h[v] = candidate
+                changed = True
+        if not changed:
+            return h
+
+    if any(h[u] + weight < h[v] for u, v, weight in edges):
+        return None
+    return h
+
+
+def johnson(n, edges):
+    h = bellman_ford_potentials(n, edges)
+    if h is None:
+        return None
+
+    graph = [[] for _ in range(n)]
+    for u, v, weight in edges:
+        graph[u].append((v, weight + h[u] - h[v]))
+
+    result = []
+    for source in range(n):
+        dist = [INF] * n
+        dist[source] = 0
+        heap = [(0, source)]
+        while heap:
+            cost, u = heappop(heap)
+            if cost != dist[u]:
+                continue
+            for v, weight in graph[u]:
+                candidate = cost + weight
+                if candidate < dist[v]:
+                    dist[v] = candidate
+                    heappush(heap, (candidate, v))
+
+        result.append([
+            cost - h[source] + h[v] if cost != INF else INF
+            for v, cost in enumerate(dist)
+        ])
+    return result
+
+
+def floyd_warshall(n, edges):
+    dist = [[INF] * n for _ in range(n)]
+    for u in range(n):
+        dist[u][u] = 0
+    for u, v, weight in edges:
+        dist[u][v] = min(dist[u][v], weight)
+
+    for k in range(n):
+        for u in range(n):
+            for v in range(n):
+                dist[u][v] = min(dist[u][v], dist[u][k] + dist[k][v])
+    return None if any(dist[u][u] < 0 for u in range(n)) else dist
+
+
+example = [(0, 1, 2), (1, 2, -4), (0, 2, 1)]
+expected = [
+    [0, 2, -2, INF],
+    [INF, 0, -4, INF],
+    [INF, INF, 0, INF],
+    [INF, INF, INF, 0],
+]
+assert bellman_ford_potentials(4, example) == [0, 0, -4, 0]
+assert johnson(4, example) == floyd_warshall(4, example) == expected
+print("From A to A, B, C, D:", expected[0])
+
+separate_cycle = [(1, 2, -3), (2, 1, 1)]
+assert johnson(3, separate_cycle) is floyd_warshall(3, separate_cycle) is None
+print("Negative cycle detected outside S's component.")
+
+edge_cases = [
+    (1, [(0, 0, -1)], None),
+    (2, [(0, 0, 0), (0, 1, 5), (0, 1, -2)], [[0, -2], [INF, 0]]),
+    (2, [], [[0, INF], [INF, 0]]),
+]
+for n, edges, expected in edge_cases:
+    assert johnson(n, edges) == floyd_warshall(n, edges) == expected
+
+arcs = [(u, v) for u in range(3) for v in range(3) if u != v]
+checked = 0
+for weights in product((None, -2, 3), repeat=len(arcs)):
+    edges = [(u, v, w) for (u, v), w in zip(arcs, weights) if w is not None]
+    assert johnson(3, edges) == floyd_warshall(3, edges), edges
+    checked += 1
+print(f"Floyd–Warshall agrees on all {checked} exhaustive cases.")
+`} />
+
+## Complexity and pitfalls
+
+With `n` vertices and `m` original edges, the lazy binary heap can hold `O(m + 1)` entries during a Dijkstra run. Including the `O(nm + n)` potential phase and all distance rows, the code takes `O(n² + nm log(m + 2))` time and `O(n² + n + m)` space. Floyd–Warshall takes `O(n³)` time and `O(n²)` space. Johnson is a good fit when `m` is near linear in `n`. For dense graphs, Floyd–Warshall has the simpler loop and avoids the heap overhead. The full distance table alone costs `O(n²)` space either way.
+
+- Adding a fixed constant to each edge changes a path by that constant times its edge count. Paths with different edge counts can swap order.
+- The super-source is used only for potentials. Dijkstra traverses only original edges, and restoration applies only to finite entries.
+- Johnson's negative-cycle report is global. In a graph with a negative cycle, Floyd–Warshall can classify affected pairs by checking whether a source can reach a vertex with a negative diagonal and that vertex can reach the target.
+
+## Practice
+
+1. **Trace a different source.** In the first walkthrough, run Dijkstra from B, then restore the row in A, B, C, D order. Check against `[∞, 0, −4, ∞]`.
+2. **Turn the cycle into a zero-cost cycle.** In the second walkthrough, change C→B from +1 to +3. Predict the potentials and both directions' original distances. With S, B, C in that order, the potentials are `[0, 0, −3]`, both cycle edges reweight to zero, and the original B→C and C→B distances are −3 and +3.
+3. **Stream the answers.** Change the implementation to emit each row as soon as it is restored. Check for a negative cycle before emitting any rows, and compare the emitted rows with the oracle. Excluding saved output, aim for `O(n + m)` space.
+
+## Quiz
+
+<Quiz id="cp-m21-johnson" tags={["graph", "johnson", "all-pairs"]} questions={[
+  {type: "mcq", q: "Which inequality makes w(u, v) + h[u] − h[v] nonnegative?", options: ["h[u] ≤ h[v]", "h[v] ≤ h[u] + w(u, v)", "w(u, v) ≥ 0"], answer: 1, explain: "The shortest distance to v is at most the cost of reaching u and taking u→v."},
+  {type: "mcq", q: "If d′(s, t) = 7, h[s] = −2 and h[t] = −5, what is d(s, t)?", options: ["4", "10", "7"], answer: 0, explain: "Restore the original cost with 7 − (−2) + (−5) = 4."},
+  {type: "mcq", q: "Why can Bellman–Ford detect a negative cycle in a separate component?", options: ["Dijkstra reaches it later", "The zero-weight edges from q reach every vertex", "The diagonal is always zero"], answer: 1, explain: "The super-source can enter the cycle regardless of which original vertices can reach it."},
+  {type: "mcq", q: "A vertex t is unreachable from s after reweighting. What should the original table contain?", options: ["h[t] − h[s]", "0", "Infinity"], answer: 2, explain: "Reweighting keeps the original directed edges, so it preserves reachability."},
+]} />
+
+## Further reading
+
+- [Donald B. Johnson, Efficient Algorithms for Shortest Paths in Sparse Networks (1977)](https://dl.acm.org/doi/10.1145/321992.321993)

@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("296");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("297");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 145 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 146 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1747,6 +1747,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/graphs-ii/biconnected-components/", [
       ["Split at C","Two blocks"],
       ["Build the block-cut forest","Link at V"],
+    ], true],
+    ["/cp/graphs-ii/johnsons-algorithm/", [
+      ["Reweight edges and recover an original distance","Recover A→C = −2 and keep A→D = ∞"],
+      ["Detect a negative cycle in a separate component","An extra relaxation detects the cycle"],
     ], true],
   ];
 
