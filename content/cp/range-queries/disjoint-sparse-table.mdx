@@ -1,0 +1,110 @@
+---
+title: "Disjoint Sparse Tables for Associative Queries"
+track: cp
+module: range-queries
+order: 10
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/range-queries/sparse-table"]
+tags: ["sparse-table","range-queries","associativity"]
+type: lesson
+furtherReading:
+  - title: "Library Checker — Static Range Composite"
+    url: https://judge.yosupo.jp/problem/static_range_composite
+---
+
+## Split once, without overlap
+
+Given a fixed array and an associative operation, aggregate any nonempty interval in constant time when combining two summaries costs constant time. This includes addition and fixed-size function composition. The overlapping blocks of an ordinary sparse table can repeat elements, so they require an idempotent operation such as minimum. Disjoint sparse tables precompute suffixes and prefixes around block midpoints.
+
+Use half-open intervals [l,r). A singleton returns the original value. Otherwise let h be the highest set bit in l XOR (r−1). The endpoints agree at all higher bits and differ at h, with l in the left half of their common block and r−1 in the right half. At level h that block has length 2 raised to h+1. Its midpoint separates the query into the stored suffix starting at l and the stored prefix ending at r−1. Each index appears exactly once. Preserve left-to-right order even when the operation is noncommutative.
+
+For indices 2 through 5 inclusive, the endpoint XOR is 7. Bit 2 identifies the midpoint at index 4. The query is the suffix over indices 2–3 followed by the prefix over 4–5.
+
+<ConceptWalkthrough
+  title="Choose a split using the highest different bit"
+  nodes={[{"id":"n0","label":"Left","x":24,"y":25},{"id":"n1","label":"Split","x":50,"y":67},{"id":"n2","label":"Right","x":76,"y":25}]}
+  frames={[
+    {"title":"Use inclusive endpoints for XOR","note":"The half-open interval [2,6) has endpoints 2 and 5.","values":{"n0":"2","n1":"2 XOR 5","n2":"5"},"active":["n0","n2"]},
+    {"title":"Find the highest different bit","note":"The value 7 has highest set bit 2, so use blocks of length 8.","values":{"n0":"2","n1":"bit 2","n2":"5"},"active":["n1"]},
+    {"title":"Join a suffix and prefix at four","note":"Use indices 2–3 and 4–5 exactly once.","values":{"n0":"2,3","n1":"mid 4","n2":"4,5"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Build summaries in order
+
+In each left half, scan right to left and prepend the next value to the accumulated suffix. In each right half, scan left to right and append the new value. Clip the final short block at the array length. For an empty query, a general associative operation may lack an identity, so the implementation rejects empty intervals. If your problem provides an identity, you can return it explicitly.
+
+<ConceptWalkthrough
+  title="Preserve order while building summaries"
+  nodes={[{"id":"n0","label":"Suffix","x":24,"y":25},{"id":"n1","label":"Middle","x":50,"y":67},{"id":"n2","label":"Prefix","x":76,"y":25}]}
+  frames={[
+    {"title":"Start at the midpoint boundary","note":"The two halves meet between d and e in abcdefgh.","values":{"n0":"d","n1":"split","n2":"e"},"active":["n0","n2"]},
+    {"title":"Extend the suffix by prepending","note":"The suffix starting at c is cd. The prefix through f is ef.","values":{"n0":"cd","n1":"split","n2":"ef"},"active":["n0","n2"]},
+    {"title":"Combine left before right","note":"The interval is cdef. Reversing the summaries would produce efcd.","values":{"n0":"cd","n1":"cdef","n2":"ef"},"active":["n1"]},
+  ]}
+/>
+
+## Cost and practice
+
+Build uses O(n log(n+1)) summary cells and combine operations. A query uses one combine and an index-bit calculation. The constant-time claim assumes fixed-size summaries and word-size indices. String concatenation in the demo illustrates order; copied strings have length-dependent time and space.
+
+1. Trace [4,7) and [3,4) in an array of length seven.
+2. Explain why the table can answer range products in a monoid without an inverse.
+3. Compare with a segment tree when a single value can change after every query.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from functools import reduce
+from random import Random
+
+class DisjointTable:
+    def __init__(self, values, combine):
+        self.values = tuple(values)
+        self.combine = combine
+        n = len(values)
+        self.rows = []
+        for h in range((n - 1).bit_length() if n else 0):
+            half = 1 << h
+            row = [None] * n
+            for start in range(0, n, 2 * half):
+                middle = min(start + half, n)
+                stop = min(start + 2 * half, n)
+                row[middle - 1] = values[middle - 1]
+                for i in range(middle - 2, start - 1, -1):
+                    row[i] = combine(values[i], row[i + 1])
+                if middle < stop:
+                    row[middle] = values[middle]
+                    for i in range(middle + 1, stop):
+                        row[i] = combine(row[i - 1], values[i])
+            self.rows.append(row)
+
+    def query(self, left, stop):
+        if not (0 <= left < stop <= len(self.values)):
+            raise ValueError("expected a nonempty range")
+        right = stop - 1
+        if left == right:
+            return self.values[left]
+        h = (left ^ right).bit_length() - 1
+        return self.combine(self.rows[h][left], self.rows[h][right])
+
+rng = Random(89)
+for n in range(1, 49):
+    values = [rng.randint(-9, 9) for _ in range(n)]
+    words = [chr(65 + rng.randrange(26)) for _ in range(n)]
+    for data, op in [(values, lambda a, b: a + b),
+                     (words, lambda a, b: a + b)]:
+        table = DisjointTable(data, op)
+        for l in range(n):
+            for r in range(l + 1, n + 1):
+                assert table.query(l, r) == reduce(op, data[l:r])
+print("Verified sums and ordered concatenations across every interval for sizes 1–48.")
+`} />
+
+## Quiz
+
+<Quiz id="cp-disjoint-sparse-table" tags={["sparse-table","range-queries","associativity"]} questions={[
+  {"type":"mcq","q":"What chooses the midpoint?","options":["The highest differing bit of the two inclusive endpoints","The smallest set bit of the length","The larger endpoint alone"],"answer":0,"explain":"At that bit the endpoints first split into opposite halves of one aligned block."},
+  {"type":"mcq","q":"Which algebraic condition is required?","options":["Associativity","Commutativity","Idempotence"],"answer":0,"explain":"The summaries are combined in order and disjointly."},
+]} />
