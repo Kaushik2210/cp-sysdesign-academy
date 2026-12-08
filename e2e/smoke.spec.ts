@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("319");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("320");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 158 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 159 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1839,6 +1839,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/platform-operations-case-studies/design-an-incident-telemetry-pipeline/", [
       ["Reserve room for critical telemetry","Accept and export the error first"],
       ["Distinguish silence from missing telemetry","Mark a missing report unknown"],
+    ], true],
+    ["/cp/number-theory-ii/primitive-roots/", [
+      ["Follow powers inside a proper subgroup","Return to one after three steps"],
+      ["Rule out all proper orders","Pass the final test at exponent four"],
     ], true],
   ];
 
