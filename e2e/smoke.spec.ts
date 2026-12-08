@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("307");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("308");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 152 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 153 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1791,6 +1791,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/dynamic-programming-ii/bitset-subset-sums/", [
       ["Shift one old row per item","Reach six with the second three"],
       ["Recover a witness for sum six","Skip the two"],
+    ], true],
+    ["/cp/range-queries/implicit-segment-tree/", [
+      ["Allocate one update path","Store 5 in four nodes"],
+      ["Read across a missing branch","Return 5 with four nodes still allocated"],
     ], true],
   ];
 

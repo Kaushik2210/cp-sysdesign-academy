@@ -1,0 +1,200 @@
+---
+title: "Implicit Segment Trees for Sparse Range Sums"
+track: cp
+module: range-queries
+order: 9
+difficulty: medium
+estMinutes: 25
+prerequisites: ["cp/range-queries/segment-trees"]
+tags: ["segment-tree", "range-queries", "sparse-data"]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms, Dynamic segment tree"
+    url: https://cp-algorithms.com/data_structures/segment_tree.html#dynamic-segment-tree
+---
+
+## Intuition
+
+Suppose updates arrive one at a time at integer coordinates in `[-10**18, 10**18)`. Every value starts at zero. A dictionary handles point additions cheaply, but summing an interval by scanning the dictionary costs time proportional to the number of stored coordinates. An implicit segment tree stores sums for intervals touched by updates and treats missing branches as all zero.
+
+## Definition
+
+Choose fixed bounds `lo < hi` and start with a missing root. Each node represents a half-open interval and stores its total. A missing node represents an interval whose values are all zero. Split an interval at `mid = (lo + hi) // 2`, so the left child covers `[lo, mid)` and the right child covers `[mid, hi)`. A width-one interval is a leaf.
+
+- `add(x, delta)` adds a signed delta at `lo <= x < hi`. Follow the one path to `x`, allocate missing nodes on that path, and add `delta` to every total along it. Every interval on the path contains exactly one changed coordinate.
+- `range_sum(a, b)` sums coordinates with `a <= x < b`. This lesson accepts `lo <= a <= b <= hi`. An empty range returns zero. During traversal, a missing or disjoint node contributes zero, a fully covered node contributes its stored total, and a partially covered node contributes the sum of its two children. The traversal allocates no tree nodes.
+
+For domain width `U = hi - lo`, each operation takes O(1 + log U) worst-case time and at most O(1 + log U) stack space. An update follows one path. A sum query has at most two partially covered intervals per depth, and only those recurse. After `k` distinct coordinates receive nonzero deltas, at most O(k(1 + log U)) nodes exist. Paths can share ancestors, and repeated updates reuse their paths.
+
+## Worked example
+
+Use the smaller domain `[-4, 4)` to trace an update and a read. The diagrams show interval positions even when the corresponding node is missing.
+
+<ConceptWalkthrough
+  title="Allocate one update path"
+  nodes={[
+    {"id":"root","label":"[-4, 4)","x":50,"y":18},
+    {"id":"left","label":"[-4, 0)","x":26,"y":39},
+    {"id":"right","label":"[0, 4)","x":75,"y":39},
+    {"id":"branch","label":"[-4, -2)","x":26,"y":61},
+    {"id":"leaf","label":"[-3, -2)","x":26,"y":83}
+  ]}
+  edges={[
+    {"from":"root","to":"left"},{"from":"root","to":"right"},
+    {"from":"left","to":"branch"},{"from":"branch","to":"leaf"}
+  ]}
+  frames={[
+    {"title":"Start with a missing root","note":"The whole domain is zero. The tree has no allocated nodes.","active":["root"],"values":{"root":"missing","left":"missing","right":"missing","branch":"missing","leaf":"missing"}},
+    {"title":"Follow coordinate −3","note":"For add(-3, 5), take the left half at splits 0 and −2, then the right half at split −3. Equality goes right.","active":["root","left","branch","leaf"],"values":{"root":"split 0","left":"split −2","right":"missing","branch":"split −3","leaf":"target"}},
+    {"title":"Store 5 in four nodes","note":"Each interval on the path gains 5. The right half of the root and all other off-path branches stay missing.","active":["root","left","branch","leaf"],"values":{"root":"sum 5","left":"sum 5","right":"missing","branch":"sum 5","leaf":"sum 5"}}
+  ]}
+/>
+
+<ConceptWalkthrough
+  title="Read across a missing branch"
+  nodes={[
+    {"id":"root","label":"[-4, 4)","x":50,"y":23},
+    {"id":"left","label":"[-4, 0)","x":25,"y":70},
+    {"id":"right","label":"[0, 4)","x":75,"y":70}
+  ]}
+  edges={[{"from":"root","to":"left"},{"from":"root","to":"right"}]}
+  frames={[
+    {"title":"Split the query at 0","note":"The query [-4, 2) covers only part of the root, so read the two child references.","active":["root"],"values":{"root":"partial overlap","left":"sum 5","right":"missing"}},
+    {"title":"Take the left sum and skip the missing right","note":"The left interval is fully covered, so take its stored 5. The right child is missing and contributes zero even though [0, 2) overlaps it.","active":["left","right"],"values":{"left":"return 5","right":"return 0"}},
+    {"title":"Return 5 with four nodes still allocated","note":"Combine 5 + 0. Both branches stop at the child references, and the read leaves the tree unchanged.","active":["root"],"values":{"root":"return 5","left":"sum 5","right":"missing"}}
+  ]}
+/>
+
+## Run and verify
+
+The oracle stores point values in a dictionary and scans the keys for each query. It uses no tree intervals or recursive sums. The checks compare results and count node allocations before and after each read.
+
+<CodeRunner language="python" code={`from random import Random
+
+
+class Node:
+    def __init__(self):
+        self.total = 0
+        self.left = None
+        self.right = None
+
+
+class ImplicitSegmentTree:
+    def __init__(self, lo, hi):
+        if lo >= hi:
+            raise ValueError("domain must have positive width")
+        self.lo, self.hi = lo, hi
+        self.root = None
+        self.nodes_created = 0
+
+    def add(self, x, delta):
+        if not self.lo <= x < self.hi:
+            raise ValueError("point outside domain")
+        if delta != 0:
+            self.root = self._add(self.root, self.lo, self.hi, x, delta)
+
+    def _add(self, node, lo, hi, x, delta):
+        if node is None:
+            node = Node()
+            self.nodes_created += 1
+        node.total += delta
+        if hi - lo == 1:
+            return node
+        mid = (lo + hi) // 2
+        if x < mid:
+            node.left = self._add(node.left, lo, mid, x, delta)
+        else:
+            node.right = self._add(node.right, mid, hi, x, delta)
+        return node
+
+    def range_sum(self, a, b):
+        if not self.lo <= a <= b <= self.hi:
+            raise ValueError("invalid query bounds")
+        if a == b:
+            return 0
+        return self._sum(self.root, self.lo, self.hi, a, b)
+
+    def _sum(self, node, lo, hi, a, b):
+        if node is None or b <= lo or hi <= a:
+            return 0
+        if a <= lo and hi <= b:
+            return node.total
+        mid = (lo + hi) // 2
+        return self._sum(node.left, lo, mid, a, b) + self._sum(
+            node.right, mid, hi, a, b
+        )
+
+
+def scan_sum(points, a, b):
+    return sum(value for x, value in points.items() if a <= x < b)
+
+
+def check_query(tree, points, a, b):
+    before = tree.nodes_created
+    result = tree.range_sum(a, b)
+    assert tree.nodes_created == before, (a, b, "query allocated a node")
+    assert result == scan_sum(points, a, b), (a, b, result)
+    return result
+
+
+tree = ImplicitSegmentTree(-4, 4)
+points = {}
+check_query(tree, points, -4, 4)
+tree.add(0, 0)
+assert tree.nodes_created == 0
+tree.add(-3, 5)
+points[-3] = 5
+assert tree.nodes_created == 4
+assert check_query(tree, points, -4, 2) == 5
+assert check_query(tree, points, 0, 4) == 0
+assert check_query(tree, points, -3, -3) == 0
+tree.add(-3, -2)
+points[-3] -= 2
+assert tree.nodes_created == 4
+tree.add(3, -3)
+points[3] = -3
+assert check_query(tree, points, -4, 4) == 0
+assert check_query(tree, points, 3, 4) == -3
+assert check_query(tree, points, -4, 3) == 3
+assert check_query(tree, points, 4, 4) == 0
+
+rng = Random(9)
+for lo, hi in [(-3, -2), (-11, -2), (-5, 8), (-10**18, 10**18)]:
+    tree = ImplicitSegmentTree(lo, hi)
+    points = {}
+    for _ in range(300):
+        x = rng.choice([lo, hi - 1, rng.randrange(lo, hi)])
+        delta = rng.randint(-20, 20)
+        tree.add(x, delta)
+        points[x] = points.get(x, 0) + delta
+        a, b = sorted((rng.randint(lo, hi), rng.randint(lo, hi)))
+        check_query(tree, points, a, b)
+    check_query(tree, points, lo, hi)
+
+print("Examples and 1,200 randomized queries passed without query allocation.")
+`} />
+
+## Pitfalls
+
+- Keep the right endpoint exclusive. A point equal to the midpoint belongs to the right child, and a query ending at `b` excludes the value at `b`.
+- Use the missing reference as the stopping condition. A stored total of zero can hide contributions such as +3 and −3, which matter to a partial query.
+- Keep allocation in the update path. During a read, return zero as soon as you encounter a missing child.
+
+If update coordinates and query endpoints are known offline, you can sort the distinct update coordinates, give them dense ranks, and store their sums in a Fenwick tree. Map each endpoint with a lower-bound search, so `[a, b)` becomes `[lower_bound(a), lower_bound(b))` even when an endpoint falls in a gap. This uses O(k) space for `k` known update coordinates. An implicit tree accepts new update coordinates within its fixed domain as they arrive.
+
+## Practice
+
+1. On `[-4, 4)`, apply `add(-3, 5)`, `add(-2, -5)), then `add(-3, 2)`. Predict the total number of allocated nodes and both sums `range_sum(-4, 0)` and `range_sum(-2, 0)`. Check your answers with the runner.
+2. Add a point-assignment operation. First read the current value at `[x, x + 1)`, then compute the delta for `add`. Extend the dictionary test with assignments at both domain extremes.
+
+## Quiz
+
+<Quiz id="cp-ranges-implicit-segment-tree" tags={["segment-tree","range-queries","sparse-data"]} questions={[
+  {"type":"mcq","q":"A queried interval overlaps a missing child. What should the query do?","options":["Return zero for that child","Allocate the child and descend","Return the parent total"],"answer":0,"explain":"Every coordinate under a missing reference still holds its initial zero."},
+  {"type":"mcq","q":"A stored interval has total zero. What can a partial query conclude from that total?","options":["Every coordinate is zero","Its own sum may still be nonzero","Both child totals are zero"],"answer":1,"explain":"Signed values can cancel across the full interval while contributing to a smaller one."},
+  {"type":"mcq","q":"The sorted update coordinates are -7, 2, and 10. Which ranks does [-3, 10) cover?","options":["[0, 2)","[1, 3)","[1, 2)"],"answer":2,"explain":"The lower-bound ranks are 1 and 2, so only coordinate 2 is included."}
+]} />
+
+## Further reading
+
+CP-Algorithms explains the dynamic segment tree for point additions and range sums. Its sample calls an allocation helper during partial queries. In this lesson, a missing reference immediately contributes zero. [CP-Algorithms, Dynamic segment tree](https://cp-algorithms.com/data_structures/segment_tree.html#dynamic-segment-tree).
