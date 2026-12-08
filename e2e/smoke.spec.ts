@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("310");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("311");
   });
 });
 
@@ -1803,6 +1803,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/platform-operations-case-studies/design-a-progressive-delivery-controller/", [
       ["Advance on complete canary evidence","Authorize the 25% step with fresh evidence"],
       ["Abort while an analysis callback is in flight","Confirm stable traffic and finish the abort"],
+    ], true],
+    ["/sd/platform-operations-case-studies/design-a-secret-rotation-control-plane/", [
+      ["Move consumers through the overlap","Retire v1 after both cohorts acknowledge"],
+      ["Reject a stale finalize request","Reject the stale claim before queuing work"],
     ], true],
   ];
 
