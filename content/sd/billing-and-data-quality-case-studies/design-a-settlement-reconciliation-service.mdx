@@ -1,0 +1,253 @@
+---
+title: "Design a Settlement Reconciliation Service"
+track: sd
+module: billing-and-data-quality-case-studies
+order: 2
+difficulty: hard
+estMinutes: 35
+prerequisites: []
+tags: ["settlement-reconciliation", "immutable-ledger", "idempotency"]
+type: case-study
+furtherReading:
+  - title: "Adyen Settlement details report"
+    url: https://docs.adyen.com/reporting/settlement-reconciliation/transaction-level/settlement-details-report
+  - title: "Stripe Payout reconciliation report"
+    url: https://docs.stripe.com/reports/payout-reconciliation
+---
+
+## What the service reconciles
+
+A provider reports a USD capture with gross 10,000, fee 310, and net 9,690 in minor units. The internal ledger projects gross 10,000, fee 300, and net 9,700. The capture is present on both sides. The difference is 10 in the fee and the resulting net. An operator needs the exact report row and posting IDs behind that difference, even if a late posting changes the result tomorrow.
+
+Reconcile provider settlement detail against immutable internal postings. Publish reproducible results by settlement scope, track discrepancies (called breaks), and record decisions on proposed adjustments. The boundary ends at approval. Bank deposit matching is a separate reconciliation.
+
+## Architecture and evidence
+
+<Diagram kind="mermaid" code={`flowchart LR
+  P[Provider settlement reports] --> R[(Raw files and receipts)]
+  R --> V[Validate and normalize]
+  V --> S[(Versioned provider rows)]
+  L[(Immutable postings)] --> X[Ledger projection with source offsets]
+  X --> M[Deterministic matcher]
+  S --> M
+  M --> B[(Run results and break history)]
+  B --> Q[Operator review]
+  Q --> A[(Immutable proposals and decisions)]
+`} />
+
+An authenticated importer saves exact bytes, a SHA-256 digest, a provider report ID, and arrival metadata. The adapter validates the expected schema and scope, verifies source counts and totals where provided, and stores raw row provenance. Publish the complete normalized generation and its checkpoint together. A durable work record or transactional outbox lets a retry resume after the object is stored. Reconcile received files against the expected report schedule.
+
+Reusing a scoped report ID with the same bytes returns the existing receipt. Changed bytes under the same ID require an explicit correction decision. An authorized revision references the old generation and becomes the active version for new runs. Older runs keep their original input. Use stable provider row IDs, wherever available, to detect overlap across exports within the same provider account and report type. Identical normalized facts can share provenance. Conflicting facts require investigation or an explicit revision. Content hashes verify bytes. Row identity comes from the provider contract, because two valid rows may have identical amounts.
+
+For each run, pin the report manifest, the ledger projection offset or vector of partition offsets, adapter and matching rule versions, and an evaluation time. Publish results under that input tuple so concurrent retries converge on one result. Keep the prior run accessible and advance the current view only after a full result commits.
+
+## Match identities before comparing money
+
+Within a tenant, match on provider, merchant account, event kind, provider event reference, and settlement currency. Derive the event reference from the provider's documented transaction and modification identifiers as needed. Capture and refund references may need different namespaces. Add provider-defined component identifiers for split settlement or installments when required for uniqueness. A payout or run's time window scopes membership and totals. Many events share a payout, and an event can be reported later than its original creation time.
+
+Group immutable posting legs using event metadata and account mappings to produce one expected vector per key. Use durable posting IDs to apply each source posting once. For this case, gross is signed in the direction of settlement, a fee withheld is positive, a fee credit is negative, and net equals gross minus fee. Compare all three fields in integer minor units using the currency exponent. A refund may have a negative gross. A fee-only event can have zero gross and negative net. For FX, keep the presentment amount and currency as evidence and compare only a supported settlement-currency vector. Route unmapped FX and unknown row types to a normalization exception. Provider report formats vary in fee breakdown and gross versus settlement currency. [Adyen Settlement details report](https://docs.adyen.com/reporting/settlement-reconciliation/transaction-level/settlement-details-report)
+
+Use a full outer join. Equal vectors match. Unequal vectors produce a break with signed deltas of provider minus ledger. One-sided keys remain pending until the expected report manifest, ledger coverage for the eligible window, and the configured grace deadline are all satisfied. Then classify them as provider-only or ledger-only. Include internal events eligible for the run's settlement scope. An unsettled event outside that scope carries forward. If the opposite side has the same base identity in another currency, link the exceptions for review and retain both original currency keys. For each provider account, batch, and currency, compare reported control totals where available and track matched and unmatched contributions separately. Equal totals can hide offsetting row-level breaks.
+
+<ConceptWalkthrough
+  title="Match a capture and isolate its fee difference"
+  nodes={[{"id":"report","label":"Provider","x":24,"y":25},{"id":"result","label":"Result","x":50,"y":67},{"id":"ledger","label":"Ledger","x":76,"y":25}]}
+  frames={[
+    {"title":"Read both records","note":"Each source has capture C7 for merchant M1 in USD.","values":{"report":"C7 / USD","ledger":"C7 / USD","result":"pending"},"active":["report","ledger"]},
+    {"title":"Compare minor units","note":"Gross is 10,000 on both sides. The provider fee is 310 and the ledger fee is 300.","values":{"report":"fee 310","ledger":"fee 300","result":"gross delta 0"},"active":["report","ledger","result"]},
+    {"title":"Open a fee break","note":"The USD capture matches by identity. Record a fee delta of +10 and a net delta of −10.","values":{"report":"net 9,690","ledger":"net 9,700","result":"fee break"},"active":["result"]}
+  ]}
+/>
+
+## Late evidence and review
+
+Keep provider effective time, arrival time, and ledger commit position separately. A run's evaluation time determines whether its grace period has elapsed. An offset proves what ledger data the matcher read. Coverage claims need an upstream completeness signal for the eligible window, since consumer lag alone cannot reveal late events still upstream. Reevaluate affected scopes on a late file, committed posting, correction, or deadline. Reuse a stable break ID derived from tenant and match key. A new run appends a break revision when evidence or classification changes. A late exact match closes the break as matched by later evidence. A later discrepancy can reopen it. Preserve prior totals, decisions, and evidence references.
+
+An operator creates an immutable proposal tied to an open break revision. It includes source evidence, reason, currency, and signed amounts and account references for the proposed balancing entries. Validate that the proposed entries balance per currency. Changing a proposal creates another version. An authorized reviewer distinct from the proposer can append an approval or rejection only while the referenced revision is current and open. Record reviewer, outcome, reason, and timestamp. Check revision and decision uniqueness in one transaction, together with any transition of the current review view. Approval changes proposal state only. The break remains open until reconciliation evidence supports a resolution or a separately recorded disposition explains it. A prior approval remains visible when late evidence makes its proposal stale.
+
+<ConceptWalkthrough
+  title="Reconcile a break after late evidence"
+  nodes={[{"id":"break","label":"Break","x":24,"y":25},{"id":"proposal","label":"Proposal","x":50,"y":67},{"id":"ledger","label":"Ledger","x":76,"y":25}]}
+  frames={[
+    {"title":"Open a provider-only break","note":"The grace deadline passes with report and ledger coverage confirmed. The expected posting is still missing.","values":{"break":"open / rev 1","proposal":"none","ledger":"missing"},"active":["break","ledger"]},
+    {"title":"Approve the proposal","note":"The reviewer approves the proposal for revision 1. Approval records a decision and leaves the break open.","values":{"break":"open / rev 1","proposal":"approved","ledger":"missing"},"active":["break","proposal"]},
+    {"title":"Close the break on late evidence","note":"A matching posting arrives through the ledger feed. Close the break and retain the approval on the old revision.","values":{"break":"matched v2","proposal":"stale","ledger":"found"},"active":["break","proposal","ledger"]}
+  ]}
+/>
+
+## Run the matcher
+
+This standard-library model uses one tenant and a single scope with flat ASCII report rows and one expected vector per immutable ledger posting. The production adapter handles CSV schemas, revisions, and posting-leg aggregation. The example's explicit deadline and completeness flag make replay independent of the clock. The open provider-only break becomes an approval target, then closes when a late posting is supplied in the next snapshot.
+
+<CodeRunner language="python" code={`
+from dataclasses import dataclass
+from hashlib import sha256
+
+
+@dataclass(frozen=True)
+class Amounts:
+    gross: int
+    fee: int
+    net: int
+
+
+@dataclass(frozen=True)
+class Proposal:
+    key: tuple
+    revision: int
+    entries: tuple
+    proposer: str
+
+
+@dataclass(frozen=True)
+class Decision:
+    proposal: Proposal
+    reviewer: str
+    state: str
+
+
+def import_report(receipts, reports, file_id, payload):
+    digest = sha256(payload).hexdigest()
+    if file_id in receipts:
+        if receipts[file_id] != digest:
+            raise ValueError("report ID reused with changed bytes")
+        return "duplicate file"
+
+    staged = {}
+    for line in payload.decode("ascii").splitlines():
+        provider, account, kind, ref, currency, gross, fee, net = line.split(",")
+        key = (provider, account, kind, ref, currency)
+        amounts = Amounts(int(gross), int(fee), int(net))
+        if amounts.net != amounts.gross - amounts.fee:
+            raise ValueError("invalid net")
+        if key in staged or (key in reports and reports[key] != amounts):
+            raise ValueError("ambiguous settlement row")
+        staged[key] = amounts
+    reports.update(staged)
+    receipts[file_id] = digest
+    return "imported"
+
+
+def reconcile(reports, expected, *, minute, deadline, coverage_complete):
+    results = {}
+    for key in sorted(reports.keys() | expected.keys()):
+        provider, ledger = reports.get(key), expected.get(key)
+        if provider is None or ledger is None:
+            state = "provider-only" if ledger is None else "ledger-only"
+            if minute < deadline or not coverage_complete:
+                state = "pending"
+            results[key] = (state, None)
+        elif provider == ledger:
+            results[key] = ("matched", None)
+        else:
+            delta = Amounts(
+                provider.gross - ledger.gross,
+                provider.fee - ledger.fee,
+                provider.net - ledger.net,
+            )
+            results[key] = ("amount-break", delta)
+    return results
+
+
+def approve(proposal, current_revision, run_results, reviewer, prior=None):
+    if prior is not None:
+        if prior.proposal == proposal and prior.reviewer == reviewer:
+            return prior
+        raise ValueError("proposal already decided")
+    current_state, _ = run_results.get(proposal.key, (None, None))
+    if proposal.revision != current_revision or current_state not in (
+        "amount-break", "provider-only", "ledger-only"
+    ):
+        raise ValueError("break revision is no longer open")
+    if reviewer == proposal.proposer:
+        raise ValueError("reviewer must differ from proposer")
+    if sum(amount for _, amount in proposal.entries) != 0:
+        raise ValueError("proposal must balance in the break currency")
+    return Decision(proposal, reviewer, "approved")
+
+
+receipts, reports = {}, {}
+payload = (
+    b"psp,M1,capture,C7,USD,10000,310,9690\\n"
+    b"psp,M1,capture,C8,EUR,2000,60,1940\\n"
+    b"psp,M1,capture,C8,USD,2000,60,1940\\n"
+)
+assert import_report(receipts, reports, "batch-8", payload) == "imported"
+assert import_report(receipts, reports, "batch-8", payload) == "duplicate file"
+try:
+    import_report(receipts, reports, "batch-8", payload + b"\\n")
+except ValueError as exc:
+    assert str(exc) == "report ID reused with changed bytes"
+else:
+    raise AssertionError("conflicting file accepted")
+
+c7 = ("psp", "M1", "capture", "C7", "USD")
+c8_eur = ("psp", "M1", "capture", "C8", "EUR")
+c8_usd = ("psp", "M1", "capture", "C8", "USD")
+ledger = {c7: Amounts(10000, 300, 9700), c8_eur: Amounts(2000, 60, 1940)}
+early = reconcile(reports, ledger, minute=9, deadline=10, coverage_complete=True)
+assert early[c8_usd] == ("pending", None)
+first = reconcile(reports, ledger, minute=10, deadline=10, coverage_complete=True)
+assert first[c7] == ("amount-break", Amounts(0, 10, -10))
+assert first[c8_eur] == ("matched", None)
+assert first[c8_usd] == ("provider-only", None)
+print("C7 USD: fee delta +10, net delta -10")
+print("C8 EUR: matched; C8 USD: pending before the deadline, then provider-only")
+
+proposal = Proposal(c8_usd, 1, (("clearing", 1940), ("offset", -1940)), "operator")
+approval = approve(proposal, 1, first, "reviewer")
+assert approval.state == "approved" and c8_usd not in ledger
+late_ledger = {**ledger, c8_usd: Amounts(2000, 60, 1940)}
+second = reconcile(reports, late_ledger, minute=12, deadline=10, coverage_complete=True)
+assert second[c8_usd] == ("matched", None)
+assert first[c8_usd] == ("provider-only", None) and approval.proposal.revision == 1
+print("Approval recorded; late posting matches C8 USD in revision 2")
+`} />
+
+## API contracts
+
+| Operation | Contract |
+| --- | --- |
+| `POST /v1/imports` | Accept an authenticated upload reference and scoped report ID. Return `202` with a durable receipt for new work, the existing receipt for identical bytes, or `409` for conflicting bytes. The receipt exposes verification status and the published generation. |
+| `POST /v1/runs` | Accept a settlement scope and pinned inputs. Return `202` and the run ID. A retry with the same canonical inputs returns that run. Reject unknown or inaccessible versions. |
+| `GET /v1/runs/{id}/breaks?cursor=...` | Page over one immutable run in stable key order. Return classification, currency, amounts, evidence references, and the break revision. |
+| `POST /v1/breaks/{id}/proposals` | Require an idempotency key and expected break revision. Store the submitted proposal snapshot and return `201`. Reject stale revisions with `409`. |
+| `POST /v1/proposals/{id}/decisions` | Require reviewer authorization, an idempotency key, and the expected break revision. Return the existing decision on identical retry. Reject key reuse with different input, stale revisions, or a conflicting terminal decision with `409`. |
+
+Derive tenant and account access from server-side authorization on every operation, including evidence retrieval. Scope idempotency keys to tenant and operation and bind each key to the request payload. In a decision race, atomically enforce one terminal decision per proposal and check the current break revision. A retry after a lost response reads the saved receipt even if later evidence advanced the break.
+
+## Capacity and tradeoffs
+
+Assume 10 million provider rows and 10 million projected ledger rows per day. At 250 bytes per provider row, raw reports take about 2.5 GB/day or 75 GB for 30 days at one copy. At 200 bytes per normalized row on either side, the two inputs add about 4 GB/day or 120 GB for 30 days before indexes and replication. A 30-minute processing target for one day's 20 million input rows needs about 11,100 rows/s across both inputs. If both sides arrive in the same ten-minute burst and normalize at that rate, roughly 13.3 million rows queue by burst end. Size temporary storage and worker throughput for retries and skew. At a 0.5% break rate across 10 million logical events, reviewers or automated evidence checks face about 50,000 breaks for that cohort, so group repeated causes while retaining each row's evidence.
+
+Start with a scheduled partitioned join. It simplifies replay when reports arrive in batches and makes input boundaries explicit. Partition by tenant and provider account, then hash the full key inside hot accounts. Validated inputs with compatible sort order can use a bounded-memory merge join. A hash join trades memory or spill I/O for fewer sort requirements. Incremental matching on arriving rows or posting updates lowers detection latency, with additional state for watermarks, late updates, and checkpoint recovery. A periodic full recomputation can detect drift in that state.
+
+## Failure handling
+
+| Failure | Detection and response |
+| --- | --- |
+| Duplicate delivery or worker crash | Use the scoped report ID, digest, staging generation, and durable work record. A retry republishes only if that generation never committed. |
+| Partial file, conflicting row, or schema change | Quarantine the generation with provenance, keep the last accepted snapshot, and surface the coverage gap. Reprocess with a pinned adapter after investigation. |
+| Missing expected report or stalled ledger feed | Alert on report lateness and projection lag. Mark coverage incomplete, keep one-sided items pending, and distinguish incomplete runs from completed ones. |
+| Out-of-order correction or late posting | Recompute affected scopes with new pinned inputs. Link the new run and break revisions to previous results. Advance the current view with a compare-and-set so an older run cannot replace newer evidence. |
+| Net agrees but components differ | Compare gross, fee, and net separately. For example, gross +20 and fee +20 cancel in net and still warrant investigation. |
+| Late evidence races with review | Serialize the current revision check with the decision commit. If evidence wins, return a stale revision conflict. If approval wins, retain it and expose its superseded evidence when the next revision commits. |
+
+Monitor import lag, snapshot coverage, mismatch counts and amounts by currency, oldest unresolved break, and review backlog. Distinguish an empty complete run from a stalled pipeline.
+
+## Practice
+
+A USD batch contains a capture for gross 12,000, fee 360, and net 11,640. The internal projection has gross 12,000, fee 300, and net 11,700. A ledger-only refund also appears with the same original payment reference. The provider resends the identical file and later publishes a revision containing the refund. Write the match keys and capture deltas. Describe what happens to the original receipt, the refund's pending or open state, and a proposal for the refund if approval was already recorded before the revision arrived.
+
+## Quiz
+
+<Quiz id="sd-design-a-settlement-reconciliation-service" tags={["settlement-reconciliation","immutable-ledger","idempotency"]} questions={[
+  {"type":"mcq","q":"The same scoped report ID arrives with identical bytes. What should ingestion do?","options":["Return the existing receipt","Publish a second generation","Insert another copy of each row"],"answer":0,"explain":"The receipt proves those bytes already belong to the scoped report. The retry adds no settlement rows."},
+  {"type":"mcq","q":"Two rows have the same event reference and amount but different settlement currencies. What should the matcher do?","options":["Match if the numeric amounts agree","Keep separate keys and surface the currency discrepancy for review","Convert using today's exchange rate"],"answer":1,"explain":"Settlement currency is part of identity and determines the meaning of the amount."},
+  {"type":"mcq","q":"What changes when a reviewer approves an adjustment proposal?","options":["The source posting changes","The break immediately closes as matched","The decision is recorded for that proposal and break revision"],"answer":2,"explain":"Approval records review state. The matcher closes a break on supporting evidence."}
+]} />
+
+## Further reading
+
+- Adyen documents report layout, transaction and modification references, gross and net currencies, and the commission breakdown. [Adyen Settlement details report](https://docs.adyen.com/reporting/settlement-reconciliation/transaction-level/settlement-details-report)
+- Stripe describes itemized automatic-payout reporting and distinguishes when the payout affects the provider balance from when the deposit is expected at the bank. [Stripe Payout reconciliation report](https://docs.stripe.com/reports/payout-reconciliation)

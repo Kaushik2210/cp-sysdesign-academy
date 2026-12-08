@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("315");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("316");
   });
 });
 
@@ -1823,6 +1823,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/billing-and-data-quality-case-studies/design-a-usage-metering-service/", [
       ["Record one fact across a retry","Replay the receipt"],
       ["Export only revised usage differences","Apply each delta once"],
+    ], true],
+    ["/sd/billing-and-data-quality-case-studies/design-a-settlement-reconciliation-service/", [
+      ["Match a capture and isolate its fee difference","Open a fee break"],
+      ["Reconcile a break after late evidence","Close the break on late evidence"],
     ], true],
   ];
 
