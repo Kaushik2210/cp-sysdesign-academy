@@ -1,0 +1,183 @@
+---
+title: "Design a Search Index Rebuild"
+track: sd
+module: data-serving-case-studies
+order: 10
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/data-serving-case-studies/design-a-change-data-capture-pipeline"]
+tags: ["search", "reindexing", "cdc"]
+type: case-study
+furtherReading:
+  - title: "Debezium PostgreSQL connector — snapshots and streaming"
+    url: https://debezium.io/documentation/reference/stable/connectors/postgresql.html
+  - title: "Elasticsearch Index API — external versioning"
+    url: https://www.elastic.co/guide/en/elasticsearch/reference/8.19/docs-index_.html
+  - title: "Elasticsearch Delete API — deleted document version retention"
+    url: https://www.elastic.co/docs/api/elasticsearch/v8/operation/operation-delete
+  - title: "Elasticsearch — refresh parameter"
+    url: https://www.elastic.co/docs/reference/elasticsearch/rest-apis/refresh-parameter
+  - title: "Elasticsearch — aliases and atomic swaps"
+    url: https://www.elastic.co/docs/manage-data/data-store/aliases
+---
+
+## Rebuild while search stays online
+
+A product catalog needs a new analyzer and a new document mapping. Build `catalog_v2` while `catalog_v1` continues serving queries through the `catalog_search` read alias. The database owns product state. Index workers read committed changes and write to concrete index names, with a separate checkpoint per destination and partition. Keep both consumers running during the rollback window.
+
+At 30 million products and a sustained backfill rate of 20,000 products/s, seeding takes about 25 minutes. At 2,000 changes/s, buffering the entire seed phase accumulates three million changes. A replay worker sustaining 8,000 changes/s drains that backlog in about 8 minutes 20 seconds while new changes arrive. Budget for both generations, replicas, merge overhead, and log retention through build, retry, and recovery. Throttle the backfill against serving search latency and disk headroom.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  DB[(Catalog database)] --> S[Consistent snapshot]
+  DB --> L[Committed change log]
+  S --> B[Backfill worker]
+  B --> V2[(catalog_v2)]
+  L --> W1[Serving consumer]
+  L --> W2[Rebuild consumer]
+  W1 --> V1[(catalog_v1)]
+  W2 --> V2
+  Q[Search clients] --> A[catalog_search alias]
+  A -->|Before cutover| V1
+  A -.->|After cutover| V2
+`} />
+
+## Pair the snapshot with the log
+
+Create the empty generation with its mapping and analyzer. Get a source-provided consistent snapshot and matching resume boundary **B**. In this lesson, the snapshot contains state through B and replay starts strictly after B. Use the connector's actual resume semantics in production, including any boundary duplicates. Keep the log available from B before scanning. A wall-clock timestamp taken independently of the snapshot can leave a gap, including a transaction that starts before the scan and commits afterward.
+
+The snapshot emits one full document per live ID. Give each row its source revision, or use a baseline at B in a source with a total commit order. The latter works because every post-cut mutation sorts after the baseline. Project CDC events using each generation's mapping. The event carries a stable document ID, a comparable source revision, and a full replacement or delete. If several changes share a commit position, include an intra-transaction order or emit one final mutation per document. Use a strictly increasing revision over a document's lifetime, including delete and recreate. For partial updates, materialize full state or apply patches in order before indexing.
+
+Partition the log by document ID. Compare revisions atomically with the write at each destination, since concurrent backfill, retries, or worker handoffs can still deliver old work late. Persist the newest revision together with the live document or a deletion marker. If a delete arrives before the snapshot row, the marker rejects the stale row. Keep markers until older writers and replays are fenced out. Elasticsearch's native deleted-version retention is bounded, so a long-running rebuild needs a durable strategy such as indexed deletion markers excluded from every search. Checkpoint only after each destination has durably handled the contiguous prefix, including verified duplicates and stale events.
+
+<ConceptWalkthrough
+  title="Rebuild across a snapshot cut"
+  nodes={[{"id":"snapshot","label":"Snapshot","x":24,"y":25},{"id":"log","label":"Log","x":50,"y":67},{"id":"new","label":"Index","x":76,"y":25}]}
+  frames={[
+    {"title":"Capture the cut at 40","note":"The snapshot sees SKU A as live. Replay includes committed changes after 40.","values":{"snapshot":"A @40","log":"after 40","new":"empty"},"active":["snapshot","log"]},
+    {"title":"Apply delete 42 before the row","note":"Live replay reaches A first. The new index records the deletion revision.","values":{"snapshot":"row queued","log":"delete @42","new":"gone @42"},"active":["log","new"]},
+    {"title":"Reject the late snapshot row","note":"Revision 40 loses to 42. SKU A stays absent from search.","values":{"snapshot":"stale @40","log":"through 42","new":"A absent"},"active":["snapshot","new"]},
+  ]}
+/>
+
+## Prove readiness and move the alias
+
+1. **Establish a validation watermark H.** Finish all backfill ranges and drain both generations through H. For a partitioned log, H is a vector of offsets and each destination must apply a contiguous prefix per partition. Use a source view aligned with the same boundary. For this design, cap dispatch at H, drain in-flight writes, and let later source commits queue durably. Refresh the indices so the checks see the applied state. Do the expensive reconciliation ahead of the final window on a pinned source and index view, then recheck changed IDs at the final boundary to bound the serving freshness pause.
+2. **Reconcile membership, including deletions.** Compare expected live IDs and canonical projected field hashes by ID range against the refreshed v2 view. Use hashes to narrow the scan, then diff IDs and fields in mismatching ranges. A missing live ID and a stale deleted ID can cancel in a count. Query known deleted IDs through the same search path and filters clients use, including IDs deleted during the rebuild. For any ID recreated by H, verify the new revision and fields. Separately check stored delete revisions for the retained delete events and run representative query and ranking checks with expected analyzer changes.
+3. **Cut over.** Serialize alias changes through one controller. Submit removal from v1 and addition to v2 in one Elasticsearch `_aliases` operation, with `must_exist: true` on the expected removal. Preserve any alias filters and routing. Confirm the observed target and run search canaries, then resume applying queued changes independently to both concrete indices. The alias swap changes routing atomically. Requests already in flight can still finish against the old generation.
+4. **Keep rollback available.** If v2 fails canaries, choose a fresh barrier, verify that v1 has caught up and is search-visible, and atomically reverse the alias. Keep v1's projection and consumer compatible with live source events for the whole window. If v1 falls behind or loses required log history, repair or rebuild it before routing traffic back. Retire v1 after the window and fence its writers before cleanup.
+
+<ConceptWalkthrough
+  title="Cut over and roll back the read alias"
+  nodes={[{"id":"old","label":"v1","x":24,"y":25},{"id":"alias","label":"Read alias","x":50,"y":67},{"id":"new","label":"v2","x":76,"y":25}]}
+  frames={[
+    {"title":"Verify both at the barrier","note":"Both consumers are through H. Refreshed v2 passes membership, delete, and query checks.","values":{"old":"ready at H","alias":"serves v1","new":"ready at H"},"active":["old","new"]},
+    {"title":"Move reads to v2 atomically","note":"Remove v1 and add v2 in one operation. Both consumers resume from H.","values":{"old":"tailing","alias":"serves v2","new":"tailing"},"active":["alias","new"]},
+    {"title":"Roll back to the caught-up v1","note":"A canary fails. After v1 reaches the rollback barrier and refreshes, reverse the swap atomically.","values":{"old":"ready at H2","alias":"serves v1","new":"canary red"},"active":["old","alias"]},
+  ]}
+/>
+
+## Run and verify
+
+This model uses a single log boundary and one in-memory entry per ID. A successful write is immediately visible. The alias is a single pointer, and the expected target models the controller's check. The model leaves snapshot capture, durable checkpointing, refresh, and distributed alias publication to the production system.
+
+<CodeRunner language="python" code={`
+from itertools import permutations
+
+
+class Index:
+    def __init__(self):
+        self.entries = {}
+
+    def apply(self, doc_id, revision, body):
+        previous = self.entries.get(doc_id)
+        if previous is None or revision > previous[0]:
+            self.entries[doc_id] = (revision, body)
+
+    def visible(self):
+        return {
+            doc_id: body
+            for doc_id, (_, body) in self.entries.items()
+            if body is not None
+        }
+
+
+class ReadAlias:
+    def __init__(self, target):
+        self.target = target
+
+    def swap(self, expected, candidate, expected_live):
+        if self.target is not expected or candidate.visible() != expected_live:
+            return False
+        self.target = candidate
+        return True
+
+
+snapshot = [("A", 40, "red mug"), ("B", 40, "blue mug")]
+replay = [("A", 41, "large red mug"), ("A", 42, None), ("B", 43, "navy mug")]
+at_h = {"B": "navy mug"}
+
+# All delivery orders converge, including delete-before-backfill and retry.
+for deliveries in permutations(snapshot + replay):
+    v2 = Index()
+    for event in deliveries:
+        v2.apply(*event)
+        v2.apply(*event)
+    assert v2.entries["A"] == (42, None)
+    assert v2.visible() == at_h
+
+v1 = Index()
+for event in snapshot + replay:
+    v1.apply(*event)
+
+alias = ReadAlias(v1)
+wrong = Index()
+wrong.apply("A", 40, "red mug")
+assert len(wrong.visible()) == len(at_h)
+assert not alias.swap(v1, wrong, at_h)  # Extra A, missing B.
+assert alias.target is v1
+assert alias.swap(v1, v2, at_h)
+assert alias.target is v2
+
+# A real recreation wins over the delete. A delayed delete cannot erase it.
+recreate = ("A", 44, "green mug")
+v2.apply(*recreate)
+v2.apply(*replay[1])
+at_h2 = {"A": "green mug", "B": "navy mug"}
+assert v2.visible() == at_h2
+assert not alias.swap(v2, v1, at_h2)  # v1 is still behind.
+v1.apply(*recreate)
+assert not alias.swap(v1, v2, at_h2)  # The expected target is stale.
+assert alias.swap(v2, v1, at_h2)
+assert alias.target is v1
+print("Verified 120 delivery orders, delete validation, cutover, and rollback.")
+`} />
+
+## Failure modes
+
+| Failure | Evidence and response |
+| --- | --- |
+| Snapshot or log history disappears | Resume a range only while its original snapshot and log boundary remain valid. If either is lost before the backfill and replay can finish, start a fresh generation with a new paired cut. |
+| Worker crashes after indexing, before checkpointing | Replay from the last durable checkpoint. Equal or older revisions leave the saved document or deletion marker intact. |
+| A bulk item fails or a partition develops a hole | Inspect item-level results. Retry transient failures and fix permanent projection errors. Hold that destination's contiguous checkpoint and block promotion while the hole exists. |
+| v2 acknowledges writes but search still returns old results | Refresh before reconciliation. Verify from the search path clients will use. |
+| Candidate disk or merge load threatens v1 | Rate-limit backfill and replay, reserve disk and indexing capacity, and abandon the candidate if necessary to protect serving latency. |
+| Alias request times out | Read the alias target and reconcile against the controller's expected generation before retrying. The cluster may have committed the change before the client timed out. |
+
+## Practice
+
+At watermark H, v2 matches the source's total count. In one ID range, the source has live IDs `B, C`, while v2 returns `A, B`. The log records a delete for A and an insert for C before H. Explain how you would tell a stale resurrection from an unapplied delete or a refresh delay. Specify the checks that permit cutover and how you would roll back if the old consumer is two minutes behind.
+
+## Quiz
+
+<Quiz id="sd-design-a-search-index-rebuild" tags={["search","reindexing","cdc"]} questions={[
+  {"type":"mcq","q":"What makes the snapshot-to-log handoff gap-free?","options":["A source-consistent snapshot and matching resume boundary","Starting CDC when the last scan page finishes","Reading all events newer than the worker clock"],"answer":0,"explain":"The source or connector defines precisely which committed writes the snapshot covers and where replay resumes."},
+  {"type":"mcq","q":"Delete revision 42 arrives before snapshot revision 40 for the same ID. What should the rebuild keep?","options":["The snapshot row","The deletion marker at 42","Whichever operation returns last"],"answer":1,"explain":"The saved delete revision rejects the older row even when delivery order changes."},
+  {"type":"mcq","q":"Which check detects one missing live document and one extra deleted document?","options":["Comparing total counts","Measuring bulk indexing throughput","Diffing live IDs at the same watermark"],"answer":2,"explain":"Membership comparison reveals both errors even when their effects on the count cancel."},
+  {"type":"mcq","q":"When can the controller safely roll back to v1 after new source commits?","options":["After v1 reaches the rollback barrier and its writes are search-visible","As soon as v2 fails a canary","When v1 has the same shard count as v2"],"answer":0,"explain":"A refreshed and caught-up v1 can serve recent source changes after the atomic reverse swap."},
+]} />
+
+## Further reading
+
+- Debezium documents how its PostgreSQL connector coordinates a consistent initial snapshot with its streaming position. [Debezium PostgreSQL connector](https://debezium.io/documentation/reference/stable/connectors/postgresql.html)
+- Elasticsearch documents strict external version comparisons, bounded deleted-version history, and how refresh makes writes visible to search. [Index API](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/docs-index_.html), [Delete API](https://www.elastic.co/docs/api/elasticsearch/v8/operation/operation-delete), [Refresh parameter](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/refresh-parameter)
+- Elasticsearch describes atomic multi-action swaps and the expected-removal guard. [Aliases](https://www.elastic.co/docs/manage-data/data-store/aliases)
