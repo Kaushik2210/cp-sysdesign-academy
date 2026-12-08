@@ -1,0 +1,202 @@
+---
+title: XOR Linear Basis
+track: cp
+module: game-theory-and-counting
+order: 8
+difficulty: hard
+estMinutes: 25
+prerequisites: [cp/game-theory-and-counting/matrix-exponentiation-and-gf2]
+tags: [xor-basis, gaussian-elimination, gf2, counting]
+type: lesson
+furtherReading:
+  - title: "USACO Guide — XOR Basis"
+    url: https://usaco.guide/adv/xor-basis
+  - title: "Leo Goldmakher — Linear Algebra, Lecture 33"
+    url: https://web.williams.edu/Mathematics/lg5/250/LS33.pdf#page=1
+---
+
+## Intuition
+
+Given a list of integers, can some subset XOR to a target? How large can the result get if you start with a fixed value and XOR in a subset? A basis compresses the reachable XORs into at most one vector per bit. You can then answer either query by working from the highest bit down.
+
+## Bit-pivot elimination
+
+Use nonnegative `B`-bit integers, with bit 0 the least significant. Treat the bits as vectors over GF(2), where addition is XOR. Each input position has a coefficient of 0 or 1. The resulting XORs form the span `S`, including 0 from the empty subset. For an offset `s`, the reachable set is the affine translate `s ⊕ S = {s ⊕ x : x ∈ S}`.
+
+Store `pivot[b]` as either 0 (empty) or a vector whose highest set bit is `b`. To insert `a`, take its current highest set bit. If the slot is occupied, XOR out that pivot and continue. If the slot is empty, store the residual and increase the rank. A residual of zero leaves the rank unchanged.
+
+### Why the queries work
+
+**Span and independence.** During insertion the residual equals `a` XOR a combination of old pivots. A zero residual therefore means `a` is already in the old span. When a residual is stored, it belongs to the span of the old pivots plus `a`, and `a` can be recovered by XORing the residual with the same old pivots. This proves span preservation after each insertion, starting from the empty basis. In any nonempty combination of pivots, the largest selected pivot index is a set bit because every lower pivot has zero there. The combination is nonzero, proving independence.
+
+**Membership.** Reduce the target in descending bit order without modifying the basis. XORing out an occupied pivot preserves membership because that pivot is in `S`. If the highest set bit of the residual has no pivot, the residual is unreachable. The largest selected pivot in any nonzero combination would have to be exactly that bit. Reaching zero certifies membership. A target `t` belongs to the affine translate exactly when `t ⊕ s` belongs to `S`.
+
+**Affine maximum.** Start the answer at `s`. For each occupied pivot from high to low, take it if XORing it into the answer makes the answer larger. Once choices for higher pivots are fixed, the two choices at bit `b` agree above `b` and differ at `b`. Lower pivots cannot change any bit at or above `b`, so the branch with a 1 there beats every completion of the branch with a 0. At bits with no pivot, the higher choices have already determined that bit. Applying this argument at each bit yields the maximum.
+
+### Rank and subset multiplicity
+
+With rank `r`, the `2^r` choices of basis coefficients give distinct values. Original subset choices come from `n` input positions, so there are `2^n` of them. For any reachable target, fix one subset mask that reaches it. XORing that mask with any mask that reaches zero gives a mask for the target. XORing it again reverses the map. Thus all reachable targets have equally many masks, exactly `2^(n−r)` each. Unreachable targets have zero masks. Equal inputs at different indices still give separate choices, and a zero input doubles the number of masks for each reachable target. If the task requires a nonempty subset, subtract one only from the count for zero, or for the offset itself in an affine query.
+
+## Worked example
+
+Insert `6, 5, 3` as three-bit vectors. The basis ends up spanning `{0, 3, 5, 6}`. Each value has two original subset masks.
+
+<ConceptWalkthrough
+  title="Build the basis from 6, 5, 3"
+  nodes={[
+    {id:"input",label:"Input",x:25,y:25},
+    {id:"work",label:"Residual",x:75,y:25},
+    {id:"high",label:"Bit 2 pivot",x:25,y:68},
+    {id:"low",label:"Bit 1 pivot",x:75,y:68},
+  ]}
+  frames={[
+    {title:"Store the first pivot",note:"110 has highest set bit 2, so put it in slot 2.",active:["input","high"],values:{input:"110",work:"110",high:"110",low:"Empty"}},
+    {title:"Clear bit 2 and store at bit 1",note:"101 ⊕ 110 = 011. Slot 1 is empty, so store 011 there.",active:["work","high","low"],values:{input:"101",work:"011",high:"110",low:"011"}},
+    {title:"The third input reduces to zero",note:"011 ⊕ 011 = 000. Rank stays 2, and eight original subsets give four values.",active:["work","low"],values:{input:"011",work:"000",high:"110",low:"011"}},
+  ]}
+/>
+
+For membership, target `5` reduces as `101 → 011 → 000`, so it is reachable. Target `4` reduces as `100 → 010 → 001`. There is no bit-0 pivot, so `4` is unreachable from zero.
+
+<ConceptWalkthrough
+  title="Maximize from offset 4"
+  nodes={[
+    {id:"pivot",label:"Pivot tried",x:25,y:25},
+    {id:"trial",label:"Candidate",x:75,y:25},
+    {id:"best",label:"Current value",x:50,y:68},
+  ]}
+  frames={[
+    {title:"Start at the offset",note:"The empty subset leaves the current value at 100.",active:["best"],values:{pivot:"—",trial:"—",best:"100"}},
+    {title:"Keep the highest bit set",note:"100 ⊕ 110 = 010. Taking the bit-2 pivot would clear bit 2, so skip it.",active:["pivot","trial"],values:{pivot:"110",trial:"010",best:"100"}},
+    {title:"Take the bit-1 pivot and finish at 7",note:"100 ⊕ 011 = 111. This increases the value and there is no bit-0 pivot.",active:["trial","best"],values:{pivot:"011",trial:"111",best:"111 (= 7)"}},
+  ]}
+/>
+
+## Code
+
+Choose `B ≥ 1` to cover every input, target, and offset. Building the basis takes `O(nB)` bit inspections and XOR operations, and each membership or maximum query takes `O(B)`. The table uses `O(B)` integer slots. These are word-operation bounds when a `B`-bit integer fits in one machine word. Python's wide-integer operations also depend on operand length, and forming the exact count can require `n−r+1` bits.
+
+The oracle enumerates masks over original positions and tallies their XORs directly. It checks rank via the number of distinct results, target membership via the tally, subset counts via the frequencies, and the affine maximum by scanning reachable values. The exhaustive cases include every ordered three-bit input list of length 0 through 4 and every three-bit target and offset. A separate case crosses the 64-bit boundary.
+
+<CodeRunner language="python" code={`from collections import Counter
+from itertools import product
+
+
+class XorBasis:
+    def __init__(self, width):
+        self.pivots = [0] * width
+        self.rank = 0
+        self.size = 0
+
+    def insert(self, value):
+        self.size += 1
+        while value:
+            bit = value.bit_length() - 1
+            pivot = self.pivots[bit]
+            if pivot == 0:
+                self.pivots[bit] = value
+                self.rank += 1
+                return
+            value ^= pivot
+
+    def contains(self, target):
+        while target:
+            pivot = self.pivots[target.bit_length() - 1]
+            if pivot == 0:
+                return False
+            target ^= pivot
+        return True
+
+    def maximum(self, offset=0):
+        best = offset
+        for pivot in reversed(self.pivots):
+            best = max(best, best ^ pivot)
+        return best
+
+    def subset_count(self, target):
+        if self.contains(target):
+            return 1 << (self.size - self.rank)
+        return 0
+
+
+def brute_counts(values):
+    counts = Counter()
+    for mask in range(1 << len(values)):
+        result = 0
+        for index, value in enumerate(values):
+            if (mask >> index) & 1:
+                result ^= value
+        counts[result] += 1
+    return counts
+
+
+def check_against_masks(values, width, queries):
+    basis = XorBasis(width)
+    for value in values:
+        basis.insert(value)
+    counts = brute_counts(values)
+    assert (1 << basis.rank) == len(counts), values
+    for query in queries:
+        assert basis.contains(query) == (query in counts), (values, query)
+        assert basis.subset_count(query) == counts[query], (values, query)
+        expected_max = max(query ^ value for value in counts)
+        assert basis.maximum(query) == expected_max, (values, query)
+
+
+checked = 0
+for length in range(5):
+    for values in product(range(8), repeat=length):
+        check_against_masks(values, 3, range(8))
+        checked += 1
+
+high = 1 << 64
+check_against_masks(
+    (high | 3, high | 5, 6, 0, high | 3),
+    65,
+    (0, 1, 6, 7, high, high | 3, high | 5, high | 7),
+)
+
+example = XorBasis(3)
+for value in (6, 5, 3):
+    example.insert(value)
+print("Rank:", example.rank)
+print("Subsets with XOR 5:", example.subset_count(5))
+print("Maximum from offset 4:", example.maximum(4))
+print("Exhaustive lists checked:", checked)
+print("65-bit case checked")
+`} />
+
+## Pitfalls
+
+- **Start the greedy scan at the offset.** With the example basis, the plain maximum is `6`. XORing it with `4` gives `2`, while starting from `4` and choosing pivots gives `7`.
+- **Keep each pivot indexed by its highest set bit.** Higher pivots may contain lower pivot bits. Descending order ensures each later choice leaves the higher bits fixed.
+- **Keep the original input count.** Rank determines the number of distinct XORs. Computing their multiplicities also requires counting every input position, including zero and dependent insertions.
+
+## Practice
+
+1. Insert `[10, 12, 6, 0]` with four bits. List the nonempty pivot slots, decide whether `3` is reachable, find the maximum from offset `8`, and count the original subsets giving `12`.
+2. Modify the runner to count masks that reach affine target `t` from offset `s`. Check every three-bit pair against `brute_counts` for `[6, 5, 3]`. How many masks reach `7` from offset `4`?
+3. Implement the zero-offset query for [CSES — Maximum Xor Subset](https://cses.fi/problemset/task/3191).
+
+<details>
+<summary>Check your answers</summary>
+
+1. `pivot[3] = 10` and `pivot[2] = 6`. Target `3` fails at bit 1. From `8`, skip `10` and take `6` to reach `14`. Target `12 = 10 ⊕ 6` is reachable and has `2^(4−2) = 4` masks.
+2. Use `basis.subset_count(t ^ s)`. In the oracle, add the frequency for each XOR value `x` with `s ^ x == t`. From `4`, reaching `7` requires subset XOR `3`. The masks select either the last element or the first two elements, giving two ways.
+3. Insert the inputs, then call `maximum(0)`.
+
+</details>
+
+## Quiz
+
+<Quiz id="cp-m24-xor-linear-basis" tags={["xor-basis","gf2","counting"]} questions={[
+  {type:"mcq",q:"A membership residual has highest set bit 4, and slot 4 is empty. What follows?",options:["The target is unreachable","XOR a lower pivot to clear bit 4","The target is reachable if the rank is at least 4"],answer:0,explain:"Every nonzero pivot combination has its highest set bit at its largest chosen pivot index."},
+  {type:"mcq",q:"The pivots are 6 and 3. What is the maximum from offset 4?",options:["2","6","7"],answer:2,explain:"Skip 6 because it would clear bit 2. Take 3 because 4 XOR 3 is 7."},
+  {type:"mcq",q:"Eight input positions give rank 3. How many index subsets reach a particular reachable target?",options:["8","32","256"],answer:1,explain:"There are 2³ distinct outputs and 2⁸ masks. Every output has 2⁵ masks."},
+]} />
+
+## Further reading
+
+- Binary vector spaces, spans, and an elimination example. [USACO Guide — XOR Basis](https://usaco.guide/adv/xor-basis)
+- The rank–nullity theorem gives another derivation of the `n−r` free bits in the masks that reach zero. [Leo Goldmakher — Linear Algebra, Lecture 33](https://web.williams.edu/Mathematics/lg5/250/LS33.pdf#page=1)
+- A follow-on problem that asks for a range of sorted distinct subset XORs. [AtCoder ABC283 G — Partial Xor Enumeration](https://atcoder.jp/contests/abc283/tasks/abc283_g)
