@@ -1,0 +1,175 @@
+---
+title: Kitamasa for the Nth Term of a Linear Recurrence
+track: cp
+module: game-theory-and-counting
+order: 7
+difficulty: hard
+estMinutes: 25
+prerequisites: [cp/math-basics/modular-arithmetic, cp/game-theory-and-counting/matrix-exponentiation-and-gf2, cp/game-theory-and-counting/berlekamp-massey]
+tags: [kitamasa, linear-recurrences, binary-exponentiation, polynomials]
+type: lesson
+furtherReading:
+  - title: "Bostan and Mori, A Simple and Fast Algorithm for Computing the N-th Term of a Linearly Recurrent Sequence, Section 1.3"
+    url: https://mathexp.eu/bostan/publications/BoMo21.pdf#page=3
+---
+
+## Intuition
+
+A counting DP gives you a recurrence of order 20, and the query asks for the term at index `10^18`. Direct DP evaluates every earlier term. Kitamasa uses binary exponentiation to compute the weights of the first 20 terms in the answer. Each multiplication combines two polynomials, then folds every power of degree 20 or higher back into those same 20 slots.
+
+## From a recurrence to a polynomial
+
+Let `n` be a zero-based index, `k ≥ 1` the order, and `m ≥ 2` the modulus. Given seeds `s[0], …, s[k−1]` and coefficients `a₁, …, aₖ` in lag order, the rule is
+
+`s[t] = a₁s[t−1] + … + aₖs[t−k] (mod m)` for `t ≥ k`.
+
+The characteristic polynomial is `P(x) = x^k − a₁x^(k−1) − … − aₖ`. Working modulo `P` gives the rewrite rule `x^k ≡ a₁x^(k−1) + … + aₖ`. In a product, a term `v·x^d` with `d ≥ k` therefore contributes `v·aⱼ` to the coefficient at degree `d−j` for each lag `j`. The signs in `P` are the negatives of the recurrence coefficients. The reduction uses the recurrence coefficients as supplied.
+
+Why do the weights work? Associate each monomial `x^i` with `s[i]` and extend the assignment linearly over polynomials. Every shifted relation `x^q P(x)` maps to zero by the recurrence at index `q+k`. Reducing `x^n` preserves its value under this assignment because each rewrite subtracts a multiple of a shifted relation. If the remainder is `r₀ + r₁x + … + rₖ₋₁x^(k−1)`, the answer is the dot product `Σ rᵢs[i] mod m`. This is the polynomial-remainder formulation described by Bostan and Mori. [Section 1.3, equation (1.3)](https://mathexp.eu/bostan/publications/BoMo21.pdf#page=3)
+
+## Worked example
+
+Use `s[t] = 2s[t−1] − s[t−2]` and seeds `[2, 5]`. We want `s[5]` modulo 101. The walkthroughs keep small signed representatives for readability.
+
+<ConceptWalkthrough
+  title="Turn the recurrence into a reduction rule"
+  nodes={[
+    {id:"lags",label:"Lag coefficients",x:25,y:25},
+    {id:"poly",label:"Characteristic P",x:75,y:25},
+    {id:"rule",label:"Reduction rule",x:25,y:68},
+    {id:"result",label:"Remainder",x:75,y:68},
+  ]}
+  frames={[
+    {title:"Put each lag at its degree",note:"Lag 1 goes at degree 1 and lag 2 goes at degree 0. Subtract both coefficients to form P.",active:["lags","poly"],values:{lags:"2, −1",poly:"x² − 2x + 1"}},
+    {title:"Solve for the leading power",note:"Set P equal to zero in the quotient and move the lower-degree terms across.",active:["poly","rule"],values:{poly:"x² − 2x + 1",rule:"x² ≡ 2x − 1"}},
+    {title:"Reduce x³ to 3x − 2",note:"First rewrite x³ as 2x² − x. Replacing x² gives 2(2x − 1) − x = 3x − 2.",active:["rule","result"],values:{rule:"x² ≡ 2x − 1",result:"3x − 2"}},
+  ]}
+/>
+
+Start with accumulator `1` and base `x mod P`. At each iteration, the accumulator times the current base raised to the remaining exponent is congruent to `x^n`. For an odd exponent, multiply the accumulator by the base and reduce. Halve the exponent with floor division and square the base modulo `P` for the next bit. When the exponent reaches zero, the accumulator is the remainder.
+
+<ConceptWalkthrough
+  title="Use the bits of 5 to find the seed weights"
+  nodes={[
+    {id:"bit",label:"Current bit",x:25,y:25},
+    {id:"base",label:"Base",x:75,y:25},
+    {id:"acc",label:"Accumulator",x:25,y:68},
+    {id:"answer",label:"Term",x:75,y:68},
+  ]}
+  frames={[
+    {title:"Take the 1 bit at weight 1",note:"Start at 1 and multiply by x. Square x to get the next base, 2x − 1.",active:["bit","acc"],values:{bit:"1",base:"x",acc:"x"}},
+    {title:"Skip the 0 bit at weight 2",note:"Keep the accumulator at x. Squaring 2x − 1 and reducing gives the next base, 4x − 3.",active:["bit","base"],values:{bit:"0",base:"2x − 1",acc:"x"}},
+    {title:"Take the last bit and recover s[5] = 17",note:"Multiply x by 4x − 3 and reduce to 5x − 4. Applying the weights in degree order gives (−4) × 2 + 5 × 5 = 17.",active:["base","acc","answer"],values:{bit:"1",base:"4x − 3",acc:"5x − 4",answer:"17"}},
+  ]}
+/>
+
+## Code
+
+Polynomial vectors are in ascending degree order. The multiplier uses ordinary convolution and reduces from high degree to low degree, so all contributions to a high slot arrive before that slot is folded down. Each multiplication and reduction costs `O(k²)` modular operations with `O(k)` extra space. The evaluator costs `O(k² log n)` modular operations for `n ≥ 2` and uses `O(k)` extra space.
+
+The oracle appends sequence terms directly from the lag equation. The checks compare both methods over small prime and composite moduli, with signed inputs, zeros, and seed indices. A closed form checks a large index.
+
+<CodeRunner language="python" code={`from random import Random
+
+
+def kitamasa(seeds, coefficients, n, mod):
+    """Evaluate a known recurrence at zero-based index n."""
+    k = len(coefficients)
+    if k == 0 or len(seeds) != k or n < 0 or mod < 2:
+        raise ValueError("Need k >= 1, k seeds, n >= 0, and mod >= 2")
+    if n < k:
+        return seeds[n] % mod
+
+    lag_coefficients = [coefficient % mod for coefficient in coefficients]
+
+    def multiply(left, right):
+        product = [0] * (2 * k - 1)
+        for i, a in enumerate(left):
+            for j, b in enumerate(right):
+                product[i + j] = (product[i + j] + a * b) % mod
+
+        for degree in range(2 * k - 2, k - 1, -1):
+            high = product[degree]
+            for lag, coefficient in enumerate(lag_coefficients, start=1):
+                target = degree - lag
+                product[target] = (product[target] + high * coefficient) % mod
+        return product[:k]
+
+    weights = [1] + [0] * (k - 1)
+    # For k = 1, x reduces to the constant a_1.
+    base = [lag_coefficients[0]] if k == 1 else [0, 1] + [0] * (k - 2)
+    while n:
+        if n & 1:
+            weights = multiply(weights, base)
+        n >>= 1
+        if n:
+            base = multiply(base, base)
+
+    return sum(weight * (seed % mod) for weight, seed in zip(weights, seeds)) % mod
+
+
+def direct_dp(seeds, coefficients, n, mod):
+    terms = [seed % mod for seed in seeds]
+    k = len(coefficients)
+    for index in range(k, n + 1):
+        term = sum(coefficients[j] * terms[index - j - 1] for j in range(k))
+        terms.append(term % mod)
+    return terms[n]
+
+
+rng = Random(7)
+checks = 0
+for mod in (2, 5, 8, 101):
+    for order in range(1, 7):
+        for _ in range(12):
+            seeds = [rng.randint(-9, 9) for _ in range(order)]
+            coefficients = [rng.randint(-9, 9) for _ in range(order)]
+            for n in (0, order - 1, order, order + 1, rng.randint(16, 60)):
+                expected = direct_dp(seeds, coefficients, n, mod)
+                assert kitamasa(seeds, coefficients, n, mod) == expected, (
+                    seeds, coefficients, n, mod, expected
+                )
+                checks += 1
+
+assert kitamasa([2, 5], [2, -1], 5, 101) == 17
+assert kitamasa([2, 5], [2, -1], 6, 101) == 20
+assert kitamasa([7], [-3], 0, 10) == 7
+assert kitamasa([7], [-3], 4, 10) == 7
+assert kitamasa([7], [0], 1, 10) == 0
+large_n = 10**18
+assert kitamasa([2, 5], [2, -1], large_n, 101) == (2 + 3 * large_n) % 101
+print("Worked example:", kitamasa([2, 5], [2, -1], 5, 101))
+print("Direct DP comparisons:", checks)
+`} />
+
+## Pitfalls
+
+- **Keep lag order and degree order straight.** The first recurrence coefficient multiplies the newest prior term. The first remainder coefficient multiplies the oldest seed, `s[0]`.
+- **Reduce the starting base for `k = 1`.** With `P(x) = x − a₁` the base is the constant `a₁ mod m`. At `n = 0` the answer is the first seed, even when `a₁ = 0`.
+- **Pass prediction coefficients from Berlekamp–Massey.** Its returned list already has the signs for the lag equation. Keep trailing zeros and supply the same number of seeds as coefficients. An empty fit represents the zero rule, which the caller can handle by returning zero if that rule is known to hold.
+- **Use the modulus at each step.** The characteristic polynomial is monic, so the reduction uses multiplication and addition without modular inverses. It works for composite moduli too.
+
+## Practice
+
+1. Use the second walkthrough’s base at weight 2 and its base at weight 4 to reduce `x^6`. Find `s[6]` and compare with the direct DP.
+2. For `s[t] = −3s[t−1]` with `s[0] = 7` modulo 10, write the characteristic polynomial, the initial base, and the answers at indices 0 and 4.
+
+<details>
+<summary>Check your answers</summary>
+
+1. `(2x − 1)(4x − 3) = 8x² − 10x + 3` reduces to `6x − 5`. The dot product is `−5 × 2 + 6 × 5 = 20`.
+2. `P(x) = x + 3` and the starting base is `[7]` since `−3 ≡ 7 mod 10`. The answers are `7` and `7 · (−3)^4 ≡ 7 mod 10`.
+
+</details>
+
+## Quiz
+
+<Quiz id="cp-m24-kitamasa-recurrences" tags={["kitamasa","linear-recurrences"]} questions={[
+  {type:"mcq",q:"For s[t] = 4s[t−1] − 3s[t−2], which characteristic polynomial gives the correct rewrite?",options:["x² + 4x − 3","x² − 4x + 3","x² − 3x + 4"],answer:1,explain:"Subtract the signed lag coefficients at degrees 1 and 0. Then x² reduces to 4x − 3."},
+  {type:"mcq",q:"If the remainder is 3 + 2x and the seeds in order are [5, 7], what is the term modulo 11?",options:["7","9","4"],answer:0,explain:"Weights are stored in ascending degree order. The dot product is 3 × 5 + 2 × 7 = 29, which is 7 modulo 11."},
+  {type:"mcq",q:"Why can the evaluator use a composite modulus?",options:["Every nonzero coefficient has an inverse","The leading coefficient of P is 1, so reduction needs no inverse","The exponent is halved modulo m"],answer:1,explain:"Each reduction replaces a leading power with a weighted sum of lower powers using additions and multiplications only."},
+]} />
+
+## Further reading
+
+- Section 1.3 derives the dot product from the companion matrix and describes binary powering modulo the characteristic polynomial. [Bostan and Mori, *A Simple and Fast Algorithm for Computing the N-th Term of a Linearly Recurrent Sequence*](https://mathexp.eu/bostan/publications/BoMo21.pdf#page=3)

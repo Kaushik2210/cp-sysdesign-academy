@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("308");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("309");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 153 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 154 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1795,6 +1795,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/range-queries/implicit-segment-tree/", [
       ["Allocate one update path","Store 5 in four nodes"],
       ["Read across a missing branch","Return 5 with four nodes still allocated"],
+    ], true],
+    ["/cp/game-theory-and-counting/kitamasa-recurrences/", [
+      ["Turn the recurrence into a reduction rule","Reduce x³ to 3x − 2"],
+      ["Use the bits of 5 to find the seed weights","Take the last bit and recover s[5] = 17"],
     ], true],
   ];
 
