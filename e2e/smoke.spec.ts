@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("339");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("340");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 169 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 170 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1919,6 +1919,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/platform-operations-case-studies/design-a-capacity-test-platform/", [
       ["See which arrivals survive a stall","Observe the recovered service"],
       ["Choose a capacity step from several metrics","Record the failed rate step"],
+    ], true],
+    ["/cp/advanced-trees/euler-tour-trees/", [
+      ["Link two cyclic tours","Close the new cycle"],
+      ["Cut at the two opposite edge tokens","Remove both crossings"],
     ], true],
   ];
 

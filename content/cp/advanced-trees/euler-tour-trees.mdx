@@ -1,0 +1,207 @@
+---
+title: "Euler Tour Trees for Dynamic Forests"
+track: cp
+module: advanced-trees
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/heaps-and-ordered-sets/randomized-treaps","cp/trees/euler-tour-subtree-queries"]
+tags: ["dynamic-forest","euler-tour","treap"]
+type: lesson
+furtherReading:
+  - title: "MIT Advanced Data Structures lecture on Euler tour trees"
+    url: https://classes.csail.mit.edu/6.851/spring21/lectures/L20.html
+---
+
+A tree's Euler tour is a walk that crosses each edge in both directions. If you flatten the walk into a cyclic sequence, inserting an edge concatenates two tours, and deleting an edge separates one tour into two. A balanced sequence tree makes those edits cheap.
+
+## Represent a forest component
+
+Use two directed tokens for each undirected edge and one distinct marker for each vertex. A vertex marker is a zero-length step while the walk is at that vertex. An isolated vertex has a tour containing only its marker. The sequence may start at any token because it is cyclic. Keep a handle to each vertex marker and each directed edge token.
+
+Store each tour in an implicit treap with parent pointers. The treap root identifies the component. Subtree sequence length supports splits by position. A second aggregate counts vertex markers, assigning weight 0 to the edge tokens so repeated visits do not inflate component size.
+
+## Link by rotating both tours
+
+To link U and V, first verify that their markers have different treap roots. Rotate each sequence so it starts at its endpoint marker. The U tour returns to U. Append the token U → V, then the V tour, then V → U. The resulting walk returns to U and covers both old tours.
+
+<ConceptWalkthrough
+  title="Link two cyclic tours"
+  nodes={[{"id":"n0","label":"Tour U","x":24,"y":25},{"id":"n1","label":"Bridge","x":50,"y":67},{"id":"n2","label":"Tour V","x":76,"y":25}]}
+  frames={[
+    {"title":"Rotate each tour","note":"Start both tours at the marker of the new edge endpoint.","values":{"n0":"Start U","n1":"Ready","n2":"Start V"},"active":["n0","n2"]},
+    {"title":"Cross to the second component","note":"After the first closed tour, take the U to V edge and traverse V's old tour.","values":{"n0":"Done","n1":"U → V","n2":"Walk V"},"active":["n1","n2"]},
+    {"title":"Close the new cycle","note":"Return to U using the reverse edge token.","values":{"n0":"Start U","n1":"V → U","n2":"Joined"},"active":["n0","n1"]},
+  ]}
+/>
+
+## Cut by removing the two directed tokens
+
+Rotate the sequence so U → V is first. Before the tour returns across V → U, it stays on V's side because the forest edge is the only connection between the two sides. Remove the two edge tokens. The segment between them is V's tour, and the segment after the reverse token is U's tour. Even a one-node side has its vertex marker.
+
+<ConceptWalkthrough
+  title="Cut at the two opposite edge tokens"
+  nodes={[{"id":"n0","label":"U token","x":24,"y":25},{"id":"n1","label":"V side","x":50,"y":67},{"id":"n2","label":"U side","x":76,"y":25}]}
+  frames={[
+    {"title":"Start at U to V","note":"Rotate to the forward edge token before splitting.","values":{"n0":"U → V","n1":"Between","n2":"After"},"active":["n0"]},
+    {"title":"Find the reverse token","note":"The walk stays on the V side until it crosses back.","values":{"n0":"V → U","n1":"Tour V","n2":"Tour U"},"active":["n0","n1"]},
+    {"title":"Remove both crossings","note":"The two remaining segments are independent tours.","values":{"n0":"Removed","n1":"Component","n2":"Component"},"active":["n1","n2"]},
+  ]}
+/>
+
+Each operation uses a constant number of treap splits, joins, root climbs, or position calculations. Independent random priorities give expected $O(\log n)$ time per operation for a fixed operation sequence, and space is $O(n)$ for a forest with $n$ vertices. The demonstration uses recursive treap operations of expected logarithmic depth. A forest invariant is essential. Adding an edge inside a component creates a cycle and invalidates the cut argument.
+
+## Practice
+
+1. Give each vertex a mutable weight. Explain how updating just its marker and refreshing ancestor aggregates supports component sums.
+2. Compare this with a link-cut tree. Explain why an Euler tour's component aggregate comes directly from its root but the simple sequence here does not maintain an arbitrary path aggregate.
+3. Test the order `link(0,1), link(1,2), cut(2,1), link(2,0)`. Confirm that orientation of the cut does not change the resulting components.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from random import Random
+
+
+class Token:
+    def __init__(self, priority, vertex):
+        self.priority = priority
+        self.vertex = vertex
+        self.left = self.right = self.up = None
+        self.length = 1
+        self.vertices = vertex
+
+
+def length(t):
+    return t.length if t else 0
+
+
+def refresh(t):
+    t.length = 1 + length(t.left) + length(t.right)
+    t.vertices = t.vertex
+    for child in (t.left, t.right):
+        if child:
+            child.up = t
+            t.vertices += child.vertices
+    t.up = None
+
+
+def join(a, b):
+    if not a or not b:
+        t = a or b
+        if t:
+            t.up = None
+        return t
+    if a.priority < b.priority:
+        a.right = join(a.right, b)
+        refresh(a)
+        return a
+    b.left = join(a, b.left)
+    refresh(b)
+    return b
+
+
+def split(t, k):
+    if not t:
+        return None, None
+    pivot = length(t.left)
+    if k <= pivot:
+        before, t.left = split(t.left, k)
+        refresh(t)
+        return before, t
+    t.right, after = split(t.right, k - pivot - 1)
+    refresh(t)
+    return t, after
+
+
+def root(t):
+    while t.up:
+        t = t.up
+    return t
+
+
+def index(t):
+    result = length(t.left)
+    while t.up:
+        if t is t.up.right:
+            result += 1 + length(t.up.left)
+        t = t.up
+    return result
+
+
+def rotate_to(t):
+    before, after = split(root(t), index(t))
+    return join(after, before)
+
+
+class Forest:
+    def __init__(self, n, rng):
+        self.rng = rng
+        self.marker = [self.token(1) for _ in range(n)]
+        self.arc = {}
+
+    def token(self, weight):
+        return Token(self.rng.getrandbits(64), weight)
+
+    def link(self, u, v):
+        if root(self.marker[u]) is root(self.marker[v]):
+            return False
+        a = self.arc[u, v] = self.token(0)
+        b = self.arc[v, u] = self.token(0)
+        left, right = rotate_to(self.marker[u]), rotate_to(self.marker[v])
+        join(join(join(left, a), right), b)
+        return True
+
+    def cut(self, u, v):
+        if (u, v) not in self.arc:
+            return False
+        a = self.arc.pop((u, v))
+        b = self.arc.pop((v, u))
+        _, rest = split(rotate_to(a), 1)
+        _, tail = split(rest, index(b))
+        split(tail, 1)
+        return True
+
+    def size(self, u):
+        return root(self.marker[u]).vertices
+
+
+def component(adjacency, u):
+    seen, stack = {u}, [u]
+    while stack:
+        for v in adjacency[stack.pop()] - seen:
+            seen.add(v)
+            stack.append(v)
+    return seen
+
+
+rng = Random(13)
+for _ in range(40):
+    n = 12
+    forest = Forest(n, rng)
+    adjacency = [set() for _ in range(n)]
+    for _ in range(100):
+        u, v = rng.sample(range(n), 2)
+        if rng.randrange(2):
+            expected = v not in component(adjacency, u)
+            assert forest.link(u, v) == expected
+            if expected:
+                adjacency[u].add(v)
+                adjacency[v].add(u)
+        else:
+            expected = v in adjacency[u]
+            assert forest.cut(u, v) == expected
+            if expected:
+                adjacency[u].remove(v)
+                adjacency[v].remove(u)
+        for w in range(n):
+            assert forest.size(w) == len(component(adjacency, w))
+print('Checked 4,000 dynamic operations with component sizes verified by traversal.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-euler-tour-trees" tags={["dynamic-forest","euler-tour","treap"]} questions={[
+  {"type":"mcq","q":"Why add one separate marker per vertex?","options":["It lets each vertex contribute exactly once to component aggregates","It makes the forest immutable","It turns the cursor position into the vertex ID"],"answer":0,"explain":"A vertex may occur repeatedly in the tour. A unique marker stores its one contribution."},
+  {"type":"mcq","q":"Which two tokens identify the split for a cut?","options":["The two directed copies of the deleted edge","The markers of any two component vertices","The first and last occurrences of the root"],"answer":0,"explain":"A forest edge is the only connection between its sides, so its forward and reverse crossings bound the two residual tours."},
+]} />
