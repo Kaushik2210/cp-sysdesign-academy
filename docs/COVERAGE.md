@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 342 lessons there are 597 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 343 lessons there are 599 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 384 trackable steps and 6 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 385 trackable steps and 6 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -85,7 +85,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 19 Case studies: realtime and caching | Partial (distributed cache placement and stale-fill protection, multi-device presence and reconnect recovery, distributed rate-limiter service and regional quota budgets, game matchmaking and leased reservations) | 4 |
 | 20 Case studies: media and collaboration | Partial (photo publication, derivative processing and deletion, live streaming origin and encoder failover, resumable uploads and finalization, and large consistent data exports) | 4 |
 | 21 Case studies: data serving and workflows | Partial (time-series storage with revisioned compaction, distributed log search with bounded scans, durable workflows with replay and idempotent activities, change data capture and replay, filtered vector search and model migration, webhook delivery and replay, lakehouse catalog commits and retention, schema registry compatibility, replayable incremental views, and replay-safe search index rebuilds) | 10 |
-| 22 Case studies: regional reliability | Partial (regional writer ownership, replication gaps, fenced promotion, tenant cell isolation and moves, capacity-aware failover and shedding, fair multi-tenant queues, scoped tenant restore) | 5 |
+| 22 Case studies: regional reliability | Partial (regional writer ownership, replication gaps, fenced promotion, tenant cell isolation and moves, capacity-aware failover and shedding, fair multi-tenant queues, scoped tenant restore, and session-consistent reads) | 6 |
 | 23 Case studies: trust and governance | Partial (revision-aware authorization decisions and tamper-evident audit logs, replay-safe data erasure, and time-limited privileged access) | 4 |
 | 24 Case studies: platform operations | Partial (progressive delivery, fenced metric callbacks, credential rotation, incident telemetry under backpressure, backlog-aware worker scaling, workload placement, artifact provenance gates, durable workflow versioning, safe proxy configuration rollout, live-safe data backfills, and capacity testing under open-loop load) | 10 |
 | 25 Case studies: billing and data quality | Partial (idempotent usage metering, versioned corrections, settlement reconciliation, and snapshot-bound quality gates) | 3 |

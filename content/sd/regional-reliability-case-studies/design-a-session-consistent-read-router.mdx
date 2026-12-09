@@ -1,0 +1,125 @@
+---
+title: "Design a Session-Consistent Read Router"
+track: sd
+module: regional-reliability-case-studies
+order: 6
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/regional-reliability-case-studies/design-a-multi-region-write-failover"]
+tags: ["session-consistency","read-replicas","multi-region"]
+type: case-study
+furtherReading:
+  - title: "Azure Cosmos DB documentation on partition-scoped session tokens"
+    url: https://learn.microsoft.com/azure/cosmos-db/consistency-levels
+---
+
+A customer updates an address, travels to another region, and opens the account page before the local replica catches up. Returning the old address makes the system seem to have lost the write. Design a read path that honors the session's observed version when it can and gives an explicit failure when it cannot.
+
+## Requirements and budget
+
+Guarantee read-your-writes and monotone reads for a session carrying version floors. Serve nearby replicas when they are caught up. Allow clients to opt into a separately documented stale-read mode. Keep the guarantees scoped to each logical partition. This design does not provide an atomic snapshot across partitions.
+
+At 60,000 reads per second, suppose 3% carry a floor that the local replica cannot meet. Then up to 1,800 requests per second need another replica, bounded waiting, or a retry response. In a failover the percentage can spike. Cap in-flight waits and preserve capacity for the writer; an unlimited fallback path can overload the healthy region.
+
+| Operation | Contract |
+| --- | --- |
+| Write | Return the committed partition lineage, epoch, and position as an authenticated version token. |
+| Session read | Accept a minimum token and return at least that version or an explicit retryable error. |
+| Return result | Advance the client's floor to the observed version if it is stronger. |
+| Replication report | Publish the highest contiguous **applied** position per replica, scoped to lineage and epoch. |
+
+## Choose a replica that can satisfy the floor
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Client with floor] --> G[Read router]
+  G --> N[Nearby replica]
+  G --> R[Ready remote replica]
+  G --> P[Writer fallback]
+  N --> A[Applied position]
+  R --> A
+  A --> G
+`} caption="Routing hints save hops. The chosen replica still enforces the requested floor on the actual read." />
+
+Prefer an eligible local replica. If it is behind, consult the remaining request budget and choose bounded waiting, an eligible remote replica, or the writer. A read must pin a local snapshot whose applied position is at least the floor. Status reports are routing hints and do not replace that enforcement. Caches need compatible version metadata or must be bypassed for this path.
+
+<ConceptWalkthrough
+  title="Select a replica for a read with a version floor"
+  nodes={[{"id":"n0","label":"Floor","x":24,"y":25},{"id":"n1","label":"Local","x":50,"y":67},{"id":"n2","label":"Remote","x":76,"y":25}]}
+  frames={[
+    {"title":"Read after writing","note":"The session requests at least position 42.","values":{"n0":"Pos 42","n1":"Pos 41","n2":"Pos 45"},"active":["n0"]},
+    {"title":"Check the local snapshot","note":"The nearby replica is behind the requested floor.","values":{"n0":"Pos 42","n1":"Behind","n2":"Ready"},"active":["n1"]},
+    {"title":"Serve from an eligible replica","note":"The remote replica enforces the floor on its read.","values":{"n0":"Met","n1":"Skipped","n2":"Pos 45"},"active":["n2"]},
+  ]}
+/>
+
+Client-side state should merge concurrent replies by taking the greatest compatible position per partition. If two tabs share no token state, call out that each has a different session. Authenticate or store tokens server-side so a caller cannot create an arbitrarily high floor and force remote fallback.
+
+## Translate only across proven lineage
+
+<ConceptWalkthrough
+  title="Check an old token after failover"
+  nodes={[{"id":"n0","label":"Token","x":24,"y":25},{"id":"n1","label":"New epoch","x":50,"y":67},{"id":"n2","label":"Proof","x":76,"y":25}]}
+  frames={[
+    {"title":"Compare within the old epoch","note":"The token requires old position 42.","values":{"n0":"E1 / 42","n1":"E2 / 900","n2":"Unknown"},"active":["n0","n1"]},
+    {"title":"Read the inherited prefix","note":"The new lineage contains only old positions through 41.","values":{"n0":"Need 42","n1":"E2 / 900","n2":"Has 41"},"active":["n2"]},
+    {"title":"Refuse to weaken the floor","note":"The new number alone does not establish that the old write survived.","values":{"n0":"Unmet","n1":"Ineligible","n2":"Retry"},"active":["n0","n2"]},
+  ]}
+/>
+
+A new leader's position 900 can be unrelated to the old leader's position 42. If the new lineage has a certified inherited prefix through old position 41, an acknowledged token for old position 42 cannot be satisfied based on the new counter alone. If the write was lost in failover, no router can reconstruct it from a token. Require zero-loss promotion for that guarantee, or return a failure and reconcile explicitly. Resharding also needs a published version mapping or revalidation.
+
+<TradeOffs caption="How should the router handle lag?" rows={[
+  {option:"Wait briefly at the local replica",pros:"Preserves locality if the gap is small",cons:"Adds tail latency and in-flight work",chooseWhen:"Catch-up is predictable and within deadline"},
+  {option:"Send to a ready remote replica",pros:"Can satisfy the floor without waiting for local catch-up",cons:"Cross-region cost and extra network latency",chooseWhen:"Remote applied positions are fresh and capacity exists"},
+  {option:"Return a retryable consistency error",pros:"Protects a cluster during lag or failover",cons:"The caller has to retry or show recovery",chooseWhen:"No eligible snapshot is reachable within budget"}
+]} />
+
+## Interview prompt
+
+One request in a browser observes version 18 and a slower in-flight request later returns version 15. Specify how the client updates its token, what the UI does with the older reply, and how the next read behaves after a regional failover. Explain which guarantees need coordination with other browser tabs.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Replica:
+    name: str
+    epoch: int
+    applied: int
+    inherited: dict
+
+
+def choose(replicas, epoch, position):
+    for replica in replicas:
+        available = (replica.applied if replica.epoch == epoch
+                     else replica.inherited.get(epoch, -1))
+        if available >= position:
+            return replica.name
+    return None
+
+
+local = Replica('local', 1, 41, {})
+remote = Replica('remote', 1, 45, {})
+assert choose([local, remote], 1, 42) == 'remote'
+assert choose([local, remote], 1, 40) == 'local'
+promoted = Replica('promoted', 2, 900, {1: 41})
+assert choose([promoted], 1, 42) is None
+assert choose([promoted], 1, 41) == 'promoted'
+assert choose([promoted], 2, 899) == 'promoted'
+
+floor = 0
+for reply in (12, 18, 15):
+    floor = max(floor, reply)
+assert floor == 18
+print('Checked replica lag, cross-epoch lineage, and concurrent session replies.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-session-consistent-read-router" tags={["session-consistency","read-replicas","multi-region"]} questions={[
+  {"type":"mcq","q":"A local replica has applied 41 and the read requires 42. What should the router do?","options":["Use an eligible replica, wait within budget, or return a retryable error","Return 41 and lower the client's floor","Accept a report that replication received 42 without applying it"],"answer":0,"explain":"The requirement refers to the snapshot the read actually sees."},
+  {"type":"mcq","q":"When may an old-epoch position be considered covered by a new epoch?","options":["When the new lineage proves it inherited that old position","When the new counter is numerically larger","When both regions have the same clock"],"answer":0,"explain":"Sequence numbers belong to their own lineage. An inherited prefix proves the specific old write is present."},
+]} />

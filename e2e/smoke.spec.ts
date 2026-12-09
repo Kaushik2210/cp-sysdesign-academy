@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("342");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("343");
   });
 });
 
@@ -1931,6 +1931,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/heaps-and-ordered-sets/radix-heap/", [
       ["Group keys by their highest differing bit","Assign the bucket"],
       ["Redistribute the first nonempty bucket","Move only to lower buckets"],
+    ], true],
+    ["/sd/regional-reliability-case-studies/design-a-session-consistent-read-router/", [
+      ["Select a replica for a read with a version floor","Serve from an eligible replica"],
+      ["Check an old token after failover","Refuse to weaken the floor"],
     ], true],
   ];
 
