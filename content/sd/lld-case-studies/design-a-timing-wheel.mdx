@@ -1,0 +1,127 @@
+---
+title: "Design a Timing Wheel for Connection Deadlines"
+track: sd
+module: lld-case-studies
+order: 14
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/lld-case-studies/design-a-bounded-task-executor"]
+tags: ["low-level-design","timers","concurrency"]
+type: case-study
+furtherReading:
+  - title: "Netty HashedWheelTimer API reference"
+    url: https://netty.io/4.2/api/io/netty/util/HashedWheelTimer.html
+---
+
+A gateway maintains a deadline for every idle connection. Most deadlines are renewed or cancelled before they fire. A timing wheel groups deadlines into coarse slots so the timer loop checks only the current slot.
+
+## Choose the precision and span
+
+Give the wheel $W$ buckets and advance it every tick. Round each deadline **up** to a tick so callbacks never become eligible early. Store the absolute due tick in each entry. Its bucket index is due tick modulo $W$. Timers in different revolutions share a bucket, so matching the slot never suffices to fire a timer.
+
+At 100 ms per tick and 512 buckets, one revolution spans 51.2 seconds. For uniformly spread 30-second deadlines and 500,000 open connections, a steady-state average across the 300 relevant future buckets is about 1,667 connection deadlines per bucket. Aligned renewals can make the peak much higher. The average is useful for sizing, not for promising per-tick latency.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Connections] --> W[Wheel buckets]
+  T[Monotonic clock] --> W
+  W --> Q[Bounded dispatch queue]
+  Q --> E[Callback executor]
+`} caption="Schedule transitions stay on the timer path. Callbacks execute outside it." />
+
+## Define timer ownership
+
+| Method | Contract |
+| --- | --- |
+| Schedule or renew | Store a new generation and absolute due tick. |
+| Cancel | Remove the active generation or return that it was already claimed. |
+| Advance | Claim eligible entries in each elapsed bucket and validate their generations. |
+| Dispatch | Apply backpressure or explicit failure handling if the callback executor is saturated. |
+
+Serialize claim against cancellation and renewal. A callback that already claimed an older deadline may race a new connection heartbeat, so carry the generation into the callback and recheck application state before closing the connection. Use monotonic time for elapsed deadlines.
+
+<ConceptWalkthrough
+  title="Reject an old deadline after renewal"
+  nodes={[{"id":"n0","label":"Timer","x":24,"y":25},{"id":"n1","label":"Bucket","x":50,"y":67},{"id":"n2","label":"State","x":76,"y":25}]}
+  frames={[
+    {"title":"Schedule the first deadline","note":"Generation 1 is recorded with due tick 4.","values":{"n0":"Gen 1","n1":"Tick 4","n2":"Active"},"active":["n0","n1"]},
+    {"title":"Renew the connection","note":"Generation 2 becomes the only live timer.","values":{"n0":"Gen 2","n1":"Tick 8","n2":"Renewed"},"active":["n0","n2"]},
+    {"title":"Inspect the old slot","note":"The old generation does not own the connection anymore.","values":{"n0":"Gen 1","n1":"Tick 4","n2":"Skip"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Handle stale entries and late ticks
+
+In a single wheel, a long timer may be checked on several revolutions. Hierarchical wheels use a coarser wheel for distant deadlines and move them inward as time advances. Lazy cancellation makes state changes cheap, but stale entries consume memory until cleared. Use intrusive removal, bounded deadline ranges, or compaction for workloads that renew rapidly. If the timer loop stalls, process elapsed slots with a bounded catch-up policy and measure overdue work. A callback may run later than one tick because of dispatch delay or a process pause.
+
+<ConceptWalkthrough
+  title="Distinguish two revolutions in one bucket"
+  nodes={[{"id":"n0","label":"Now","x":24,"y":25},{"id":"n1","label":"Stored due","x":50,"y":67},{"id":"n2","label":"Action","x":76,"y":25}]}
+  frames={[
+    {"title":"Reach the first visit","note":"Ticks 2 and 6 share a slot on a four-bucket wheel.","values":{"n0":"Tick 2","n1":"Tick 6","n2":"Wait"},"active":["n0","n1"]},
+    {"title":"Keep the timer pending","note":"The absolute deadline is still in the future.","values":{"n0":"Tick 2","n1":"Tick 6","n2":"Retain"},"active":["n1","n2"]},
+    {"title":"Fire on the later visit","note":"The absolute tick matches and the active timer can run.","values":{"n0":"Tick 6","n1":"Tick 6","n2":"Claim"},"active":["n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Select a timer index" rows={[
+  {option:"Timing wheel",pros:"Constant-time insertion and bounded precision",cons:"Bucket scans depend on load and horizon",chooseWhen:"Many timers accept coarse deadlines"},
+  {option:"Min-heap",pros:"Direct access to the exact earliest deadline",cons:"Logarithmic insertion and removal work",chooseWhen:"Precision matters or deadlines span a large range"}
+]} />
+
+## Interview prompt
+
+Half a million clients renewed their deadlines after the same deployment. Explain how you would spread eligible callbacks, keep the dispatch queue bounded, and distinguish an actual connection timeout from a late timer-loop wakeup.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Wheel:
+    def __init__(self, slots):
+        self.buckets = [[] for _ in range(slots)]
+        self.now = 0
+        self.serial = 0
+        self.active = {}
+
+    def schedule(self, key, due):
+        assert due > self.now
+        self.serial += 1
+        self.active[key] = self.serial
+        self.buckets[due % len(self.buckets)].append((key, due, self.serial))
+
+    def cancel(self, key):
+        self.active.pop(key, None)
+
+    def tick(self):
+        self.now += 1
+        index = self.now % len(self.buckets)
+        entries, self.buckets[index] = self.buckets[index], []
+        fired = []
+        for key, due, generation in entries:
+            if self.active.get(key) != generation:
+                continue
+            if due > self.now:
+                self.buckets[index].append((key, due, generation))
+                continue
+            del self.active[key]
+            fired.append(key)
+        return fired
+
+
+wheel = Wheel(4)
+wheel.schedule('renewed', 2)
+wheel.schedule('renewed', 6)
+wheel.schedule('cancelled', 5)
+wheel.cancel('cancelled')
+wheel.schedule('one-shot', 3)
+assert [wheel.tick() for _ in range(7)] == [
+    [], [], ['one-shot'], [], [], ['renewed'], []
+]
+print('Verified cancel, renewal, and two visits to the same slot.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-timing-wheel" tags={["low-level-design","timers","concurrency"]} questions={[
+  {"type":"mcq","q":"Two deadlines use the same bucket. What determines whether either fires?","options":["The absolute due tick and current generation","The order they were inserted into the wheel","The current bucket index alone"],"answer":0,"explain":"Modulo indexing can place deadlines from separate revolutions in the same bucket."},
+  {"type":"mcq","q":"Why execute callbacks outside the timer loop?","options":["Slow callbacks can delay checking unrelated timers","The wheel must discard every claimed timer","Callbacks need to mutate the bucket array"],"answer":0,"explain":"Separate dispatch keeps timer bookkeeping independent of user task latency."},
+]} />

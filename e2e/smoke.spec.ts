@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("359");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("360");
   });
 });
 
@@ -1999,6 +1999,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/computational-geometry/picks-theorem/", [
       ["Count an edge with primitive lattice steps","Exclude the final endpoint"],
       ["Solve for interior points","Use Pick's expression"],
+    ], true],
+    ["/sd/lld-case-studies/design-a-timing-wheel/", [
+      ["Reject an old deadline after renewal","Inspect the old slot"],
+      ["Distinguish two revolutions in one bucket","Fire on the later visit"],
     ], true],
   ];
 
