@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("329");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("330");
   });
 });
 
@@ -1879,6 +1879,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-trees/cartesian-trees/", [
       ["Insert on the right spine","Reconnect the spine"],
       ["Read a range minimum through LCA","Read the minimum"],
+    ], true],
+    ["/sd/platform-operations-case-studies/design-a-proxy-configuration-control-plane/", [
+      ["Match ACKs to live streams","Ignore the stale reply"],
+      ["Replace an upstream without a gap","Retire the old pool"],
     ], true],
   ];
 

@@ -1,0 +1,136 @@
+---
+title: "Design a Proxy Configuration Control Plane"
+track: sd
+module: platform-operations-case-studies
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/platform-operations-case-studies/design-a-progressive-delivery-controller"]
+tags: ["configuration","control-plane","convergence"]
+type: case-study
+furtherReading:
+  - title: "Envoy xDS wire protocol"
+    url: https://www.envoyproxy.io/docs/envoy/latest/api-docs/xds_protocol
+---
+
+A fleet of gateways needs to replace a route's upstream cluster without dropping traffic. The controller must manage three separate facts for every proxy: which version it sent, which version the proxy validated, and which routes are actually ready to serve traffic.
+
+## Requirements, capacity, and data model
+
+Push candidate configuration to a canary cohort, preserve last-known-good routing during failures, and show operators where a rollout stalled. Disabled control-plane writes should leave healthy proxies serving their current configuration. An emergency revocation may require separate policy with an explicit expiry and fail-closed behavior.
+
+With 15,000 gateways and a full 200 KiB snapshot, one fleet-wide update transfers roughly 3.07 GB before transport overhead. Spreading it across 60 seconds costs roughly 51 MB/s. Stage cohorts, cap simultaneous streams and outbound bytes, and add reconnect jitter. Large deployments can consider deltas once reconnect and dependency handling are clear.
+
+| Record | Fields and purpose |
+| --- | --- |
+| Revision | Immutable revision ID, resource hashes, dependency edges, parent revision. |
+| Rollout | Desired revision, cohort, phase, abort reason, and deadline. |
+| Session | Authenticated gateway identity, stream generation, latest pending nonce per resource class. |
+| Observation | Last accepted and last ready versions, timestamps, and validation error. |
+
+Provide an authenticated operator endpoint to publish a revision with an expected parent and an endpoint to query cohort status. Gateways subscribe to scoped resources and report validation plus readiness. Session generation lets the control plane discard delayed observations after reconnect.
+
+## Tie acknowledgments to their responses
+
+<Diagram kind="mermaid" code={`flowchart LR
+  O[Operator] --> R[(Revisions)]
+  R --> C[Rollout controller]
+  C --> P[Proxy fleet]
+  P --> A[Validation observations]
+  P --> H[Readiness and probes]
+  A --> C
+  H --> C
+`} caption="A rollout advances using validation, observed readiness, and service health." />
+
+A nonce links an ACK or NACK to the response that triggered it. Scope it to a live stream and resource class. On reconnect the proxy can report its last known version while the server creates a new stream identity. A validation ACK alone gives no guarantee that a dependency has warmed or that an upstream answers real probes.
+
+<ConceptWalkthrough
+  title="Match ACKs to live streams"
+  nodes={[{"id":"n0","label":"Stream","x":24,"y":25},{"id":"n1","label":"Reply","x":50,"y":67},{"id":"n2","label":"Decision","x":76,"y":25}]}
+  frames={[
+    {"title":"Send a candidate","note":"The old stream carries a candidate with nonce 4.","values":{"n0":"Stream A","n1":"Nonce 4","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Reconnect","note":"The new stream has its own delivery context.","values":{"n0":"Stream B","n1":"Nonce 4","n2":"Fresh"},"active":["n0"]},
+    {"title":"Ignore the stale reply","note":"An ACK from stream A cannot confirm the stream B response.","values":{"n0":"Stream B","n1":"From A","n2":"Ignore"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Install dependencies before switching traffic
+
+Publish the new cluster and its endpoints first. Verify the new pool is ready, then update routes. Observe error rate and health, drain in-flight traffic from the old pool, and retire old resources after no live route references them. A rollback can publish a fresh revision that points to the retained old cluster. This sequence preserves a usable route even during a partial rollout.
+
+<ConceptWalkthrough
+  title="Replace an upstream without a gap"
+  nodes={[{"id":"n0","label":"Old pool","x":24,"y":25},{"id":"n1","label":"Route","x":50,"y":67},{"id":"n2","label":"New pool","x":76,"y":25}]}
+  frames={[
+    {"title":"Install the candidate","note":"The old pool stays on the traffic path during warm-up.","values":{"n0":"Serving","n1":"Old","n2":"Warming"},"active":["n0","n2"]},
+    {"title":"Switch after readiness","note":"Probes pass and routes move to the new pool.","values":{"n0":"Draining","n1":"New","n2":"Ready"},"active":["n1","n2"]},
+    {"title":"Retire the old pool","note":"Remove it after the old references and requests drain.","values":{"n0":"Retired","n1":"New","n2":"Serving"},"active":["n0","n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Distribution and activation choices" rows={[
+  {option:"Whole snapshots",pros:"Simpler recovery and revision reasoning",cons:"Bandwidth and parse cost grow with configuration size",chooseWhen:"Config is modest and changes are infrequent"},
+  {option:"Resource deltas",pros:"Send only changed resources",cons:"Reconnect reconciliation and dependency order are more complex",chooseWhen:"Many proxies share large, frequently changing config"},
+  {option:"Stage dependencies and require readiness",pros:"Canary routing survives slow warm-up",cons:"Temporary resource overlap costs capacity",chooseWhen:"Replacing a live upstream or listener"}
+]} />
+
+## Failure modes and interview prompt
+
+A stalled readiness report can pause a healthy rollout. Use deadlines and show whether validation, warm-up, or probes caused the block. Tie health samples to revision and cohort. A connected proxy can ACK and still fail to reach an endpoint. If the candidate is unhealthy, halt promotion and keep the previous upstream until rollback completes. Validate zone-level capacity because global healthy counts can hide a regional shortage.
+
+How should the controller handle a fleet restart during rollout? Specify how gateways advertise the last revision they actually serve, how the controller rate-limits reconnects, and how an old revision can be retired safely while offline proxies may return.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Gateway:
+    def __init__(self):
+        self.pending = None
+        self.validated = {'old'}
+        self.ready = {'old'}
+        self.active = 'old'
+
+    def deliver(self, stream, nonce, pool):
+        self.pending = (stream, nonce, pool)
+
+    def accept(self, stream, nonce, valid):
+        if self.pending is None or self.pending[:2] != (stream, nonce):
+            return False
+        pool = self.pending[2]
+        self.pending = None
+        if valid:
+            self.validated.add(pool)
+        return True
+
+    def mark_ready(self, pool):
+        assert pool in self.validated
+        self.ready.add(pool)
+
+    def activate(self, pool):
+        if pool not in self.ready:
+            return False
+        self.active = pool
+        return True
+
+
+gateway = Gateway()
+gateway.deliver('stream-a', 4, 'new')
+gateway.deliver('stream-b', 4, 'new')
+assert not gateway.accept('stream-a', 4, True)
+assert gateway.accept('stream-b', 4, False)
+assert 'new' not in gateway.validated
+gateway.deliver('stream-b', 5, 'new')
+assert gateway.accept('stream-b', 5, True)
+assert not gateway.activate('new') and gateway.active == 'old'
+gateway.mark_ready('new')
+assert gateway.activate('new') and gateway.active == 'new'
+assert gateway.activate('old')  # Retained readiness permits rollback.
+print('Ignored stale ACK, blocked early activation, then switched and rolled back.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-proxy-configuration-control-plane" tags={["configuration","control-plane","convergence"]} questions={[
+  {"type":"mcq","q":"Why attach a stream identity to each response nonce?","options":["A nonce may be reused after reconnect","It lets proxies share private keys","It shows that all upstream endpoints are reachable"],"answer":0,"explain":"A nonce correlates one response inside its original stream, so the new stream must disregard delayed old replies."},
+  {"type":"mcq","q":"When can the rollout switch a live route to its replacement upstream?","options":["When the replacement has passed readiness checks","As soon as the controller sends its first snapshot","As soon as a proxy acknowledges parsing"],"answer":0,"explain":"Validation is one milestone. Ready clusters and successful health checks establish that the replacement can serve traffic."},
+]} />
