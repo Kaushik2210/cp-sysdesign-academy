@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("323");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("324");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 160 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 161 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1855,6 +1855,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/platform-operations-case-studies/design-a-workload-placement-scheduler/", [
       ["Filter before scoring","Score the remaining worker"],
       ["Reserve under a current generation","Reject the stale plan and replan"],
+    ], true],
+    ["/cp/number-theory-ii/floor-sum/", [
+      ["Normalize negative coefficients","Add the triangular contribution"],
+      ["Exchange indices and thresholds","Swap and solve the smaller sum"],
     ], true],
   ];
 
