@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("357");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("358");
   });
 });
 
@@ -1991,6 +1991,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-strings/minimum-cyclic-rotation/", [
       ["Skip a block after the first mismatch","Discard two starts"],
       ["Handle two equal rotations","Choose a minimum representation"],
+    ], true],
+    ["/sd/media-and-collaboration-case-studies/design-a-live-rewind-service/", [
+      ["Map a seek across an encoder restart","Signal the discontinuity"],
+      ["Retire a segment before deleting it","Collect after the deadline"],
     ], true],
   ];
 

@@ -1,0 +1,114 @@
+---
+title: "Design a Live Rewind and Catch-Up Service"
+track: sd
+module: media-and-collaboration-case-studies
+order: 5
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/media-and-collaboration-case-studies/design-a-live-streaming-origin"]
+tags: ["streaming","retention","cdn"]
+type: case-study
+furtherReading:
+  - title: "RFC 8216 — HTTP Live Streaming"
+    url: https://www.rfc-editor.org/rfc/rfc8216
+---
+
+A viewer joins a live event late and seeks 40 minutes back. The video should begin at a decodable boundary, keep audio aligned, and continue as the rolling window changes. The service must retain segments long enough for playlists that are still usable.
+
+## Requirements and scale
+
+Expose a 60-minute rewind window and return an explicit expired result for older seeks. A playlist describes one coherent revision of segment metadata. Handle encoder restarts and timestamp discontinuities. Allow catching up to the live edge without changing segment identity.
+
+At 8 Mb/s across all renditions, each feed needs about 3.6 GB of media payload for one hour. Five hundred feeds retain roughly 1.8 TB per stored copy, excluding audio, redundancy, and deletion grace. With two-second segments, each rendition needs about 1,800 entries per hour. Index seeks rather than reading the full window on every playlist refresh.
+
+| Record | Main fields |
+| --- | --- |
+| Segment | Stream, rendition, public sequence, start time, duration, discontinuity epoch, immutable object key. |
+| Seek index | Stream and wall-clock interval mapped to decodable segment boundaries. |
+| Manifest revision | Sequence range, earliest seek time, publication time, and applicable cache policy. |
+| Retention mark | When the segment stopped appearing in new manifests and earliest safe deletion time. |
+
+## Resolve a wall-clock seek
+
+<Diagram kind="mermaid" code={`flowchart LR
+  I[Encoder and packager] --> B[(Segment objects)]
+  I --> X[(Timeline index)]
+  X --> P[Playlist builder]
+  P --> C[CDN]
+  B --> C
+  C --> V[Viewer]
+`} caption="A playlist resolves immutable segment references from a consistent timeline view." />
+
+Find the segment containing the requested instant or the closest earlier allowed decode boundary. Maintain the same timeline across renditions so adaptive switching can use aligned boundaries. A restarted encoder may reset presentation timestamps. Map its new epoch onto the public timeline and mark the discontinuity so the player resets decode state as needed. Keep public sequence numbers stable for each segment.
+
+<ConceptWalkthrough
+  title="Map a seek across an encoder restart"
+  nodes={[{"id":"n0","label":"Seek","x":24,"y":25},{"id":"n1","label":"Public seq","x":50,"y":67},{"id":"n2","label":"Epoch","x":76,"y":25}]}
+  frames={[
+    {"title":"Translate wall time","note":"A seek at second 41 falls in the segment beginning at 40.","values":{"n0":"Second 41","n1":"Seq 20","n2":"Check"},"active":["n0","n1"]},
+    {"title":"Locate the decoder boundary","note":"Segment 20 is the first segment under the replacement encoder.","values":{"n0":"Second 40","n1":"Seq 20","n2":"Epoch 2"},"active":["n1","n2"]},
+    {"title":"Signal the discontinuity","note":"The segment keeps its public sequence while the player resets decode timing.","values":{"n0":"Decode","n1":"Seq 20","n2":"Reset"},"active":["n2"]},
+  ]}
+/>
+
+## Separate visibility from physical retention
+
+First retire a segment from new manifests. Physical deletion must wait until existing references can no longer be used under the supported playback contract. Include playlist cache lifetime, retry bounds, and protocol retention requirements. HLS requires a URI removed from a live playlist to remain available for the segment duration plus the duration of the longest playlist in which it appeared. If the service serves hour-long playlists, this can be much longer than a short live playlist's grace period. Document how playlist scope, cache policy, and player refresh rules define the window in which a seek is supported.
+
+<ConceptWalkthrough
+  title="Retire a segment before deleting it"
+  nodes={[{"id":"n0","label":"Playlist","x":24,"y":25},{"id":"n1","label":"Segment","x":50,"y":67},{"id":"n2","label":"Storage","x":76,"y":25}]}
+  frames={[
+    {"title":"Serve an older manifest","note":"The cached playlist can still reference the segment.","values":{"n0":"Cached","n1":"Listed","n2":"Keep"},"active":["n0","n1"]},
+    {"title":"Slide the public window","note":"New manifests omit it, but older references have grace time.","values":{"n0":"Retired","n1":"Serving","n2":"Keep"},"active":["n1","n2"]},
+    {"title":"Collect after the deadline","note":"Once protection expires the object can be removed.","values":{"n0":"Expired","n1":"Unused","n2":"Delete"},"active":["n2"]},
+  ]}
+/>
+
+<TradeOffs caption="How should the service serve rewind playlists?" rows={[
+  {option:"Long rolling playlists",pros:"Simple client seeking across the advertised window",cons:"Larger responses and longer retention for exposed segments",chooseWhen:"Clients rely on a single continuous playlist"},
+  {option:"Short playlists near a seek target",pros:"Small responses and localized reads",cons:"Needs a seek API and careful handoff to the live edge",chooseWhen:"The product controls the player and timeline UX"},
+  {option:"Convert finished events to VOD",pros:"Stable playlists and predictable caching",cons:"A separate publication and retention policy",chooseWhen:"The entire completed event should remain playable"}
+]} />
+
+## Interview prompt
+
+A cached playlist still references a segment that has just fallen out of the rewind window. Specify when each component should stop advertising or deleting it. Then handle a client that seeks between independently encoded segments after an encoder restart. Tie the answer to a concrete segment timeline and a cache lifetime.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from bisect import bisect_right
+
+# Elements are wall-clock starts, public sequences, and encoder epochs.
+timeline = [(36, 18, 1), (38, 19, 1), (40, 20, 2), (42, 21, 2)]
+
+
+def seek(t, window_start, live_edge):
+    if t < window_start or t >= live_edge:
+        return None
+    starts = [start for start, _, _ in timeline]
+    index = bisect_right(starts, t) - 1
+    return timeline[index] if index >= 0 else None
+
+
+def deletion_time(removed, segment_seconds, playlist_seconds, cache_retry_seconds):
+    return removed + max(segment_seconds + playlist_seconds, cache_retry_seconds)
+
+
+assert seek(37, 36, 44) == (36, 18, 1)
+assert seek(41, 36, 44) == (40, 20, 2)
+assert seek(37, 38, 44) is None
+assert seek(44, 38, 44) is None
+deadline = deletion_time(100, 2, 12, 10)
+assert deadline == 114 and 113 < deadline
+assert deletion_time(100, 2, 12, 30) == 130
+print('Verified seek boundaries, encoder epoch selection, and delayed deletion.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-live-rewind-service" tags={["streaming","retention","cdn"]} questions={[
+  {"type":"mcq","q":"What should happen to public sequence numbers on an encoder restart?","options":["Keep the public sequence coherent and signal a decode discontinuity","Reset the public sequence to zero for every playlist","Allow old and new segments to share an object key"],"answer":0,"explain":"Public sequence identifies segments in the stream. A decoder discontinuity solves a different problem."},
+  {"type":"mcq","q":"Why keep an object after removing its segment from new playlists?","options":["An earlier playlist can still legitimately refer to it","A removed segment always stays visible in live playlists","Its public sequence must be reused first"],"answer":0,"explain":"The retention buffer protects in-progress playback across cached playlists and retries."},
+]} />
