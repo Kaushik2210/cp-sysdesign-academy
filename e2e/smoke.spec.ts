@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("338");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("339");
   });
 });
 
@@ -1915,6 +1915,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-strings/kth-distinct-substring/", [
       ["Remove duplicate prefixes of a suffix","Emit the two new prefixes"],
       ["Locate the rank inside a block","Convert local rank to length"],
+    ], true],
+    ["/sd/platform-operations-case-studies/design-a-capacity-test-platform/", [
+      ["See which arrivals survive a stall","Observe the recovered service"],
+      ["Choose a capacity step from several metrics","Record the failed rate step"],
     ], true],
   ];
 

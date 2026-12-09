@@ -1,0 +1,112 @@
+---
+title: "Design a Capacity Test Platform"
+track: sd
+module: platform-operations-case-studies
+order: 10
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/observability/slos-error-budgets-and-alerting","sd/platform-operations-case-studies/design-a-backlog-aware-worker-autoscaler"]
+tags: ["capacity-planning","load-testing","tail-latency"]
+type: case-study
+furtherReading:
+  - title: "Grafana k6 on open and closed load models"
+    url: https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/
+---
+
+A team claims its service can handle twice peak traffic because a concurrency test kept p95 under 100 ms. During a pause, however, its clients stopped issuing requests while waiting for the previous ones. Design a test system that can tell whether a given **offered request rate** meets the SLO.
+
+## Define the test contract
+
+A run pins the build, environment, dataset and workload mix. It describes arrival phases, target rates, maximum duration, and abort thresholds. Run against authorized staging fixtures with isolated data and ample generator capacity. Store planned, started, completed, failed, timed-out, and generator-dropped requests. Also store the latency histogram and the per-stage configuration. Retain the same schema across repeated runs so comparisons are reproducible.
+
+For a peak of 12,000 requests per second and an average in-flight duration of 80 ms, average concurrency is about 960 by Little's law if the system is stable. Provision more generator capacity than that because bursts and latency tails raise concurrency. At 2 KiB of request and response payload per operation, 12,000 requests per second use about 24.6 MB/s before protocol overhead.
+
+## Schedule arrivals independently
+
+<Diagram kind="mermaid" code={`flowchart LR
+  P[Run plan] --> G[Load generators]
+  G --> S[Staging service]
+  G --> M[Arrival and outcome metrics]
+  S --> M
+  M --> D[Capacity decision]
+`} caption="The decision uses both the load generator's view and service telemetry." />
+
+A closed-loop client waits for a response before issuing another request. This can model a fixed population, and it can conceal the arrivals an independent demand process would have produced during a stall. An open-loop scheduler releases work according to planned timestamps regardless of earlier completions. If the generator cannot keep up, count the dropped planned arrivals and treat the rate step as inconclusive. Do not quietly lower the offered rate.
+
+<ConceptWalkthrough
+  title="See which arrivals survive a stall"
+  nodes={[{"id":"n0","label":"Clock","x":24,"y":25},{"id":"n1","label":"Closed","x":50,"y":67},{"id":"n2","label":"Open","x":76,"y":25}]}
+  frames={[
+    {"title":"Start at the same time","note":"Both clients submit once when the service is paused.","values":{"n0":"0 ms","n1":"Waiting","n2":"Sent"},"active":["n1","n2"]},
+    {"title":"Reach the next arrival slot","note":"The open schedule releases another request while the closed client is waiting.","values":{"n0":"10 ms","n1":"Waiting","n2":"Queued"},"active":["n0","n2"]},
+    {"title":"Observe the recovered service","note":"The omitted starts explain the shorter closed-loop latency tail.","values":{"n0":"Recovery","n1":"Few slow","n2":"More slow"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Find the highest rate inside the SLO
+
+Ramp across load levels, hold each long enough to see backlog growth and periodic stalls, and verify recovery after a peak. For each stage, compare offered rate with goodput and check tail latency, timeouts, dropped starts, queue depth, and resource bottlenecks. A stable p95 calculated only from successful requests can hide an overload if slow requests failed or timed out. Report outcome fractions and useful throughput alongside the histogram. Merge histogram counts across generators before finding the percentile.
+
+<ConceptWalkthrough
+  title="Choose a capacity step from several metrics"
+  nodes={[{"id":"n0","label":"Offered","x":24,"y":25},{"id":"n1","label":"Goodput","x":50,"y":67},{"id":"n2","label":"Queue","x":76,"y":25}]}
+  frames={[
+    {"title":"Measure a stable step","note":"Successful throughput tracks the offered rate and the queue drains.","values":{"n0":"8k/s","n1":"8k/s","n2":"Stable"},"active":["n0","n1"]},
+    {"title":"Increase demand","note":"The queue grows while goodput stops keeping pace.","values":{"n0":"12k/s","n1":"9k/s","n2":"Growing"},"active":["n1","n2"]},
+    {"title":"Record the failed rate step","note":"Goodput and backlog reveal that this rate is unsustainable.","values":{"n0":"12k/s","n1":"9k/s","n2":"Unstable"},"active":["n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Choose the workload model" rows={[
+  {option:"Fixed concurrent clients",pros:"Models a fixed population with user think time",cons:"Arrival rate falls when those clients wait longer",chooseWhen:"You need to model a bounded interactive cohort"},
+  {option:"Fixed arrival rate",pros:"Exposes queueing at known offered rates",cons:"Requires generator headroom and explicit missed-arrival counts",chooseWhen:"You need a capacity envelope for independent demand"},
+  {option:"Recorded mix with controlled replay",pros:"Preserves request shapes and burst correlations",cons:"Requires sanitized data and careful dependency isolation",chooseWhen:"Key skew and workload correlations dominate cost"}
+]} />
+
+## Failure modes and interview prompt
+
+Keep workload generation, control traffic, and telemetry from bottlenecking on one host. Enforce a stop budget for test duration and rate. Verify warm-cache and cold-cache behavior in separate phases. Before reporting maximum sustainable throughput, replicate rate steps across runs and verify that queues drain under the normal load.
+
+Two runs both report p95 of 70 ms. Run A completed 95% of planned requests. Run B completed 60%, and most misses were generator drops. Explain which result supports a service capacity claim and which instruments you would check before trusting either result.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from math import ceil
+
+
+def percentile95(values):
+    return sorted(values)[ceil(0.95 * len(values)) - 1]
+
+
+def serve(arrivals):
+    available = 100  # All work pauses before this timestamp.
+    delays = []
+    for start in arrivals:
+        available = max(start, available) + 5
+        delays.append(available - start)
+    return delays
+
+
+open_arrivals = list(range(0, 500, 10))
+closed_arrivals = []
+start, available = 0, 100
+while start < 500:
+    closed_arrivals.append(start)
+    available = max(start, available) + 5
+    start = available + 5  # Think time yields a 10 ms steady interval.
+opened = serve(open_arrivals)
+closed = serve(closed_arrivals)
+assert len(opened) == 50 and len(closed) == 40
+assert percentile95(opened) == 95 and percentile95(closed) == 5
+assert max(opened) == max(closed) == 105
+print('Open schedule: 50 starts, p95 95 ms.')
+print('Closed schedule: 40 starts, p95 5 ms, ten fewer starts.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-capacity-test-platform" tags={["capacity-planning","load-testing","tail-latency"]} questions={[
+  {"type":"mcq","q":"When a service stalls, why can a closed-loop capacity test understate the latency at a target arrival rate?","options":["Waiting clients delay future arrivals","The load generator measures latency twice","The service skips every timeout"],"answer":0,"explain":"The stalled client sends less work, so many arrivals that would have queued are absent from the test."},
+  {"type":"mcq","q":"A fixed-rate generator drops many scheduled starts. What can you conclude about the service at the configured rate?","options":["The result cannot establish service capacity at that rate","The service definitely met the rate target","The generator drops prove all missed traffic reached the service"],"answer":0,"explain":"The observed load is lower than planned. Increase generator headroom and rerun while reporting dropped starts."},
+]} />
