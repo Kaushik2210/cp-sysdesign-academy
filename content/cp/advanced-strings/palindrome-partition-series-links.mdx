@@ -1,0 +1,133 @@
+---
+title: "Minimum Palindrome Partitions with Eertree Series Links"
+track: cp
+module: advanced-strings
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/advanced-strings/palindromic-trees-eertrees"]
+tags: ["eertree","series-links","dynamic-programming"]
+type: lesson
+furtherReading:
+  - title: "Rubinchik and Shur, EERTREE and palindromic factorization"
+    url: https://arxiv.org/abs/1506.04862
+---
+
+Split an input string into the fewest contiguous palindromes. Once you know every palindromic suffix of a prefix, the recurrence is direct. The difficulty is that a string of repeated letters has too many palindromic suffixes to visit them all at every position.
+
+## Group suffixes with equal length gaps
+
+Let $dp[i]$ be the minimum number of pieces for the first $i$ characters, with $dp[0]=0$. For each palindromic suffix of length $L$, its candidate is $dp[i-L]+1$. The eertree suffix links enumerate these lengths in descending order.
+
+For a nonempty palindrome node V, let `gap[V]` be its length minus the length of its suffix-link target. A **series** is a maximal consecutive run with the same gap in the current suffix-link walk. Store a `series[V]` pointer that skips this run. When V and its suffix link have the same gap, they share a series link. Otherwise the series link is V's normal suffix link.
+
+<ConceptWalkthrough
+  title="Group a suffix chain by length gaps"
+  nodes={[{"id":"n0","label":"Suffix","x":24,"y":25},{"id":"n1","label":"Gap","x":50,"y":67},{"id":"n2","label":"Series","x":76,"y":25}]}
+  frames={[
+    {"title":"Read descending lengths","note":"For aaaa the palindromic suffix lengths are 4, 3, 2, and 1.","values":{"n0":"4, 3","n1":"2, 1","n2":"Pending"},"active":["n0"]},
+    {"title":"Compare successive gaps","note":"Each suffix-link step decreases length by one.","values":{"n0":"Chain","n1":"Gap 1","n2":"One run"},"active":["n1","n2"]},
+    {"title":"Jump out of the run","note":"The series link skips the whole equal-gap group.","values":{"n0":"Length 4","n1":"Gap 1","n2":"Empty"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Reuse the minimum for a shifted series
+
+At prefix length $i$, process the first node V of each series. Let $d$ be its gap and $L_0$ the length at its series link. The shortest palindrome in the group has length $L_0+d$, giving candidate cut index $i-(L_0+d)$. For a series with more than one node, let U be V's suffix link. Every other cut index from V's group equals a cut index from U's series at prefix length $i-d$: reducing both the prefix length and the palindrome length by $d$ leaves the cut fixed.
+
+The palindromic factorization lemma in the cited paper guarantees that U headed its series at that earlier position and its saved minimum is still applicable. The repeated short gap means the shorter palindrome occurs at the start and end of the longer one, with no intermediate occurrence that would overwrite the needed minimum. Keep the minima between positions. Reinitializing them inside the loop destroys the shifted information.
+
+<ConceptWalkthrough
+  title="Reuse cut indices from the preceding prefix"
+  nodes={[{"id":"n0","label":"Prefix 3","x":24,"y":25},{"id":"n1","label":"Cache","x":50,"y":67},{"id":"n2","label":"Prefix 4","x":76,"y":25}]}
+  frames={[
+    {"title":"Save the earlier minimum","note":"Lengths 3, 2, and 1 at prefix 3 yield cut indices 0, 1, and 2.","values":{"n0":"Lengths","n1":"Cuts 0–2","n2":"Waiting"},"active":["n0","n1"]},
+    {"title":"Shift both lengths","note":"Increase prefix length and palindrome length by one and keep those cut indices.","values":{"n0":"Saved","n1":"Cuts 0–2","n2":"Same cuts"},"active":["n1","n2"]},
+    {"title":"Add the shortest current suffix","note":"The new length-1 suffix contributes cut index 3.","values":{"n0":"Saved","n1":"Cuts 0–2","n2":"Add cut 3"},"active":["n2"]},
+  ]}
+/>
+
+For `aaaa` at prefix length 4, the current series contains lengths 4, 3, 2, and 1. Compute the length-1 cut directly as $dp[3]$. The saved minimum from length 3 at prefix length 3 contains $dp[2]$, $dp[1]$, and $dp[0]$. They are exactly the other three candidates at prefix length 4. The answer uses $dp[0]+1$.
+
+## Complexity and practice
+
+The number of series links on a suffix chain is $O(\log n)$, as proved in the cited analysis. Each group needs constant-time DP work, so for a fixed alphabet the algorithm takes $O(n\log n)$ time and $O(n)$ storage. The code tracks the number of palindrome pieces. To return the actual partition, store the minimizing cut index with each saved minimum, then backtrack the chosen cuts.
+
+1. Trace the minimum partition counts for the prefixes of `abcbaq`.
+2. Compare the number of suffix links and series links visited for 10,000 copies of one character.
+3. Add a cost depending on the final palindrome length. Decide whether shifted candidates keep the same cost and whether this optimization still applies.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from itertools import product
+from random import Random
+
+
+def partition_counts(s):
+    length = [-1, 0]
+    link = [0, 0]
+    gap = [0, 0]
+    series = [0, 0]
+    children = [{}, {}]
+    saved = [0, 0]
+    longest = 1
+    dp = [0]
+
+    def extendable(node, i):
+        while i - 1 - length[node] < 0 or s[i - 1 - length[node]] != s[i]:
+            node = link[node]
+        return node
+
+    for i, ch in enumerate(s):
+        parent = extendable(longest, i)
+        if ch not in children[parent]:
+            node = len(length)
+            span = length[parent] + 2
+            suffix = 1 if span == 1 else children[extendable(link[parent], i)][ch]
+            difference = span - length[suffix]
+            length.append(span)
+            link.append(suffix)
+            gap.append(difference)
+            series.append(series[suffix] if difference == gap[suffix] else suffix)
+            children.append({})
+            saved.append(0)
+            children[parent][ch] = node
+        longest = children[parent][ch]
+        end = i + 1
+        dp.append(end)
+        v = longest
+        while length[v] > 0:
+            saved[v] = dp[end - length[series[v]] - gap[v]]
+            if gap[v] == gap[link[v]]:
+                saved[v] = min(saved[v], saved[link[v]])
+            dp[end] = min(dp[end], saved[v] + 1)
+            v = series[v]
+    return dp
+
+
+def brute(s):
+    dp = [0]
+    for i in range(1, len(s) + 1):
+        dp.append(1 + min(dp[j] for j in range(i) if s[j:i] == s[j:i][::-1]))
+    return dp
+
+
+for n in range(11):
+    for chars in product('ab', repeat=n):
+        s = ''.join(chars)
+        assert partition_counts(s) == brute(s)
+rng = Random(81)
+for _ in range(400):
+    s = ''.join(rng.choice('abcd') for _ in range(rng.randrange(35)))
+    assert partition_counts(s) == brute(s)
+assert partition_counts('a' * 5000)[-1] == 1
+print('Checked every binary string through length 10, random texts, and a long repeated run.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-palindrome-partition-series-links" tags={["eertree","series-links","dynamic-programming"]} questions={[
+  {"type":"mcq","q":"Why retain saved values from earlier prefixes?","options":["Equal length gaps preserve cut indices when the suffix and prefix lengths shift together","The same list of all suffixes occurs at every position","Earlier minima are always zero"],"answer":0,"explain":"The series lemma identifies the earlier group whose cut indices match the longer suffixes in the current group."},
+  {"type":"mcq","q":"Which candidate is evaluated directly for each series?","options":["The shortest suffix in that series","An arbitrary middle suffix","Only the globally longest suffix of the prefix"],"answer":0,"explain":"Its length is the series-link length plus the gap. The rest of the group reuses the shifted minimum when available."},
+]} />

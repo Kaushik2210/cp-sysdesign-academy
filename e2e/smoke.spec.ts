@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("349");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("350");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 174 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 175 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1959,6 +1959,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/regional-reliability-case-studies/design-an-online-shard-split/", [
       ["Catch up two new shard ranges","Verify both targets"],
       ["Publish ownership only after both targets catch up","Switch to the next epoch"],
+    ], true],
+    ["/cp/advanced-strings/palindrome-partition-series-links/", [
+      ["Group a suffix chain by length gaps","Jump out of the run"],
+      ["Reuse cut indices from the preceding prefix","Add the shortest current suffix"],
     ], true],
   ];
 
