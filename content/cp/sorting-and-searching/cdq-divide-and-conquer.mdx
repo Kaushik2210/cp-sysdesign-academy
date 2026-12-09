@@ -1,0 +1,130 @@
+---
+title: "CDQ Divide and Conquer over Time"
+track: cp
+module: sorting-and-searching
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/sorting-and-searching/offline-dominance-counting"]
+tags: ["cdq","offline-queries","fenwick-tree"]
+type: lesson
+furtherReading:
+  - title: "Hong Kong Olympiad in Informatics advanced data structures notes"
+    url: https://assets.hkoi.org/training2024/ds-iv.pdf
+---
+
+Operations arrive in a known sequence. An update adds weight at a point, and a prefix query asks for the weight in a lower-left rectangle **at that operation's time**. The static sweep handles the two spatial coordinates. CDQ divide and conquer handles time without constructing a three-dimensional tree.
+
+## Split by operation order
+
+Give each operation its original index. Split the timeline in half. The left half can affect right-half queries, while future right-half updates cannot affect left-half queries. Recurse on each half to account for within-half pairs. For cross-half pairs, sweep only left-half updates and right-half queries by horizontal coordinate. The Fenwick tree stores vertical ranks. Before leaving a merge, undo precisely the weights that were inserted.
+
+<ConceptWalkthrough
+  title="Split the timeline into two halves"
+  nodes={[{"id":"n0","label":"Left half","x":24,"y":25},{"id":"n1","label":"Split","x":50,"y":67},{"id":"n2","label":"Right half","x":76,"y":25}]}
+  frames={[
+    {"title":"Keep the original order","note":"The earlier add comes before both queries.","values":{"n0":"Add 4","n1":"Time","n2":"Ask later"},"active":["n0"]},
+    {"title":"Sweep the crossing pairs","note":"The left add contributes to the right query if it passes both spatial filters.","values":{"n0":"Add 4","n1":"Sweep","n2":"Add 4"},"active":["n1","n2"]},
+    {"title":"Count the local pair separately","note":"The right child contributes the later add of 7 to its own query.","values":{"n0":"Done","n1":"Recurse","n2":"Total 11"},"active":["n2"]},
+  ]}
+/>
+
+## Why each contribution is counted once
+
+Take any update and any later query. They first land in opposite children at exactly one split in the recursion. That is where the sweep considers them. It includes their contribution exactly when both coordinate inequalities hold. Their relative order inside the spatial sweep does not change which timeline halves they belong to.
+
+<ConceptWalkthrough
+  title="Restore the Fenwick tree after a merge"
+  nodes={[{"id":"n0","label":"Tree","x":24,"y":25},{"id":"n1","label":"Merge","x":50,"y":67},{"id":"n2","label":"Next","x":76,"y":25}]}
+  frames={[
+    {"title":"Begin with zero state","note":"Each merge starts without weights from another interval.","values":{"n0":"Empty","n1":"Start","n2":"Waiting"},"active":["n0"]},
+    {"title":"Insert eligible left updates","note":"The tree serves only queries from this merge's right half.","values":{"n0":"Weight 4","n1":"Query","n2":"Waiting"},"active":["n0","n1"]},
+    {"title":"Undo the inserted updates","note":"Subtract weight 4 from the same rank before the next merge.","values":{"n0":"Empty","n1":"Done","n2":"Clean"},"active":["n0","n2"]},
+  ]}
+/>
+
+The example sorts temporary update and query arrays at each merge and keeps the timeline in its original order. At each recursion level, sorting and Fenwick work cost at most $O(n\log n)$ across disjoint ranges. There are $O(\log n)$ levels, so total time is $O(n\log^2 n)$ and auxiliary space is $O(n)$. The recursion runs children before building the temporary merge arrays, keeping peak memory linear. Avoid clearing the whole Fenwick tree per merge, which can dominate the running time.
+
+## Work through a sequence
+
+Add weight 4 at $(2,1)$, query $(2,1)$, add weight 7 at the same point, then query the same corner again. The first answer is 4 and the second is 11. Splitting between the queries' two halves places the first update and the second query in different children, so the root merge contributes 4 to the second answer. The right child contributes the remaining 7.
+
+## Practice
+
+1. For each bounded rectangle query, emit four signed prefix queries with the same effective timestamp. Check subqueries with empty ranges and duplicate points.
+2. Support point assignment rather than point add by tracking the previous value at each coordinate in a preprocessing pass.
+3. Identify why this offline method cannot handle a query whose coordinates depend on the previous answer.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from bisect import bisect_right
+from random import Random
+
+
+def cdq(operations):
+    heights = sorted({y for kind, _, y, _ in operations if kind == 'add'})
+    rank = {y: i for i, y in enumerate(heights, 1)}
+    bit = [0] * (len(heights) + 1)
+    result = [0] * len(operations)
+
+    def update(i, weight):
+        while i < len(bit):
+            bit[i] += weight
+            i += i & -i
+
+    def prefix(i):
+        total = 0
+        while i:
+            total += bit[i]
+            i -= i & -i
+        return total
+
+    def visit(lo, hi):
+        if hi - lo <= 1:
+            return
+        mid = (lo + hi) // 2
+        visit(lo, mid)
+        visit(mid, hi)
+        updates = sorted((x, rank[y], w) for kind, x, y, w in operations[lo:mid]
+                         if kind == 'add')
+        queries = sorted((operations[i][1], operations[i][2], i)
+                         for i in range(mid, hi) if operations[i][0] == 'ask')
+        inserted = 0
+        for x, y, index in queries:
+            while inserted < len(updates) and updates[inserted][0] <= x:
+                _, j, w = updates[inserted]
+                update(j, w)
+                inserted += 1
+            result[index] += prefix(bisect_right(heights, y))
+        for _, j, w in updates[:inserted]:
+            update(j, -w)
+
+    visit(0, len(operations))
+    return [value for (kind, *_), value in zip(operations, result) if kind == 'ask']
+
+
+assert cdq([('add', 2, 1, 4), ('ask', 2, 1, 0),
+            ('add', 2, 1, 7), ('ask', 2, 1, 0)]) == [4, 11]
+rng = Random(23)
+for _ in range(1300):
+    events, points, expected = [], [], []
+    for _ in range(rng.randrange(30)):
+        x, y = rng.randrange(-4, 5), rng.randrange(-4, 5)
+        if rng.randrange(2):
+            weight = rng.randrange(-10, 11)
+            events.append(('add', x, y, weight))
+            points.append((x, y, weight))
+        else:
+            events.append(('ask', x, y, 0))
+            expected.append(sum(w for px, py, w in points if px <= x and py <= y))
+    assert cdq(events) == expected
+print('Matched chronological brute force on 1,300 operation logs.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-cdq-divide-and-conquer" tags={["cdq","offline-queries","fenwick-tree"]} questions={[
+  {"type":"mcq","q":"Where is a specific earlier update and later query pair considered?","options":["At their first separating split","At every split that contains either event","Only in leaf intervals"],"answer":0,"explain":"One child contains the update and the other contains the query at exactly one merge."},
+  {"type":"mcq","q":"What must happen to the temporary tree before another merge?","options":["Undo every inserted update at its original rank","Discard the accumulated answers","Remove the last query from the timeline"],"answer":0,"explain":"Each merge must see only its own updates, while answers retain contributions from prior merges."},
+]} />
