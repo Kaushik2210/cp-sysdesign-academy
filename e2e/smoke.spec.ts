@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("361");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("362");
   });
 });
 
@@ -2007,6 +2007,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/computational-geometry/rectangle-union-area/", [
       ["Integrate the area between consecutive x events","Add the strip before changing coverage"],
       ["Reveal child coverage when a full interval expires","Read the residual intervals"],
+    ], true],
+    ["/sd/regional-reliability-case-studies/design-erasure-coded-object-repair/", [
+      ["Stage a replacement before publishing","Commit the replacement"],
+      ["Repair the most exposed stripe first","Dispatch under the repair budget"],
     ], true],
   ];
 

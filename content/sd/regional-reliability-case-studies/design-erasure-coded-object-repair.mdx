@@ -1,0 +1,109 @@
+---
+title: "Design Repair for Erasure-Coded Object Storage"
+track: sd
+module: regional-reliability-case-studies
+order: 9
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/regional-reliability-case-studies/design-a-single-tenant-point-in-time-restore"]
+tags: ["object-storage","erasure-coding","repair"]
+type: case-study
+furtherReading:
+  - title: "Ceph documentation on erasure coding and failure domains"
+    url: https://docs.ceph.com/en/latest/rados/operations/erasure-code/
+---
+
+An object store loses an entire rack. Reads still work from surviving fragments, but waiting too long to repair leaves the affected objects vulnerable to another failure. Design a repair service that restores real fault-domain diversity and cannot publish fragments for an obsolete object version.
+
+## Define durability and repair cost
+
+Split a stripe into $k$ data fragments and compute $m$ parity fragments with a code that reconstructs the data from any $k$ valid fragments. Place fragments in distinct failure domains when the durability claim assumes one fragment per domain. For an 8+3 code, storage is 1.375 times the payload before padding and metadata. On a 64 MiB stripe, a straightforward repair of one data fragment can read 64 MiB and write 8 MiB. A repair budget must account for reads, writes, network links, and foreground traffic.
+
+| Record | Main fields |
+| --- | --- |
+| Stripe | Object version, stripe number, coding parameters, content digests. |
+| Placement | Stripe revision, fragment index, immutable reference, failure domain. |
+| Repair task | Stripe revision, missing index, lease identity, and retry budget. |
+
+<Diagram kind="mermaid" code={`flowchart LR
+  M[(Placement metadata)] --> Q[Repair queue]
+  Q --> W[Repair workers]
+  W --> S[Surviving fragments]
+  W --> T[Verified replacement]
+  T --> M
+`} caption="Readers use committed placement. Workers stage and verify a replacement before a conditional metadata update." />
+
+## Verify inputs and placement
+
+Detect failures through read errors and a background scrub. Treat a fragment whose checksum fails as unavailable for reconstruction. Select enough distinct valid fragments from the same stripe revision. Verify the reconstructed fragment, stage it in an eligible failure domain, then conditionally publish the new placement if the metadata revision still matches.
+
+<ConceptWalkthrough
+  title="Stage a replacement before publishing"
+  nodes={[{"id":"n0","label":"Inputs","x":24,"y":25},{"id":"n1","label":"Repair","x":50,"y":67},{"id":"n2","label":"Catalog","x":76,"y":25}]}
+  frames={[
+    {"title":"Find enough valid fragments","note":"A checksum failure excludes one of the available files.","values":{"n0":"Verified","n1":"Decode","n2":"Rev 12"},"active":["n0"]},
+    {"title":"Write an immutable candidate","note":"Put the reconstructed fragment in another permitted failure domain.","values":{"n0":"Used","n1":"Staged","n2":"Rev 12"},"active":["n1"]},
+    {"title":"Commit the replacement","note":"The catalog accepts the write if the expected revision still matches.","values":{"n0":"Done","n1":"Verified","n2":"Rev 13"},"active":["n2"]},
+  ]}
+/>
+
+## Prioritize remaining fault tolerance
+
+A stripe with only $k$ good fragments takes priority over another with $k+2$. Track available fragments across actual failure domains, since three healthy fragments in one rack can disappear together. Avoid unbounded repair after a large outage. Grant bandwidth and concurrency budgets per source and destination, then prioritize stripes with the least remaining headroom. Keep older committed metadata valid for in-flight readers until the read contract permits cleanup.
+
+<ConceptWalkthrough
+  title="Repair the most exposed stripe first"
+  nodes={[{"id":"n0","label":"Stripe A","x":24,"y":25},{"id":"n1","label":"Stripe B","x":50,"y":67},{"id":"n2","label":"Queue","x":76,"y":25}]}
+  frames={[
+    {"title":"Count the good fragments","note":"For k = 8, A has eight and B has ten.","values":{"n0":"8 good","n1":"10 good","n2":"Compare"},"active":["n0","n1"]},
+    {"title":"Measure the margin","note":"A cannot tolerate losing any more good fragments.","values":{"n0":"Margin 0","n1":"Margin 2","n2":"Urgent"},"active":["n0","n2"]},
+    {"title":"Dispatch under the repair budget","note":"Give the available slot to A and leave B queued.","values":{"n0":"Running","n1":"Queued","n2":"A first"},"active":["n0","n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Choose how to protect object data" rows={[
+  {option:"Replication",pros:"Simple read routing and replacement",cons:"Higher storage overhead at comparable shard-loss tolerance",chooseWhen:"Objects are small or recovery simplicity matters most"},
+  {option:"Erasure coding",pros:"Lower storage overhead with suitable parameters",cons:"Higher repair read amplification and stricter placement constraints",chooseWhen:"Large immutable data dominates the storage bill"}
+]} />
+
+## Interview prompt
+
+A worker starts repairing revision 12 using surviving fragments. Another worker commits revision 13 first, moving one of the source placements. Decide how the slow worker detects the conflict and how its unreferenced output is collected. Explain the separate response when only $k-1$ fragments verify successfully.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from functools import reduce
+from operator import xor
+
+
+def parity(parts):
+    return bytes(reduce(xor, column) for column in zip(*parts, strict=True))
+
+
+def published_placement(current, expected, old, candidate):
+    if expected != current or candidate in old:
+        return None
+    return current + 1, old | {candidate}
+
+
+# Single-parity teaching stripe. A production 8+3 code needs three parity fragments.
+data = [b'AB', b'CD', b'EF']
+encoded = [*data, parity(data)]
+for missing in range(len(encoded)):
+    remaining = [part for i, part in enumerate(encoded) if i != missing]
+    assert parity(remaining) == encoded[missing]
+
+domains = {'rack-a', 'rack-b', 'rack-c'}
+assert published_placement(12, 12, domains, 'rack-a') is None
+assert published_placement(13, 12, domains, 'rack-d') is None
+assert published_placement(12, 12, domains, 'rack-d') == (13, domains | {'rack-d'})
+print('Rebuilt all single-fragment losses and checked placement revision guards.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-erasure-coded-object-repair" tags={["object-storage","erasure-coding","repair"]} questions={[
+  {"type":"mcq","q":"Which stripe should usually get the next repair slot?","options":["The stripe with the least remaining fault tolerance","The stripe with the most surviving fragments","The newest stripe by creation time"],"answer":0,"explain":"Restoring a stripe with little remaining margin reduces the risk of irreversible loss during another failure."},
+  {"type":"mcq","q":"Why compare the placement revision before publication?","options":["Another repair or update may have changed the stripe's placement","Parity recalculates a revision automatically","The object store cannot hold temporary fragments"],"answer":0,"explain":"A conditional write prevents an old repair from replacing a current placement decision."},
+]} />
