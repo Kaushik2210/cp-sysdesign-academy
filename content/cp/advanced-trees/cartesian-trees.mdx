@@ -1,0 +1,131 @@
+---
+title: "Cartesian Trees and Range Minimum Queries"
+track: cp
+module: advanced-trees
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/trees/lowest-common-ancestor","cp/range-queries/sparse-table"]
+tags: ["cartesian-tree","monotone-stack","range-minimum"]
+type: lesson
+furtherReading:
+  - title: "MIT research on Cartesian trees and range minimum queries"
+    url: https://dspace.mit.edu/entities/publication/a9bffdd9-65aa-4c24-bf88-3b4d002dd3f4
+---
+
+Imagine peeling the smallest number out of an interval. It splits the remaining values into two smaller intervals. The Cartesian tree records those splits. It lets an array query about minima become a tree query about ancestors.
+
+## Two orders in one tree
+
+Each node represents an array index. Its inorder traversal gives the original index order. Its parent has smaller priority than its children, where priority is the pair (value, index). Using the index to break ties yields the leftmost minimum. The globally smallest priority must be the root, and inorder fixes the split into left and right children. Applying that argument recursively proves uniqueness.
+
+## Build the right spine
+
+Scan from left to right. Keep the current path from the root to the rightmost node on a stack. For a new index, pop while the top has greater value. Equal values stay because the earlier index has lower priority. The last popped node becomes the new node's left child. If an older node remains, its right child becomes the new node. Otherwise the new node is root.
+
+<ConceptWalkthrough
+  title="Insert on the right spine"
+  nodes={[{"id":"n0","label":"Spine","x":24,"y":25},{"id":"n1","label":"Incoming","x":50,"y":67},{"id":"n2","label":"Left child","x":76,"y":25}]}
+  frames={[
+    {"title":"Build a spine","note":"Values 2 and 7 lie on the right spine, in that order.","values":{"n0":"2, 7","n1":"5","n2":"Empty"},"active":["n0","n1"]},
+    {"title":"Pop the larger value","note":"Value 7 must move below the incoming value 5.","values":{"n0":"2","n1":"5","n2":"7"},"active":["n0","n2"]},
+    {"title":"Reconnect the spine","note":"Value 5 becomes the right child of 2 and keeps 7 on its left.","values":{"n0":"2, 5","n1":"5","n2":"7"},"active":["n0","n1"]},
+  ]}
+/>
+
+The popped suffix was joined by right-child edges. Its highest node is the last one popped, so keeping that node as the left child preserves the entire subtree. Each index is pushed once and popped at most once, giving $O(n)$ time and $O(n)$ space. A strictly increasing input makes a linear-height tree, so use iterative traversals on large inputs.
+
+## Why an LCA answers RMQ
+
+The lowest common ancestor of endpoints $L$ and $R$ has an inorder index in the closed interval between them. If the ancestor equals an endpoint, this holds immediately. Otherwise one endpoint is in each child subtree. Its subtree is a contiguous interval containing both endpoints. Every index in the query range is therefore a descendant or the ancestor itself, so the heap property makes the ancestor the range's lowest priority.
+
+<ConceptWalkthrough
+  title="Read a range minimum through LCA"
+  nodes={[{"id":"n0","label":"Left end","x":24,"y":25},{"id":"n1","label":"LCA","x":50,"y":67},{"id":"n2","label":"Right end","x":76,"y":25}]}
+  frames={[
+    {"title":"Choose an interval","note":"For values [4, 1, 3], select the first and last indices.","values":{"n0":"Index 0","n1":"Search","n2":"Index 2"},"active":["n0","n2"]},
+    {"title":"Walk upward","note":"Both endpoint nodes lead to index 1.","values":{"n0":"4","n1":"Index 1","n2":"3"},"active":["n1"]},
+    {"title":"Read the minimum","note":"Index 1 has the smallest value in the selected interval.","values":{"n0":"Index 0","n1":"Value 1","n2":"Index 2"},"active":["n1"]},
+  ]}
+/>
+
+The runnable example climbs parent links to keep the proof visible. That query can cost $O(n)$ on a deep tree. Reuse [binary lifting](/cp/trees/lowest-common-ancestor/) for $O(n\log n)$ preprocessing, $O(n\log n)$ memory, and $O(\log n)$ queries. A sparse table is often simpler for static minimum values. The Cartesian tree is useful when you also need the interval split structure.
+
+## Practice
+
+1. Build the tree for `[5, 5, 1, 4, 1]` and identify which index represents the minimum on `[0, 4]`. Change the pop rule to choose the rightmost minimum and check what happens.
+2. Compute each subtree's size in postorder. For a histogram with nonnegative heights, show why the maximum rectangle area is the largest product of a node's height and its subtree size.
+3. Feed sorted, reverse-sorted, and all-equal arrays through the example. Show how each stresses a different part of construction or querying.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from random import Random
+
+
+def cartesian(values):
+    n = len(values)
+    left, right, parent = ([-1] * n for _ in range(3))
+    spine = []
+    for index, value in enumerate(values):
+        popped = -1
+        while spine and values[spine[-1]] > value:
+            popped = spine.pop()
+        if spine:
+            right[spine[-1]] = index
+            parent[index] = spine[-1]
+        if popped != -1:
+            left[index] = popped
+            parent[popped] = index
+        spine.append(index)
+    return left, right, parent, spine[0] if spine else -1
+
+
+def inorder(left, right, root):
+    visited, stack = [], []
+    node = root
+    while node != -1 or stack:
+        while node != -1:
+            stack.append(node)
+            node = left[node]
+        node = stack.pop()
+        visited.append(node)
+        node = right[node]
+    return visited
+
+
+def lca(u, v, parent):
+    ancestors = set()
+    while u != -1:
+        ancestors.add(u)
+        u = parent[u]
+    while v not in ancestors:
+        v = parent[v]
+    return v
+
+
+rng = Random(19)
+cases = [[], list(range(100)), list(range(100, 0, -1)), [4] * 100]
+cases += [[rng.randrange(-3, 4) for _ in range(rng.randrange(1, 15))]
+          for _ in range(400)]
+queries = 0
+for a in cases:
+    left, right, parent, root = cartesian(a)
+    assert inorder(left, right, root) == list(range(len(a)))
+    for index, ancestor in enumerate(parent):
+        if ancestor != -1:
+            assert (a[ancestor], ancestor) < (a[index], index)
+    for lo in range(len(a)):
+        for hi in range(lo, len(a)):
+            expected = min(range(lo, hi + 1), key=lambda i: (a[i], i))
+            assert lca(lo, hi, parent) == expected
+            queries += 1
+print(f'Checked inorder and heap order, plus {queries} range minima.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-cartesian-trees" tags={["cartesian-tree","monotone-stack","range-minimum"]} questions={[
+  {"type":"mcq","q":"Why keep equal-valued stack entries when a new value arrives?","options":["An earlier equal index has lower priority under the leftmost tie rule","Equal values cannot occur in a Cartesian tree","It limits the tree height to a logarithm"],"answer":0,"explain":"The index tie-break puts the earlier equal value above the later one when both compete for the same subtree root."},
+  {"type":"mcq","q":"Why does the LCA dominate all values in the range?","options":["Its subtree covers the whole range and obeys heap order","Every Cartesian tree is balanced","Inorder sorts the values"],"answer":0,"explain":"The range is contained in the LCA subtree, and the LCA itself lies between its endpoints."},
+]} />
