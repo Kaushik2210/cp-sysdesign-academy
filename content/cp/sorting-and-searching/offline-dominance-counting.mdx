@@ -1,0 +1,105 @@
+---
+title: "Offline 2D Dominance Counting"
+track: cp
+module: sorting-and-searching
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/range-queries/fenwick-trees"]
+tags: ["offline-queries","fenwick-tree","coordinate-compression"]
+type: lesson
+furtherReading:
+  - title: "AtCoder ABC231 F — Jealous Two"
+    url: https://atcoder.jp/contests/abc231/tasks/abc231_f?lang=en
+---
+
+Given weighted points and rectangle corners, find the weight inside every rectangle extending down and left from its corner. Checking all points for every query costs $O(nq)$. When queries are known in advance, sweep the first coordinate and let a Fenwick tree handle the second.
+
+## Define the boundary precisely
+
+For each corner $(X,Y)$, return the sum of weights of points satisfying $x \le X$ and $y \le Y$. Coordinate compression assigns consecutive ranks to the sorted distinct point heights. Use the insertion index just to the right of $Y$ as the Fenwick prefix length. This includes equal heights and works when no point has height $Y$.
+
+Sort points by $x$ and queries by $X$. Before answering a query, insert all remaining points with $x \le X$. A point exactly on the vertical boundary is eligible. A query with both inequalities strict would use $x < X$ for insertion and the insertion index immediately to the left of $Y$. Decide the two boundaries independently.
+
+<ConceptWalkthrough
+  title="Sweep the first coordinate"
+  nodes={[{"id":"n0","label":"Points","x":24,"y":25},{"id":"n1","label":"Sweep","x":50,"y":67},{"id":"n2","label":"Tree","x":76,"y":25}]}
+  frames={[
+    {"title":"Start the sweep","note":"Insert the first x group before answering X = 1.","values":{"n0":"x = 1","n1":"X = 1","n2":"Weight 4"},"active":["n0","n1"]},
+    {"title":"Reach an equal boundary","note":"Both x = 2 points join before the query reads.","values":{"n0":"x = 2","n1":"X = 2","n2":"Weight 11"},"active":["n0","n2"]},
+    {"title":"Ask the height prefix","note":"At Y = 2, only the height-1 weight contributes.","values":{"n0":"Ready","n1":"Y = 2","n2":"Answer 2"},"active":["n1","n2"]},
+  ]}
+/>
+
+## When the heights repeat
+
+With points $(1,3,4)$, $(2,1,2)$, and $(2,3,5)$, the query $(2,2)$ returns 2. The query $(2,3)$ returns 11. The two points at height 3 share a rank, whose aggregate is 9. Compression merges their coordinate labels and the tree adds both weights.
+
+<ConceptWalkthrough
+  title="Combine repeated heights"
+  nodes={[{"id":"n0","label":"Height","x":24,"y":25},{"id":"n1","label":"Rank","x":50,"y":67},{"id":"n2","label":"Prefix","x":76,"y":25}]}
+  frames={[
+    {"title":"Compress the heights","note":"Distinct heights 1 and 3 occupy ranks 1 and 2.","values":{"n0":"1, 3","n1":"1, 2","n2":"Empty"},"active":["n0","n1"]},
+    {"title":"Add both weights","note":"The two height-3 weights contribute 4 and 5 to rank 2.","values":{"n0":"3, 3","n1":"2, 2","n2":"Sum 9"},"active":["n1"]},
+    {"title":"Include both ranks","note":"A prefix through height 3 also contains the weight 2 at height 1.","values":{"n0":"Y = 3","n1":"Ranks 1–2","n2":"Answer 11"},"active":["n2"]},
+  ]}
+/>
+
+## Why it works and what it costs
+
+At each query the tree stores the sums of exactly the points meeting the first inequality. Its prefix contains exactly those stored points meeting the second inequality. Every input point is inserted once. Query indices restore the original output order. The total time is $O(n\log(n+1) + q\log(q+1) + q\log(n+1))$ for nonempty point sets, with a linear pass for the empty case. Space is $O(n+q)$. Negative weights are valid because the sweep uses coordinate comparisons and prefix sums, with no assumption about monotone totals.
+
+For a bounded inclusive rectangle on integer coordinates use four prefixes. Subtract the two prefixes ending immediately below each lower bound, then add back their shared lower-left prefix. In fixed-width code, use a wider type or strict boundary queries when a lower bound might be the smallest representable integer.
+
+## Practice
+
+1. Count points with $x \le X$ and $y \ge Y$. Use the active total minus the weight with $y < Y$.
+2. Extend the code to bounded rectangles and compare it with a direct predicate on duplicate and negative coordinates.
+3. For Jealous Two, take each candidate as a query and derive which of the two coordinates must be negated to use the same sweep. Preserve index multiplicity and allow a candidate to match itself.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from bisect import bisect_right
+from random import Random
+
+
+def dominance(points, corners):
+    heights = sorted({y for _, y, _ in points})
+    ranks = {y: i for i, y in enumerate(heights, 1)}
+    points = sorted(points)
+    bit = [0] * (len(ranks) + 1)
+    result = [0] * len(corners)
+    current = 0
+    for index, (x, y) in sorted(enumerate(corners), key=lambda pair: pair[1][0]):
+        while current < len(points) and points[current][0] <= x:
+            _, height, weight = points[current]
+            i = ranks[height]
+            while i < len(bit):
+                bit[i] += weight
+                i += i & -i
+            current += 1
+        i = bisect_right(heights, y)
+        while i:
+            result[index] += bit[i]
+            i -= i & -i
+    return result
+
+
+assert dominance([(1, 3, 4), (2, 1, 2), (2, 3, 5)], [(2, 2), (2, 3)]) == [2, 11]
+rng = Random(31)
+for _ in range(1000):
+    points = [(rng.randrange(-4, 5), rng.randrange(-4, 5), rng.randrange(-7, 8))
+              for _ in range(rng.randrange(12))]
+    corners = [(rng.randrange(-6, 7), rng.randrange(-6, 7)) for _ in range(6)]
+    expected = [sum(w for x, y, w in points if x <= X and y <= Y) for X, Y in corners]
+    assert dominance(points, corners) == expected
+print('Verified 6,000 weighted queries against direct enumeration.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-offline-dominance-counting" tags={["offline-queries","fenwick-tree","coordinate-compression"]} questions={[
+  {"type":"mcq","q":"When should x = X points be inserted for an inclusive query?","options":["Before the query","After the query","They should be skipped"],"answer":0,"explain":"The tree must already contain every point on or left of the boundary."},
+  {"type":"mcq","q":"What does bisect_right return for a query height between two stored heights?","options":["The count of distinct heights at most the query height","The rank of the next higher height in a one-based array","The number of data points at exactly that height"],"answer":0,"explain":"The insertion index is a prefix length. The weights at those ranks account for duplicate points."},
+]} />
