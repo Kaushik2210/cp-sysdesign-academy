@@ -1,0 +1,141 @@
+---
+title: "Find the kth Distinct Substring with a Suffix Array"
+track: cp
+module: advanced-strings
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/string-matching/suffix-array"]
+tags: ["suffix-array","lcp","lexicographic-order"]
+type: lesson
+furtherReading:
+  - title: "CSES Substring Order I"
+    url: https://cses.fi/problemset/task/2108/
+---
+
+Listing every distinct substring can take quadratic space even before sorting. A suffix array gives you the same lexicographic ordering in blocks. Each block contains the new prefixes introduced by one suffix.
+
+## Discard prefixes already seen
+
+Visit suffixes in lexicographic order. For the current suffix, compute its longest common prefix with the previous suffix. Every shorter or equal prefix already appeared. No longer prefix appeared earlier: all suffixes beginning with that longer prefix occupy one contiguous interval in suffix order, which would include the predecessor if any earlier suffix shared it.
+
+A suffix of length $L$ and predecessor LCP $d$ contributes $L-d$ distinct prefixes, of lengths $d+1$ through $L$. Inside a block shorter prefixes sort first. Between blocks, a newly introduced prefix cannot be smaller than an earlier new prefix. If it were a proper prefix of an earlier one, it would already have appeared. Otherwise their first differing character follows the order of the corresponding suffixes.
+
+<ConceptWalkthrough
+  title="Remove duplicate prefixes of a suffix"
+  nodes={[{"id":"n0","label":"Previous","x":24,"y":25},{"id":"n1","label":"Current","x":50,"y":67},{"id":"n2","label":"New block","x":76,"y":25}]}
+  frames={[
+    {"title":"Read adjacent suffixes","note":"For aba, the first two suffixes in order are a and aba.","values":{"n0":"a","n1":"aba","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Compute the LCP","note":"Their shared prefix a already appeared.","values":{"n0":"a","n1":"LCP 1","n2":"Skip a"},"active":["n1"]},
+    {"title":"Emit the two new prefixes","note":"The current suffix contributes lengths 2 and 3.","values":{"n0":"Done","n1":"aba","n2":"ab, aba"},"active":["n2"]},
+  ]}
+/>
+
+## Search the cumulative counts
+
+Store the cumulative sum of block sizes. For a one-based rank $k$, find the first cumulative count at least $k$. Subtract the preceding total to get the one-based rank within the block. Add the block's LCP to recover the substring length. Check invalid ranks before the binary search.
+
+<ConceptWalkthrough
+  title="Locate the rank inside a block"
+  nodes={[{"id":"n0","label":"Totals","x":24,"y":25},{"id":"n1","label":"Query","x":50,"y":67},{"id":"n2","label":"Answer","x":76,"y":25}]}
+  frames={[
+    {"title":"Build block totals","note":"The blocks for aba contribute 1, 2, and 2 entries.","values":{"n0":"1, 3, 5","n1":"k = 3","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Select the first total at least k","note":"The second block ends at rank 3, and its previous count was 1.","values":{"n0":"Use 3","n1":"Local 2","n2":"LCP 1"},"active":["n0","n1"]},
+    {"title":"Convert local rank to length","note":"The length is 1 + 2 and the suffix starts at index 0.","values":{"n0":"Block 2","n1":"Length 3","n2":"aba"},"active":["n2"]},
+  ]}
+/>
+
+The runnable implementation uses comparison-sort doubling to build the suffix array in $O(n\log^2 n)$ time. Kasai's sweep computes predecessor LCP values in $O(n)$ time, and cumulative counts add one linear pass. Each rank query costs $O(\log n + L)$ with a copied output of length $L$. The auxiliary memory is $O(n)$. For strict time limits, use counting sort on rank pairs or a faster suffix array constructor. Use 64-bit counts in fixed-width languages because the total can reach $n(n+1)/2$.
+
+## Practice
+
+1. Derive the blocks for `banana` and compute the tenth distinct substring. Check your result against the code.
+2. Count distinct substrings of each length by adding 1 over the interval of new lengths contributed by each suffix, then prefix-summing a difference array.
+3. Change the problem to count occurrences with multiplicity. Identify where the one-entry-per-string assumption breaks and what information would replace the block size.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from bisect import bisect_left
+from random import Random
+
+
+def suffix_array(s):
+    n = len(s)
+    order = list(range(n))
+    ranks = [ord(ch) for ch in s]
+    span = 1
+    while span < n:
+        def key(i):
+            return ranks[i], ranks[i + span] if i + span < n else -1
+
+        order.sort(key=key)
+        next_ranks = [0] * n
+        for a, b in zip(order, order[1:]):
+            next_ranks[b] = next_ranks[a] + (key(a) != key(b))
+        ranks = next_ranks
+        if ranks[order[-1]] == n - 1:
+            break
+        span *= 2
+    return order
+
+
+def predecessor_lcp(s, sa):
+    n = len(s)
+    inverse = [0] * n
+    for rank, start in enumerate(sa):
+        inverse[start] = rank
+    lcp, length = [0] * n, 0
+    for start in range(n):
+        rank = inverse[start]
+        if rank == 0:
+            length = 0
+            continue
+        other = sa[rank - 1]
+        while max(start, other) + length < n and s[start + length] == s[other + length]:
+            length += 1
+        lcp[rank] = length
+        length = max(0, length - 1)
+    return lcp
+
+
+def build_ranker(s):
+    sa = suffix_array(s)
+    lcp = predecessor_lcp(s, sa)
+    totals = [0]
+    for start, overlap in zip(sa, lcp):
+        totals.append(totals[-1] + len(s) - start - overlap)
+
+    def kth(k):
+        if k < 1 or k > totals[-1]:
+            raise IndexError('substring rank out of range')
+        block = bisect_left(totals, k) - 1
+        length = lcp[block] + k - totals[block]
+        return s[sa[block]:sa[block] + length]
+
+    return kth
+
+
+rng = Random(71)
+cases = ['', 'aaa', 'aba', 'banana']
+cases += [''.join(rng.choice('abc') for _ in range(rng.randrange(13))) for _ in range(600)]
+for s in cases:
+    expected = sorted({s[i:j] for i in range(len(s)) for j in range(i + 1, len(s) + 1)})
+    kth = build_ranker(s)
+    assert [kth(k) for k in range(1, len(expected) + 1)] == expected
+    for invalid in (0, len(expected) + 1):
+        try:
+            kth(invalid)
+        except IndexError:
+            pass
+        else:
+            raise AssertionError('accepted an invalid rank')
+print('Validated all ranks and out-of-range queries for 604 strings.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-kth-distinct-substring" tags={["suffix-array","lcp","lexicographic-order"]} questions={[
+  {"type":"mcq","q":"Which prefixes of the current suffix have appeared before?","options":["Exactly those whose lengths do not exceed the LCP with its predecessor","Only the prefix equal to its complete predecessor","Every suffix shorter than the predecessor"],"answer":0,"explain":"The suffixes sharing any given prefix form a contiguous lexicographic interval."},
+  {"type":"mcq","q":"The target is the second entry of a block with predecessor LCP 4. How long is the output?","options":["6","2","4"],"answer":0,"explain":"Lengths 1 through 4 were removed. The block starts at length 5."},
+]} />

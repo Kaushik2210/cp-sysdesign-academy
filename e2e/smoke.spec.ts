@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("337");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("338");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 168 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 169 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1911,6 +1911,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/trust-and-governance-case-studies/design-temporary-privileged-access/", [
       ["Approve and exchange a scoped grant","Check every use"],
       ["Revoke an already issued credential","Reject stale authority"],
+    ], true],
+    ["/cp/advanced-strings/kth-distinct-substring/", [
+      ["Remove duplicate prefixes of a suffix","Emit the two new prefixes"],
+      ["Locate the rank inside a block","Convert local rank to length"],
     ], true],
   ];
 
