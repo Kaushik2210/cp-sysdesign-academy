@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("341");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("342");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 170 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 171 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1927,6 +1927,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/lld-case-studies/design-a-bounded-task-executor/", [
       ["Race a cancellation against a worker claim","Request cooperative cancellation"],
       ["Close admission and drain accepted work","Finish termination"],
+    ], true],
+    ["/cp/heaps-and-ordered-sets/radix-heap/", [
+      ["Group keys by their highest differing bit","Assign the bucket"],
+      ["Redistribute the first nonempty bucket","Move only to lower buckets"],
     ], true],
   ];
 

@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 341 lessons there are 595 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 342 lessons there are 597 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 383 trackable steps and 6 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 384 trackable steps and 6 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -48,7 +48,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 13 Dynamic programming | Partial (10 lessons: 0/1 knapsack, longest increasing subsequence, coin change, edit distance and LCS, grid paths, bitmask DP, interval DP, digit DP, the convex hull trick, divide and conquer optimisation; no Li Chao tree, Knuth optimisation or Aliens trick yet) | 10 |
 | 14 String matching | Partial (4 lessons: KMP, Z-function, Manacher, suffix arrays with LCP; suffix automaton in module 18 and palindromic tree in module 23) | 4 |
 | 15 Trees and ancestors | Partial (8 lessons: LCA with binary lifting, Euler tours and subtree queries, tree DP and the diameter, rerooting, heavy-light decomposition, centroid decomposition, offline path differences, and Tarjan’s offline LCA; virtual trees and link-cut trees are in module 22) | 8 |
-| 16 Heaps and ordered sets | Partial (heap internals and k-way merge, two heaps and the running median with lazy deletion, order statistics with Fenwick trees, randomized treaps with rank and selection) | 4 |
+| 16 Heaps and ordered sets | Partial (heap internals and k-way merge, two heaps and the running median with lazy deletion, order statistics with Fenwick trees, randomized treaps with rank and selection, and monotone radix heaps) | 5 |
 | 17 Number theory II | Partial (extended Euclid and linear congruences, the Chinese remainder theorem for any moduli, binomial coefficients modulo a prime with Lucas and Catalan, deterministic 64-bit Miller–Rabin, Pollard rho factorization, Euler’s totient function, Möbius inversion, Tonelli–Shanks modular square roots, primitive roots, and Euclidean floor sums) | 10 |
 | 18 Tries and string automata | Partial (3 lessons: tries and maximum xor queries, the Aho-Corasick automaton, the suffix automaton; see module 23 for palindromic trees, persistent tries, and suffix trees) | 3 |
 | 19 Dynamic programming II | Partial (sum over subsets, broken profile DP for tilings, Knuth's optimisation, the Li Chao tree, the Aliens trick with a concavity proof, SMAWK with leftmost ties, plug DP for frontier connectivity, probability and expectation DP, path counting and optimization on DAGs, and bitset subset sums with witnesses) | 10 |

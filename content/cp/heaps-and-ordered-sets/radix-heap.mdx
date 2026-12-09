@@ -1,0 +1,126 @@
+---
+title: "Radix Heaps for Monotone Integer Priorities"
+track: cp
+module: heaps-and-ordered-sets
+order: 5
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/heaps-and-ordered-sets/heap-internals-and-k-way-merge","cp/graphs/dijkstra-shortest-paths"]
+tags: ["priority-queue","bitwise","dijkstra"]
+type: lesson
+furtherReading:
+  - title: "Mehlhorn and Sanders on shortest paths and monotone integer queues"
+    url: https://people.mpi-inf.mpg.de/~mehlhorn/ftp/Toolbox/ShortestPaths.pdf
+---
+
+Dijkstra extracts distances in nondecreasing order. With nonnegative edge weights, relaxing a settled distance cannot insert any key smaller than the last extracted one. A radix heap uses that promise to group integer keys by their highest differing bit.
+
+## Read the bucket index
+
+Let `last` be the most recently extracted minimum, initially zero. A key belongs to bucket `(key ^ last).bit_length()`. Bucket zero contains keys equal to `last`. Other buckets partition larger keys by the highest bit where they differ from `last`. At that bit a valid larger key has a 1 and `last` has a 0. Therefore a key in a lower nonzero bucket is always smaller than a key in a higher bucket.
+
+<ConceptWalkthrough
+  title="Group keys by their highest differing bit"
+  nodes={[{"id":"n0","label":"Last key","x":24,"y":25},{"id":"n1","label":"New key","x":50,"y":67},{"id":"n2","label":"Bucket","x":76,"y":25}]}
+  frames={[
+    {"title":"Use the last minimum","note":"The current reference is 8, written 1000 in binary.","values":{"n0":"8","n1":"9","n2":"Compute"},"active":["n0","n1"]},
+    {"title":"Find the differing bits","note":"The XOR of 8 and 9 equals 1.","values":{"n0":"1000","n1":"1001","n2":"XOR 1"},"active":["n1","n2"]},
+    {"title":"Assign the bucket","note":"The XOR needs one bit, so key 9 goes to bucket 1.","values":{"n0":"8","n1":"9","n2":"Bucket 1"},"active":["n2"]},
+  ]}
+/>
+
+## Refill bucket zero
+
+If bucket zero is empty, find the first nonempty bucket. Set `last` to the minimum key in that bucket and redistribute its entries using the new reference. All entries in the selected bucket share the high-bit prefix through the old distinguishing bit. Their new highest differing bit is strictly lower. Higher buckets keep their distinguishing bit because the change to `last` was lower than theirs.
+
+<ConceptWalkthrough
+  title="Redistribute the first nonempty bucket"
+  nodes={[{"id":"n0","label":"Old last","x":24,"y":25},{"id":"n1","label":"Entries","x":50,"y":67},{"id":"n2","label":"New last","x":76,"y":25}]}
+  frames={[
+    {"title":"Find two keys in one bucket","note":"With last 8, keys 10 and 11 both differ first at bit 1.","values":{"n0":"8","n1":"10, 11","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Advance to the new minimum","note":"Choose 10 from the first nonempty bucket.","values":{"n0":"8","n1":"10, 11","n2":"10"},"active":["n1","n2"]},
+    {"title":"Move only to lower buckets","note":"Key 10 goes to bucket 0 and key 11 goes to bucket 1.","values":{"n0":"Moved","n1":"0 and 1","n2":"10"},"active":["n1","n2"]},
+  ]}
+/>
+
+Each entry moves at most $W$ times if keys fit in $W$ bits. With constant-time bit operations on a word, insertion is amortized $O(1)$ and extracted entries incur $O(W)$ amortized work over a workload that drains the queue. More generally $p$ pushes and $q$ pops cost $O(pW+qW)$ including redistribution and scanning. Memory is $O(W+m)$ for up to $m$ queued entries. A binary heap supports arbitrary insertions. Use it if monotonicity is unavailable or key widths and memory make bucket scans unappealing.
+
+## Apply it to Dijkstra
+
+Keep the tentative distance array. When an older entry is removed after its distance was improved, discard it before relaxing edges. Zero-weight edges are valid and can insert directly into bucket zero. Negative edges can violate both Dijkstra's invariant and the radix heap contract. Set your key bound wide enough for candidate sums, including discarded tentative distances, and handle overflow before adding two machine integers.
+
+## Practice
+
+1. With last minimum 8, compute the buckets for keys 8, 9, 11, and 14. Then show the redistribution when the next minimum becomes 9.
+2. Compare the binary and radix heaps on a graph with many equal tentative distances and on one with sparse large integers. Measure peak queue size and runtime.
+3. Add a test that deliberately inserts a key below the last extracted key, and assert that the implementation rejects it.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from heapq import heappop, heappush
+from random import Random
+
+
+class RadixHeap:
+    def __init__(self, width):
+        self.width = width
+        self.last = 0
+        self.buckets = [[] for _ in range(width + 1)]
+        self.size = 0
+
+    def push(self, key):
+        if not self.last <= key < (1 << self.width):
+            raise ValueError('key violates the monotone range')
+        self.buckets[(key ^ self.last).bit_length()].append(key)
+        self.size += 1
+
+    def pop(self):
+        if not self.size:
+            raise IndexError('empty heap')
+        if not self.buckets[0]:
+            index = next(i for i, bucket in enumerate(self.buckets) if bucket)
+            keys, self.buckets[index] = self.buckets[index], []
+            self.last = min(keys)
+            for key in keys:
+                self.buckets[(key ^ self.last).bit_length()].append(key)
+        self.size -= 1
+        return self.buckets[0].pop()
+
+
+rng = Random(89)
+comparisons = 0
+for _ in range(150):
+    actual, reference = RadixHeap(20), []
+    for _ in range(180):
+        if reference and rng.randrange(2):
+            assert actual.pop() == heappop(reference)
+            comparisons += 1
+        else:
+            key = rng.randrange(actual.last, 1 << actual.width)
+            actual.push(key)
+            heappush(reference, key)
+    while reference:
+        assert actual.pop() == heappop(reference)
+        comparisons += 1
+    assert actual.size == 0
+
+heap = RadixHeap(4)
+heap.push(8)
+heap.push(8)
+assert heap.pop() == heap.pop() == 8
+try:
+    heap.push(7)
+except ValueError:
+    pass
+else:
+    raise AssertionError('accepted a decreasing key')
+print(f'Matched {comparisons} heap removals, including fully drained queues.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-radix-heap" tags={["priority-queue","bitwise","dijkstra"]} questions={[
+  {"type":"mcq","q":"What makes a new key valid for a monotone radix heap?","options":["Its priority is at least the last extracted key","Its priority is smaller than the current minimum","Its bucket must be empty"],"answer":0,"explain":"Future insertions cannot go below the most recent extraction, even if all current buckets are empty."},
+  {"type":"mcq","q":"Why do entries change to lower buckets during a refill?","options":["The new minimum shares their old distinguishing bit and higher prefix","Every key receives a new random priority","The largest bucket is removed from the heap"],"answer":0,"explain":"The new comparison reference matches at the previous highest difference, so only lower bits can still differ."},
+]} />
