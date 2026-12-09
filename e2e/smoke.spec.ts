@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("364");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("365");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 183 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 184 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2019,6 +2019,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/ml-platform-case-studies/design-a-document-ingestion-pipeline/", [
       ["Keep a table value next to its meaning","Attach a stable citation"],
       ["Expose only a complete document revision","Promote with a revision check"],
+    ], true],
+    ["/cp/heaps-and-ordered-sets/indexed-min-heaps/", [
+      ["Keep positions synchronized after a heap swap","Write both reverse lookups"],
+      ["Decrease a key and move upward","Restore the minimum"],
     ], true],
   ];
 

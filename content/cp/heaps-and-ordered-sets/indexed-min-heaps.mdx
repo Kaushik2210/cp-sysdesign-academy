@@ -1,0 +1,130 @@
+---
+title: "Indexed Min-Heaps with Decrease-Key"
+track: cp
+module: heaps-and-ordered-sets
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/heaps-and-ordered-sets/heap-internals-and-k-way-merge","cp/graphs/dijkstra-shortest-paths"]
+tags: ["heap","decrease-key","dijkstra"]
+type: lesson
+furtherReading:
+  - title: "Sedgewick and Wayne's IndexMinPQ implementation"
+    url: https://github.com/kevin-wayne/algs4/blob/master/src/main/java/edu/princeton/cs/algs4/IndexMinPQ.java
+---
+
+Dijkstra often improves a vertex that already has a tentative distance. Pushing a new entry is simple, but stale entries can accumulate. An indexed heap keeps exactly one live position per item so a decrease edits the existing entry.
+
+## Maintain two inverse views
+
+Store item IDs in the binary heap array. A position map sends each live ID back to its index. Keep priorities in a table keyed by ID. Swapping two heap positions must update both back-references before any later lookup. If equal priorities are common, compare by (priority, ID) to make test output deterministic.
+
+<ConceptWalkthrough
+  title="Keep positions synchronized after a heap swap"
+  nodes={[{"id":"n0","label":"Slot 0","x":24,"y":25},{"id":"n1","label":"Slot 1","x":50,"y":67},{"id":"n2","label":"Map","x":76,"y":25}]}
+  frames={[
+    {"title":"Read both directions","note":"A is in slot 0 and B is in slot 1.","values":{"n0":"A","n1":"B","n2":"A0 / B1"},"active":["n0","n1"]},
+    {"title":"Exchange the heap entries","note":"B moves to the root and A takes slot 1.","values":{"n0":"B","n1":"A","n2":"Update"},"active":["n0","n1"]},
+    {"title":"Write both reverse lookups","note":"Future decreases will find the items at their new positions.","values":{"n0":"B","n1":"A","n2":"A1 / B0"},"active":["n2"]},
+  ]}
+/>
+
+## Improve a key in place
+
+Find the item through the position map. Replace its priority with the smaller value and sift it upward. Its children still satisfy heap order because the key only decreased. Extracting the minimum moves the last item to the root, removes the extracted ID from the map, and sifts the replacement down. Handle the one-element case before attempting to replace its root.
+
+<ConceptWalkthrough
+  title="Decrease a key and move upward"
+  nodes={[{"id":"n0","label":"Root","x":24,"y":25},{"id":"n1","label":"Child","x":50,"y":67},{"id":"n2","label":"Action","x":76,"y":25}]}
+  frames={[
+    {"title":"Find item B","note":"The position map locates the key with priority 9.","values":{"n0":"A: 5","n1":"B: 9","n2":"Lookup"},"active":["n1"]},
+    {"title":"Improve the priority","note":"B's new priority of 3 is below its parent's.","values":{"n0":"A: 5","n1":"B: 3","n2":"Sift up"},"active":["n1","n2"]},
+    {"title":"Restore the minimum","note":"The existing entry becomes the root.","values":{"n0":"B: 3","n1":"A: 5","n2":"Done"},"active":["n0","n2"]},
+  ]}
+/>
+
+With expected constant-time lookups in a hash map, insertion, decrease and extraction cost $O(\log n)$ for $n$ live items. Dense integer IDs can use arrays for worst-case constant-time position access. The heap and tables take $O(n)$ space with hash maps. In Dijkstra this bounds the heap to at most one entry per unsettled vertex. Lazy insertion usually has less bookkeeping. Compare peak memory and actual runtime for your workload.
+
+## Practice
+
+1. Reduce an item already at the root. Explain why it does not have to move.
+2. Support arbitrary removal by moving the last entry into the vacated position and choosing the right direction to repair.
+3. Run Dijkstra on a graph with repeated improvements to the same vertex. Compare the heap size against a lazy binary heap.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from random import Random
+
+
+class IndexedHeap:
+    def __init__(self):
+        self.items = []
+        self.position = {}
+        self.keys = {}
+
+    def before(self, a, b):
+        return (self.keys[a], a) < (self.keys[b], b)
+
+    def swap(self, i, j):
+        a, b = self.items[i], self.items[j]
+        self.items[i], self.items[j] = b, a
+        self.position[a], self.position[b] = j, i
+
+    def offer(self, item, key):
+        if item in self.position:
+            if key >= self.keys[item]:
+                return
+            i = self.position[item]
+        else:
+            i = self.position[item] = len(self.items)
+            self.items.append(item)
+        self.keys[item] = key
+        while i:
+            parent = (i - 1) // 2
+            if not self.before(self.items[i], self.items[parent]):
+                break
+            self.swap(i, parent)
+            i = parent
+
+    def pop(self):
+        item = self.items[0]
+        key = self.keys.pop(item)
+        del self.position[item]
+        last = self.items.pop()
+        if self.items:
+            self.items[0] = last
+            self.position[last] = 0
+            i = 0
+            while 2 * i + 1 < len(self.items):
+                child = 2 * i + 1
+                if child + 1 < len(self.items) and self.before(self.items[child + 1], self.items[child]):
+                    child += 1
+                if not self.before(self.items[child], self.items[i]):
+                    break
+                self.swap(i, child)
+                i = child
+        return item, key
+
+
+rng = Random(31)
+heap, direct = IndexedHeap(), {}
+for _ in range(15000):
+    if direct and rng.randrange(3) == 0:
+        expected = min(direct, key=lambda item: (direct[item], item))
+        assert heap.pop() == (expected, direct.pop(expected))
+    else:
+        item, key = rng.randrange(140), rng.randrange(-500, 501)
+        heap.offer(item, key)
+        direct[item] = min(direct.get(item, key), key)
+    assert heap.keys == direct
+    assert heap.position == {item: i for i, item in enumerate(heap.items)}
+print('Checked 15,000 operations and both directions of the index map.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-indexed-min-heaps" tags={["heap","decrease-key","dijkstra"]} questions={[
+  {"type":"mcq","q":"Why does a strict priority decrease only need to sift upward?","options":["It can violate order with its parent, while its children still have no smaller key","The position map forbids child swaps","All live priorities are distinct"],"answer":0,"explain":"A node becomes smaller. This preserves each parent-to-child comparison below it."},
+  {"type":"mcq","q":"When swapping two heap entries, what else must change?","options":["The position map entries for both IDs","Every priority in the heap","The insertion order of all unrelated items"],"answer":0,"explain":"Both inverse lookups must point to the moved entries."},
+]} />
