@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("352");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("353");
   });
 });
 
@@ -1971,6 +1971,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-trees/partially-persistent-union-find/", [
       ["Follow only the links present at query time","Ask at the union"],
       ["Read a historical component size","Choose the latest eligible entry"],
+    ], true],
+    ["/sd/trust-and-governance-case-studies/design-a-versioned-retention-service/", [
+      ["Hide a name while preserving a version","Block physical purge"],
+      ["Reject a purge job with an older policy revision","Check before deleting"],
     ], true],
   ];
 

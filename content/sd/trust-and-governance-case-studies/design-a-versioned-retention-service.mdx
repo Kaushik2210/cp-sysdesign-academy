@@ -1,0 +1,128 @@
+---
+title: "Design Versioned Object Retention and Legal Holds"
+track: sd
+module: trust-and-governance-case-studies
+order: 5
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/trust-and-governance-case-studies/design-a-data-erasure-workflow"]
+tags: ["object-storage","retention","concurrency"]
+type: case-study
+furtherReading:
+  - title: "Amazon S3 Object Lock considerations"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html
+---
+
+A document may be hidden from readers today while a particular version must remain available for an investigation. Design a retention service that distinguishes the visible object name from immutable versions, and resolves races between a hold and a scheduled purge.
+
+## Requirements and sizing
+
+Support versioned uploads, logical removal from normal reads, durable holds, time-based retention, and audited deletion by version ID. Ordinary reads resolve through the latest visible name. Authorized retrieval can address a specific retained version. Several hold cases may independently protect the same version, so lifting one cannot release the others.
+
+If the service evaluates 12 million due versions per day, it averages about 139 decisions/s. A nightly one-hour sweep would need to handle about 3,333 decisions/s before retries. Partition a due-time index and pace work against the object store. Treat the index as a source of candidates and recheck protection when enforcing a purge.
+
+| Record | Key fields |
+| --- | --- |
+| Name | Object key, visible version, or delete marker. |
+| Version | Immutable reference, retention deadline, protection revision, purge status. |
+| Hold | Version ID, case ID, issuer, release metadata. |
+| Audit event | Operation ID, actor, previous and next state, policy revision. |
+
+## Preserve the difference between hiding and purging
+
+<Diagram kind="mermaid" code={`flowchart LR
+  R[Reader] --> N[Name index]
+  N --> V[Version metadata]
+  H[Hold operator] --> V
+  Q[Due index] --> P[Purge coordinator]
+  P --> V
+  P --> B[(Versioned blobs)]
+`} caption="The object name can disappear while a version stays available through an authorized lookup." />
+
+A logical delete replaces the current visible entry with a delete marker. It does not authorize physical removal of older versions. The purge worker requires both an expired retention deadline and an empty set of active holds. Use authoritative time and an immutable version ID in the guard.
+
+<ConceptWalkthrough
+  title="Hide a name while preserving a version"
+  nodes={[{"id":"n0","label":"Name","x":24,"y":25},{"id":"n1","label":"Version","x":50,"y":67},{"id":"n2","label":"Hold","x":76,"y":25}]}
+  frames={[
+    {"title":"Start with a visible object","note":"The latest name resolves to version 7.","values":{"n0":"Visible","n1":"Version 7","n2":"Active"},"active":["n0","n1"]},
+    {"title":"Write a delete marker","note":"Ordinary readers stop seeing the object.","values":{"n0":"Hidden","n1":"Version 7","n2":"Active"},"active":["n0"]},
+    {"title":"Block physical purge","note":"A hold keeps the immutable version accessible to authorized readers.","values":{"n0":"Hidden","n1":"Retained","n2":"Blocks"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Serialize hold placement with purge authorization
+
+A queued purge request carries the protection revision it observed. At authorization, compare the current revision and recheck deadline and holds atomically. If a hold committed first, the old request must fail. If a purge lease committed first and the remote delete might already have happened, the hold endpoint must return a conflict or pending resolution. It cannot promise retention until the blob's existence and ownership are established. Prefer provider-side enforcement when the backing store supports a hold check in its own delete operation. Resolve ambiguous deletes by inspecting that exact version before recording completion.
+
+<ConceptWalkthrough
+  title="Reject a purge job with an older policy revision"
+  nodes={[{"id":"n0","label":"Purge job","x":24,"y":25},{"id":"n1","label":"Version","x":50,"y":67},{"id":"n2","label":"Result","x":76,"y":25}]}
+  frames={[
+    {"title":"Queue a candidate","note":"The worker remembers protection revision 10.","values":{"n0":"Rev 10","n1":"Rev 10","n2":"Waiting"},"active":["n0","n1"]},
+    {"title":"Place a hold","note":"The hold advances the protection revision.","values":{"n0":"Rev 10","n1":"Rev 11","n2":"Hold"},"active":["n1"]},
+    {"title":"Check before deleting","note":"The stale revision fails the guard.","values":{"n0":"Stale","n1":"Protected","n2":"Denied"},"active":["n0","n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Choose where to enforce protection" rows={[
+  {option:"Store-native version lock",pros:"Protection can be enforced at the physical delete boundary",cons:"Provider semantics and lifecycle configuration constrain portability",chooseWhen:"The store provides the needed version-level policy"},
+  {option:"Central purge coordinator",pros:"Common policy across storage backends",cons:"All purge paths must share its guard and accept explicit pending states",chooseWhen:"Backends differ and delete authority can be restricted"}
+]} />
+
+## Interview prompt
+
+A worker read revision 10 at noon. A hold committed revision 11 at 12:01. The worker then tries to purge from its stale job. Trace the outcomes for the metadata guard and the blob operation. Reverse the order, and explain what the hold API can guarantee when the remote delete response was lost.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Version:
+    def __init__(self):
+        self.visible = True
+        self.revision = 10
+        self.until = 30
+        self.holds = set()
+        self.phase = 'stored'
+
+    def hold(self, case):
+        if self.phase != 'stored':
+            return False
+        if case not in self.holds:
+            self.holds.add(case)
+            self.revision += 1
+        return True
+
+    def release(self, case):
+        if case in self.holds:
+            self.holds.remove(case)
+            self.revision += 1
+
+    def authorize(self, expected_revision, now):
+        if (self.revision != expected_revision or self.phase != 'stored'
+                or now < self.until or self.holds):
+            return False
+        self.phase = 'purge-pending'
+        return True
+
+
+version = Version()
+version.visible = False
+assert version.phase == 'stored'
+assert not version.authorize(10, 29)
+assert version.hold('case-a') and version.hold('case-b')
+assert not version.authorize(10, 30)
+version.release('case-a')
+assert not version.authorize(version.revision, 30)
+version.release('case-b')
+assert version.authorize(version.revision, 30)
+assert not version.hold('case-c')
+print('Checked logical hiding, overlapping holds, stale candidates, and an in-flight purge.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-versioned-retention-service" tags={["object-storage","retention","concurrency"]} questions={[
+  {"type":"mcq","q":"Why check protection again when authorizing a purge?","options":["A hold may have arrived after the candidate was queued","The object version changes on every read","The due index owns the retention decision"],"answer":0,"explain":"The due index can lag. The current guard serializes protection changes and purge authorization."},
+  {"type":"mcq","q":"What should happen when a hold request arrives during an ambiguous physical deletion?","options":["Report a pending state or conflict until the version is reconciled","Promise retention immediately","Apply the hold to the newest object name instead"],"answer":0,"explain":"Acknowledging retention requires establishing that the specific version can still be protected."},
+]} />
