@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("331");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("332");
   });
 });
 
@@ -1887,6 +1887,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/game-theory-and-counting/retrograde-game-solving/", [
       ["Propagate a forced win backward","Exhaust room A"],
       ["Distinguish a cycle from an exit","Resolve the cycle"],
+    ], true],
+    ["/sd/ml-platform-case-studies/design-distributed-training-recovery/", [
+      ["Commit only a complete checkpoint","Publish the manifest"],
+      ["Fence a late training attempt","Reject the stale commit"],
     ], true],
   ];
 

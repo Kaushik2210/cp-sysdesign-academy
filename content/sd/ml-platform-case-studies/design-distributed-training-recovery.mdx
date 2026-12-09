@@ -1,0 +1,128 @@
+---
+title: "Design Recovery for Distributed Model Training"
+track: sd
+module: ml-platform-case-studies
+order: 4
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/ml-platform-case-studies/design-a-point-in-time-feature-store","sd/observability/backups-disaster-recovery-and-chaos"]
+tags: ["distributed-training","checkpointing","recovery"]
+type: case-study
+furtherReading:
+  - title: "PyTorch distributed checkpoint documentation"
+    url: https://docs.pytorch.org/docs/stable/distributed.checkpoint.html
+---
+
+A training job spans 64 accelerators. A failed worker can interrupt the whole group, even if the other 63 are healthy. Saving weights alone misses optimizer momentum, the learning-rate schedule, and the data position. Design a recovery protocol that restores one coherent training step.
+
+## Requirements and sizing
+
+Resume a job from the newest complete checkpoint, reject stale attempts after reassignment, and keep data lineage stable. Persist weights, optimizer state, scheduler and scaler state where used, sampler position, and random state. Give the run an immutable reference to the dataset snapshot, code, and configuration. When the worker count changes, model tensors may be resharded on restore. Exact bitwise replay can require the same layout, reduction order, software, and deterministic kernels.
+
+Assume the full resumable state is 512 GiB and the job checkpoints every 20 minutes. If the store sustains 16 GiB/s for this job, an upload takes at least 32 seconds. The average write throughput is about 0.43 GiB/s. If each checkpoint completes 32 seconds after staging and failures arrive uniformly between completions, the average lost work is about 10 minutes and 32 seconds, with an upper bound just under 20 minutes and 32 seconds in this simplified model. Concurrent jobs, copy overhead, and retry storms widen that distribution.
+
+| Operation | Contract |
+| --- | --- |
+| Start run | Pin data and code versions and allocate an attempt epoch. |
+| Prepare checkpoint | Reserve a step and name immutable shard objects by attempt and step. |
+| Commit checkpoint | Use a conditional write to publish a complete manifest for the current attempt. |
+| Restore | Read the committed manifest, check integrity, and restore data and training state from that step. |
+
+The manifest contains run ID, step, attempt epoch, format version, immutable shard references, shard digests, and dataset version. Store a monotone latest-step pointer with the manifest publication or make discovery depend on the committed manifest index.
+
+## Publish a whole checkpoint
+
+<Diagram kind="mermaid" code={`flowchart LR
+  W[Training ranks] --> S[(Immutable shard objects)]
+  W --> C[Checkpoint coordinator]
+  S --> C
+  C --> M[(Committed manifests)]
+  M --> R[Replacement workers]
+  S --> R
+`} caption="Shard uploads are staged independently. Recovery follows only a committed, complete manifest." />
+
+At a defined optimizer boundary all ranks stage stable copies for the same step. The coordinator verifies expected shards and then publishes the manifest. Uploading a shard conveys no commitment. When a late upload belongs to a superseded attempt, leave it unreachable and clean it up after a grace period. Use the epoch or a lease fencing token in the atomic write, since a stale process may still be alive.
+
+<ConceptWalkthrough
+  title="Commit only a complete checkpoint"
+  nodes={[{"id":"n0","label":"Rank 0","x":24,"y":25},{"id":"n1","label":"Rank 1","x":50,"y":67},{"id":"n2","label":"Pointer","x":76,"y":25}]}
+  frames={[
+    {"title":"Start an upload","note":"Step 220 starts staging while step 200 stays published.","values":{"n0":"Staged","n1":"Staging","n2":"Step 200"},"active":["n0","n1"]},
+    {"title":"Wait for every shard","note":"One new shard is durable. The other is still uploading.","values":{"n0":"Saved","n1":"Saving","n2":"Step 200"},"active":["n1","n2"]},
+    {"title":"Publish the manifest","note":"Both shards now belong to the same complete checkpoint.","values":{"n0":"Saved","n1":"Saved","n2":"Step 220"},"active":["n2"]},
+  ]}
+/>
+
+## Restart with committed state
+
+<ConceptWalkthrough
+  title="Fence a late training attempt"
+  nodes={[{"id":"n0","label":"Old job","x":24,"y":25},{"id":"n1","label":"Catalog","x":50,"y":67},{"id":"n2","label":"New job","x":76,"y":25}]}
+  frames={[
+    {"title":"Lose a worker","note":"The old attempt stops with a partially written checkpoint.","values":{"n0":"Epoch 4","n1":"Step 200","n2":"Waiting"},"active":["n0"]},
+    {"title":"Start from committed state","note":"The scheduler assigns epoch 5 and restores step 200.","values":{"n0":"Late","n1":"Epoch 5","n2":"Step 200"},"active":["n1","n2"]},
+    {"title":"Reject the stale commit","note":"An old epoch cannot publish a late manifest.","values":{"n0":"Epoch 4","n1":"Rejected","n2":"Running"},"active":["n0","n1"]},
+  ]}
+/>
+
+Checkpoint writes and loading compete for compute, host memory, and network capacity. Bound outstanding staged writes. Prefer skipping a scheduled checkpoint over allowing staging to consume unbounded memory. Periodically exercise restoration on fresh workers. Measure restore time, checkpoint age, bytes staged, and records replayed after a restart. Failed validation should preserve an older committed version for fallback while operators investigate corruption.
+
+<TradeOffs caption="Choose how to save" rows={[
+  {option:"Synchronous save",pros:"Simple barrier and resource accounting",cons:"Training idles during the write",chooseWhen:"The state is small or saves are rare"},
+  {option:"Asynchronous staged save",pros:"Overlap training and remote writes",cons:"Staging memory and interference with input or collectives",chooseWhen:"Long writes materially reduce accelerator utilization"},
+  {option:"Restore with a different rank layout",pros:"Recover onto available hardware",cons:"Resharding cost and reproducibility constraints",chooseWhen:"The framework and checkpoint format support the target layout"}
+]} />
+
+## Interview prompt
+
+At step 200 the coordinator committed a checkpoint. Two of three shard uploads succeeded for step 220 before a rank failed. Explain why a replacement reads step 200, how the stale coordinator is fenced, and which state preserves the order of training examples. If the input comes from a live stream, decide what offsets are retained and what retention window guarantees replay.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Catalog:
+    def __init__(self, ranks):
+        self.ranks = set(ranks)
+        self.epoch = 1
+        self.pointer = None
+        self.staged = {}
+
+    def upload(self, epoch, step, rank):
+        self.staged.setdefault((epoch, step), set()).add(rank)
+
+    def commit(self, epoch, step):
+        if epoch != self.epoch or self.staged.get((epoch, step)) != self.ranks:
+            return False
+        if self.pointer is not None and step <= self.pointer[1]:
+            return self.pointer == (epoch, step)
+        self.pointer = (epoch, step)
+        return True
+
+
+catalog = Catalog(range(3))
+for rank in range(3):
+    catalog.upload(1, 200, rank)
+assert catalog.commit(1, 200)
+assert catalog.commit(1, 200)
+for rank in range(2):
+    catalog.upload(1, 220, rank)
+assert not catalog.commit(1, 220)
+catalog.epoch = 2
+assert catalog.pointer == (1, 200)
+catalog.upload(1, 220, 2)
+assert not catalog.commit(1, 220)
+catalog.upload(2, 220, 2)
+assert not catalog.commit(2, 220)
+for rank in range(2):
+    catalog.upload(2, 220, rank)
+assert catalog.commit(2, 220)
+assert catalog.pointer == (2, 220)
+print('Restored the last complete checkpoint and rejected late and mixed-epoch shards.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-distributed-training-recovery" tags={["distributed-training","checkpointing","recovery"]} questions={[
+  {"type":"mcq","q":"What can make a snapshot unusable for resuming optimizer steps even if every model weight is present?","options":["The optimizer state and data position are missing","The upload was parallel","The snapshot has an immutable identifier"],"answer":0,"explain":"Weights encode the model at the boundary. Optimizer and sampler state control what comes next."},
+  {"type":"mcq","q":"Why include an attempt epoch in the commit condition?","options":["A replaced coordinator may still try to publish a late manifest","The epoch shrinks checkpoint files","The epoch verifies every shard digest"],"answer":0,"explain":"Fencing blocks a stale attempt even if all of that attempt's objects eventually arrive."},
+]} />
