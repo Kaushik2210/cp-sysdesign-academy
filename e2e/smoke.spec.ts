@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("325");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("326");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 161 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 162 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1863,6 +1863,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/platform-operations-case-studies/design-an-artifact-provenance-gate/", [
       ["Check the digest that will be launched","Launch A even if the tag moves"],
       ["Invalidate an allow after policy changes","Deny under the new evidence policy"],
+    ], true],
+    ["/cp/sorting-and-searching/parallel-binary-search/", [
+      ["Bucket a round of midpoint tests","Apply two edges and answer both"],
+      ["Restart the sweep between rounds","Replay to each new midpoint"],
     ], true],
   ];
 

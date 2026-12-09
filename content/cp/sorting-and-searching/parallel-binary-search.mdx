@@ -1,0 +1,128 @@
+---
+title: "Parallel Binary Search on an Event Timeline"
+track: cp
+module: sorting-and-searching
+order: 6
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/sorting-and-searching/binary-search-on-the-answer","cp/graphs/union-find"]
+tags: ["binary-search","offline","dsu"]
+type: lesson
+furtherReading:
+  - title: "AtCoder AGC002 D — Stamp Rally"
+    url: https://atcoder.jp/contests/agc002/tasks/agc002_d
+---
+
+## Share the expensive part of the search
+
+A graph begins empty and receives undirected edges in a fixed order. For each pair of vertices, find the smallest prefix length that connects it. Connectivity is monotone: once true, it stays true. Separate binary searches would each rebuild the graph for their own midpoint. Parallel binary search groups all current midpoint tests and answers them in one increasing sweep of the edge log. It needs an offline batch of queries and a data structure that can be reset between sweeps.
+
+For a log of m edges, use lo=−1 as a conceptual false boundary and hi=m+1 as an artificial true boundary. Only test real prefix lengths from zero through m. When the interval is adjacent, hi=m+1 means never connected. Testing prefix zero correctly handles a vertex paired with itself.
+
+<ConceptWalkthrough
+  title="Bucket a round of midpoint tests"
+  nodes={[{"id":"n0","label":"Query A","x":24,"y":25},{"id":"n1","label":"Bucket","x":50,"y":67},{"id":"n2","label":"Query B","x":76,"y":25}]}
+  frames={[
+    {"title":"Read each search interval","note":"Two unresolved queries both currently probe prefix two.","values":{"n0":"mid 2","n1":"empty","n2":"mid 2"},"active":["n0","n2"]},
+    {"title":"Put both queries in one bucket","note":"Only one graph state at prefix two is needed.","values":{"n0":"A","n1":"A and B","n2":"B"},"active":["n1"]},
+    {"title":"Apply two edges and answer both","note":"A connects and lowers its upper bound. B raises its lower bound.","values":{"n0":"hi = 2","n1":"t = 2","n2":"lo = 2"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Sweep each round in time order
+
+Bucket unresolved queries by their current midpoint. Start a fresh disjoint set union structure. At time t, after applying exactly t edges, answer the bucket for t. Move hi on true and lo on false. Finish the full round before choosing new midpoints, because a query whose next midpoint is smaller would need an earlier graph. Duplicate edge additions are harmless for connectivity.
+
+<ConceptWalkthrough
+  title="Restart the sweep between rounds"
+  nodes={[{"id":"n0","label":"Old DSU","x":24,"y":25},{"id":"n1","label":"Round","x":50,"y":67},{"id":"n2","label":"New DSU","x":76,"y":25}]}
+  frames={[
+    {"title":"Finish the current sweep","note":"The old DSU now contains every edge processed in this round.","values":{"n0":"prefix m","n1":"end","n2":"none"},"active":["n0"]},
+    {"title":"Recompute midpoints from the new bounds","note":"Some probes now need time one, earlier than the old state.","values":{"n0":"too late","n1":"mid 1","n2":"empty"},"active":["n1","n2"]},
+    {"title":"Replay to each new midpoint","note":"A fresh DSU lets the next round evaluate time one correctly.","values":{"n0":"discard","n1":"next","n2":"prefix 1"},"active":["n2"]},
+  ]}
+/>
+
+## Complexity and practice
+
+There are O(log(m+2)) rounds. Each costs O(n + (m+q)·α(n)) time using buckets, path compression and union by size. Extra space is O(n+m+q). Bucketing is helpful when evaluating a query can reuse expensive event processing; it does not turn a nonmonotone predicate into a monotone one.
+
+1. Trace a query whose vertices are already equal at time zero and one that never connects.
+2. Replace connectivity with a threshold on the union of the two components' sizes, as in the linked practice problem. Count a shared component only once.
+3. Give a graph with removals in which connectivity changes from true to false. Explain which invariant would fail.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from collections import deque
+from random import Random
+
+def earliest(n, edges, pairs):
+    m = len(edges)
+    low, high = [-1] * len(pairs), [m + 1] * len(pairs)
+    while True:
+        buckets = [[] for _ in range(m + 1)]
+        pending = False
+        for i, (a, b) in enumerate(zip(low, high)):
+            if b - a > 1:
+                buckets[(a + b) // 2].append(i)
+                pending = True
+        if not pending:
+            return [time if time <= m else None for time in high]
+        parent, size = list(range(n)), [1] * n
+
+        def root(u):
+            while u != parent[u]:
+                parent[u] = parent[parent[u]]
+                u = parent[u]
+            return u
+
+        for time, bucket in enumerate(buckets):
+            if time:
+                u, v = map(root, edges[time - 1])
+                if u != v:
+                    if size[u] < size[v]:
+                        u, v = v, u
+                    parent[v] = u
+                    size[u] += size[v]
+            for i in bucket:
+                u, v = pairs[i]
+                if root(u) == root(v):
+                    high[i] = time
+                else:
+                    low[i] = time
+
+def direct(n, edges, pair):
+    graph = [[] for _ in range(n)]
+    source, target = pair
+    for time in range(len(edges) + 1):
+        if time:
+            u, v = edges[time - 1]
+            graph[u].append(v)
+            graph[v].append(u)
+        seen, queue = {source}, deque([source])
+        while queue:
+            for v in graph[queue.popleft()]:
+                if v not in seen:
+                    seen.add(v)
+                    queue.append(v)
+        if target in seen:
+            return time
+    return None
+
+rng = Random(5)
+for _ in range(220):
+    n = rng.randint(1, 9)
+    edges = [(rng.randrange(n), rng.randrange(n)) for _ in range(rng.randrange(24))]
+    queries = [(rng.randrange(n), rng.randrange(n)) for _ in range(10)]
+    assert earliest(n, edges, queries) == [direct(n, edges, p) for p in queries]
+assert earliest(2, [], [(0, 0), (0, 1)]) == [0, None]
+print("Verified 2,200 seeded searches against direct BFS plus empty-log cases.")
+`} />
+
+## Quiz
+
+<Quiz id="cp-parallel-binary-search" tags={["binary-search","offline","dsu"]} questions={[
+  {"type":"mcq","q":"Why bucket by midpoint?","options":["Queries at one time share the same rebuilt state","Every query has the same final answer","Graph edges must be processed in reverse"],"answer":0,"explain":"A single increasing sweep answers each midpoint without repeating earlier unions."},
+  {"type":"mcq","q":"What does a final upper bound of m+1 mean?","options":["No real prefix makes the predicate true","The last edge connects the endpoints","The query is true at time zero"],"answer":0,"explain":"It was the artificial true boundary outside the real timeline."},
+]} />
