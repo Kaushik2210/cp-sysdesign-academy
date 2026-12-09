@@ -43,3 +43,5 @@ Format: date — decision — why.
 - 2026-12-05 — Keep persistent data structures beside their existing range-query and string prerequisites. The Aliens trick lesson proves exact recovery on a path before using relaxed counts. New design case studies use deterministic local demos to make handoffs, expiry, and other failure paths reproducible in the static browser runner.
 
 - 2026-12-06 — The advanced DP lessons separate forward distributions from backward first-step expectations. Exact rational examples make mass conservation and the absorbing-state equations reproducible. DAG examples compare the topological sweep with enumeration on small graphs.
+
+- 2026-12-09 — Keep fixed demonstrations in the existing walkthrough player. Pair an explanation of the invariant with a worked input or failure path. Verify new algorithm examples against independent small-input oracles and system design examples with explicit state-transition assertions. Treat CI runs cancelled by later topic pushes as pending verification until a newer run deploys.
