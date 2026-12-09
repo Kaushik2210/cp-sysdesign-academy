@@ -1,0 +1,130 @@
+---
+title: "Partially Persistent Union-Find"
+track: cp
+module: advanced-trees
+order: 9
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/graphs/union-find","cp/sorting-and-searching/parallel-binary-search"]
+tags: ["persistence","union-find","historical-queries"]
+type: lesson
+furtherReading:
+  - title: "AtCoder AGC002 D — Stamp Rally"
+    url: https://atcoder.jp/contests/agc002/tasks/agc002_d
+---
+
+Edges arrive one at a time. After building the graph you receive a query asking whether two vertices were connected at time 17. Ordinary union-find answers only for the current graph. A timestamp on each parent link lets the same forest serve past versions.
+
+## Give every link a birth time
+
+Without path compression, a root stops being a root at most once. When a union attaches it to another root, record the time of the attachment. A historical find follows the parent only if its birth time is at most the query time. An unattached vertex has no outgoing link. Use union by size to bound the depth: when a component's root becomes a child, its containing component at least doubles.
+
+<ConceptWalkthrough
+  title="Follow only the links present at query time"
+  nodes={[{"id":"n0","label":"Vertex","x":24,"y":25},{"id":"n1","label":"Link born","x":50,"y":67},{"id":"n2","label":"Root","x":76,"y":25}]}
+  frames={[
+    {"title":"Build the new parent link","note":"B attaches to A at time 3.","values":{"n0":"B","n1":"Time 3","n2":"A"},"active":["n0","n1"]},
+    {"title":"Ask before the union","note":"At time 2 the link is unavailable, so B remains its own root.","values":{"n0":"B","n1":"After 2","n2":"Root B"},"active":["n1","n2"]},
+    {"title":"Ask at the union","note":"At time 3 the link is already visible.","values":{"n0":"B","n1":"At 3","n2":"Root A"},"active":["n1","n2"]},
+  ]}
+/>
+
+The structure is **partially persistent** because queries can use any recorded version while updates extend only the newest one. Time zero represents all singletons. Advancing time for a redundant union preserves a consistent mapping between input prefix length and version.
+
+## Record sizes separately
+
+A current root can absorb another component without ever becoming someone else's child. Store a sorted list of (time, size) entries for every root. A historical size query finds the root at that time, then reads the last size whose timestamp is at most the query time. One successful union appends one entry. If two queried vertices have the same historical root, their reachable sets count once.
+
+<ConceptWalkthrough
+  title="Read a historical component size"
+  nodes={[{"id":"n0","label":"Root A","x":24,"y":25},{"id":"n1","label":"History","x":50,"y":67},{"id":"n2","label":"Answer","x":76,"y":25}]}
+  frames={[
+    {"title":"Start with one vertex","note":"At time zero A's component has size 1.","values":{"n0":"A","n1":"0 → 1","n2":"Size 1"},"active":["n0","n1"]},
+    {"title":"Grow the component","note":"At time 3 A gains one vertex, then gains two more at time 8.","values":{"n0":"A","n1":"3 → 2","n2":"8 → 4"},"active":["n1"]},
+    {"title":"Choose the latest eligible entry","note":"A query at time 5 reads the entry at time 3.","values":{"n0":"Time 5","n1":"3 → 2","n2":"Size 2"},"active":["n1","n2"]},
+  ]}
+/>
+
+With $n$ vertices and $m$ attempted unions, there are at most $n-1$ real attachments. Parent metadata and root histories take $O(n)$ space. Each union and historical find takes $O(\log(n+1))$ time. A historical size lookup also takes $O(\log(n+1))$: one find and one binary search. To find the earliest time two components reach a target combined size, binary search the monotone predicate over the $m+1$ versions.
+
+## Practice
+
+1. Build edges A–B, C–D, then B–C. Query the component containing B before and after every union and report its historical size.
+2. Insert a redundant edge and check that it advances time while leaving the size list unchanged.
+3. Adapt the combined-size predicate to the linked AtCoder exercise. Check the same-root case before adding sizes.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from bisect import bisect_right
+from random import Random
+
+
+class History:
+    def __init__(self, n):
+        self.parent = list(range(n))
+        self.born = [None] * n
+        self.sizes = [[(0, 1)] for _ in range(n)]
+        self.time = 0
+
+    def root(self, u, time):
+        while self.born[u] is not None and self.born[u] <= time:
+            u = self.parent[u]
+        return u
+
+    def add_edge(self, a, b):
+        self.time += 1
+        a, b = self.root(a, self.time), self.root(b, self.time)
+        if a == b:
+            return
+        sa, sb = self.sizes[a][-1][1], self.sizes[b][-1][1]
+        if sa < sb:
+            a, b = b, a
+        self.parent[b] = a
+        self.born[b] = self.time
+        self.sizes[a].append((self.time, sa + sb))
+
+    def size(self, u, time):
+        entries = self.sizes[self.root(u, time)]
+        i = bisect_right(entries, (time, float('inf')))
+        return entries[i - 1][1]
+
+
+def connected_set(adjacency, start):
+    seen, stack = {start}, [start]
+    while stack:
+        for v in adjacency[stack.pop()] - seen:
+            seen.add(v)
+            stack.append(v)
+    return seen
+
+
+rng = Random(24)
+checks = 0
+for _ in range(180):
+    n = rng.randrange(1, 20)
+    history = History(n)
+    snapshots = [[set() for _ in range(n)]]
+    for _ in range(30):
+        u, v = rng.randrange(n), rng.randrange(n)
+        history.add_edge(u, v)
+        next_state = [neighbors.copy() for neighbors in snapshots[-1]]
+        next_state[u].add(v)
+        next_state[v].add(u)
+        snapshots.append(next_state)
+    for _ in range(40):
+        time = rng.randrange(len(snapshots))
+        u, v = rng.randrange(n), rng.randrange(n)
+        expected = connected_set(snapshots[time], u)
+        assert history.size(u, time) == len(expected)
+        assert (history.root(u, time) == history.root(v, time)) == (v in expected)
+        checks += 1
+print(f'Checked {checks} historical queries against independent graph snapshots.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-partially-persistent-union-find" tags={["persistence","union-find","historical-queries"]} questions={[
+  {"type":"mcq","q":"Which parent links can a find at version t follow?","options":["Links created at or before t","Every link present in the current forest","Only links created exactly at t"],"answer":0,"explain":"Later attachments did not exist at the requested version, and a link created at t is already visible."},
+  {"type":"mcq","q":"Why omit ordinary path compression?","options":["It can replace old links and hide roots needed by historical queries","Without compression every operation is constant time","Compression would change when redundant edges arrive"],"answer":0,"explain":"A node's single attachment stores exactly one parent transition. Compressing paths would require a different history representation."},
+]} />

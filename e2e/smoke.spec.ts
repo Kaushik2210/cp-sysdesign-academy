@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("351");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("352");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 176 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 177 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1967,6 +1967,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/matching-and-assignment/minimum-dag-path-cover/", [
       ["Split each edge into an outgoing and incoming choice","Keep the other slots separate"],
       ["Reconstruct paths from unmatched starts","Count the paths"],
+    ], true],
+    ["/cp/advanced-trees/partially-persistent-union-find/", [
+      ["Follow only the links present at query time","Ask at the union"],
+      ["Read a historical component size","Choose the latest eligible entry"],
     ], true],
   ];
 
