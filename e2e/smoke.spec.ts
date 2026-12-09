@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("333");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("334");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 166 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 167 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1895,6 +1895,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/sorting-and-searching/cdq-divide-and-conquer/", [
       ["Split the timeline into two halves","Count the local pair separately"],
       ["Restore the Fenwick tree after a merge","Undo the inserted updates"],
+    ], true],
+    ["/cp/trees/tarjan-offline-lca/", [
+      ["Merge a completed child","Relabel the merged set"],
+      ["Read the label at the cross-branch query","Answer the query"],
     ], true],
   ];
 

@@ -1,0 +1,136 @@
+---
+title: "Tarjan’s Offline Lowest Common Ancestor"
+track: cp
+module: trees
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/trees/lowest-common-ancestor","cp/graphs/union-find"]
+tags: ["lca","offline-queries","union-find"]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms on Tarjan’s offline LCA"
+    url: https://cp-algorithms.com/graph/lca_tarjan.html
+---
+
+Suppose you already know every pair of nodes whose lowest common ancestor you need. Binary lifting builds a reusable table. Tarjan's offline algorithm answers the batch during one tree traversal and keeps only a disjoint-set structure plus the queries.
+
+## Keep a label for each component
+
+Traverse the tree with depth-first search. Start a singleton for each arriving node. After finishing a child, merge its component with its parent's and label the merged component with the parent. This label is the deepest active ancestor associated with the component. The representative chosen by union by size is an implementation detail. Store the label at the representative returned after each union.
+
+<ConceptWalkthrough
+  title="Merge a completed child"
+  nodes={[{"id":"n0","label":"Parent","x":24,"y":25},{"id":"n1","label":"Child set","x":50,"y":67},{"id":"n2","label":"Label","x":76,"y":25}]}
+  frames={[
+    {"title":"Start separate sets","note":"Parent P and child C begin in separate components.","values":{"n0":"P","n1":"C","n2":"C"},"active":["n0","n1"]},
+    {"title":"Finish the child","note":"The child subtree is now ready to merge.","values":{"n0":"Active","n1":"Finished","n2":"C"},"active":["n1"]},
+    {"title":"Relabel the merged set","note":"The DSU may keep C as representative. The ancestor label becomes P.","values":{"n0":"P","n1":"Rep C","n2":"Label P"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Answer when the second endpoint finishes
+
+Attach each query to both endpoints. A vertex becomes finished after all of its children have been traversed. While finishing a vertex, answer its queries whose other endpoint is already finished. Take the label of that endpoint's disjoint-set component.
+
+If the other endpoint is in a previous branch, its component has been merged upward as far as the active common ancestor. The current branch is still being processed, so that component has not merged above the common ancestor. If one endpoint is an ancestor of the other, the ancestor finishes later and the descendant has already been merged into the correct component.
+
+<ConceptWalkthrough
+  title="Read the label at the cross-branch query"
+  nodes={[{"id":"n0","label":"Left leaf","x":24,"y":25},{"id":"n1","label":"Ancestor","x":50,"y":67},{"id":"n2","label":"Right leaf","x":76,"y":25}]}
+  frames={[
+    {"title":"Finish the left branch","note":"Its component merges into ancestor A before the right branch returns.","values":{"n0":"Finished","n1":"A","n2":"Active"},"active":["n0","n1"]},
+    {"title":"Finish the right endpoint","note":"The query sees that the left endpoint already finished.","values":{"n0":"Find set","n1":"Label A","n2":"Finished"},"active":["n0","n2"]},
+    {"title":"Answer the query","note":"The label at the left component's representative is A.","values":{"n0":"Ready","n1":"LCA A","n2":"Done"},"active":["n1"]},
+  ]}
+/>
+
+With path compression and union by size, time is $O((n+q)\alpha(n))$ for a nonempty tree and $q$ queries, and memory is $O(n+q)$. Use binary lifting when future queries or kth ancestors are needed. A rooted tree is assumed. For a forest, process each root and reject queries across different trees first.
+
+## Implementation details and practice
+
+The runnable DFS uses explicit enter, merge, and finish events. Push a parent's finish before scheduling its children, and place each merge immediately after the child's DFS. This avoids Python's recursion limit on a chain. A repeated endpoint is valid and has itself as the LCA.
+
+1. Add weighted root distances to compute path lengths once the common ancestors are known.
+2. Give union by size a case where the parent is attached beneath a child's representative. Track why only the component label is the ancestor.
+3. Test one root, a long chain, repeated queries, and a query listed in reversed endpoint order.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from random import Random
+
+
+def offline_lca(parents, queries):
+    n = len(parents)
+    children = [[] for _ in parents]
+    for i in range(1, n):
+        children[parents[i]].append(i)
+    attached = [[] for _ in parents]
+    for i, (u, v) in enumerate(queries):
+        attached[u].append((v, i))
+        if v != u:
+            attached[v].append((u, i))
+
+    parent = list(range(n))
+    size = [1] * n
+    label = list(range(n))
+    finished = [False] * n
+    result = [-1] * len(queries)
+
+    def find(u):
+        while parent[u] != u:
+            parent[u] = parent[parent[u]]
+            u = parent[u]
+        return u
+
+    events = [('enter', 0, -1)]
+    while events:
+        kind, u, v = events.pop()
+        if kind == 'enter':
+            events.append(('finish', u, -1))
+            for child in reversed(children[u]):
+                events.append(('merge', u, child))
+                events.append(('enter', child, -1))
+        elif kind == 'merge':
+            a, b = find(u), find(v)
+            if size[a] < size[b]:
+                a, b = b, a
+            parent[b] = a
+            size[a] += size[b]
+            label[a] = u
+        else:
+            finished[u] = True
+            for other, query_index in attached[u]:
+                if finished[other]:
+                    result[query_index] = label[find(other)]
+    return result
+
+
+def direct(parents, u, v):
+    seen = set()
+    while u >= 0:
+        seen.add(u)
+        u = parents[u]
+    while v not in seen:
+        v = parents[v]
+    return v
+
+
+assert offline_lca([-1], [(0, 0)]) == [0]
+assert offline_lca([-1] + list(range(2499)), [(40, 2499), (2499, 2499)]) == [40, 2499]
+rng = Random(59)
+for _ in range(500):
+    n = rng.randrange(1, 40)
+    parents = [-1] + [rng.randrange(i) for i in range(1, n)]
+    queries = [(rng.randrange(n), rng.randrange(n)) for _ in range(25)]
+    assert offline_lca(parents, queries) == [direct(parents, *q) for q in queries]
+print('Matched 12,500 direct ancestor queries and checked a 2,500-node chain.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-tarjan-offline-lca" tags={["lca","offline-queries","union-find"]} questions={[
+  {"type":"mcq","q":"Where should the LCA label be stored after a union?","options":["At whichever root the DSU keeps","Always at the DFS parent index","At the last queried endpoint"],"answer":0,"explain":"Union by size may keep either representative. The label attached to that representative stores the DFS ancestor."},
+  {"type":"mcq","q":"Why attach a query to both endpoints?","options":["The endpoint that finishes second can answer it","The two answers must be averaged","The tree must be traversed twice"],"answer":0,"explain":"The algorithm waits until the other endpoint is finished, so recording both ends covers either traversal order."},
+]} />
