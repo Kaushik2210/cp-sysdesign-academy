@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("324");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("325");
   });
 });
 
@@ -1859,6 +1859,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/number-theory-ii/floor-sum/", [
       ["Normalize negative coefficients","Add the triangular contribution"],
       ["Exchange indices and thresholds","Swap and solve the smaller sum"],
+    ], true],
+    ["/sd/platform-operations-case-studies/design-an-artifact-provenance-gate/", [
+      ["Check the digest that will be launched","Launch A even if the tag moves"],
+      ["Invalidate an allow after policy changes","Deny under the new evidence policy"],
     ], true],
   ];
 

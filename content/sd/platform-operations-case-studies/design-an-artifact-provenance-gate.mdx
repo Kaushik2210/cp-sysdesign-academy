@@ -1,0 +1,118 @@
+---
+title: "Design an Artifact Provenance Gate"
+track: sd
+module: platform-operations-case-studies
+order: 6
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/platform-operations-case-studies/design-a-progressive-delivery-controller","sd/trust-and-governance-case-studies/design-an-authorization-decision-service"]
+tags: ["provenance","admission","builds"]
+type: case-study
+furtherReading:
+  - title: "SLSA v1.2 — Build provenance"
+    url: https://slsa.dev/spec/v1.2/build-provenance
+---
+
+## Requirements and capacity
+
+Allow production to run an artifact only when verified evidence binds its immutable digest to an allowed builder, source repository and revision. Promotion may move an alias, so take the policy decision on the exact digest that the runtime will fetch. Record denied requests with a reason and a policy revision. A provenance statement is evidence about a build. It does not establish that the source was bug-free.
+
+At 40,000 admissions/day and 8 KB of retained decision metadata each, the audit trail grows by about 320 MB/day, before indexes or replicas. A 50-request/s burst and 100 ms verification time require about five concurrent verifier slots at average service time. Give verification its own time budget and measure actual p95 latency under cache misses and trust-root refreshes.
+
+## Evidence and admission
+
+| Interface | Contract |
+| --- | --- |
+| Registry resolve | Resolve a version or alias to an immutable digest. |
+| Deployment admission | Check an exact digest, environment, and expected source identity against a policy version. |
+| Decision log | Persist the decision, digest, verifier evidence ID, and policy revision. |
+
+Resolve aliases before admission and pass the verified digest to the runtime. Fetch evidence by digest and verify signatures using approved trust roots. Bind the verified issuer identity, builder identity, artifact subject, source repository and commit to the expected policy. Treat the verifier and the admission rules as different responsibilities. When evidence cannot be checked, reject or defer promotion according to the environment's documented policy.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  B[Build service] --> R[Artifact registry]
+  B --> E[Attestation store]
+  R --> A[Admission]
+  E --> V[Verifier]
+  V --> A
+  P[Versioned policy] --> A
+  A --> D[Deployment by digest]`} />
+
+<ConceptWalkthrough
+  title="Check the digest that will be launched"
+  nodes={[{"id":"n0","label":"Alias","x":24,"y":25},{"id":"n1","label":"Digest","x":50,"y":67},{"id":"n2","label":"Evidence","x":76,"y":25}]}
+  frames={[
+    {"title":"Resolve the current release tag","note":"The tag currently points to digest A.","values":{"n0":"stable","n1":"A","n2":"pending"},"active":["n0","n1"]},
+    {"title":"Verify evidence for digest A","note":"The admission decision is bound to A.","values":{"n0":"stable","n1":"A","n2":"pass A"},"active":["n1","n2"]},
+    {"title":"Launch A even if the tag moves","note":"The mutable tag now points to B. The admitted deployment still references A.","values":{"n0":"now B","n1":"launch A","n2":"A only"},"active":["n0","n1"]},
+  ]}
+/>
+
+## Cache identity is part of policy
+
+A cached admission result must be scoped to the immutable artifact, expected source, environment, policy epoch and trust configuration. Invalidate or reverify when allowed builders change. Keep rollout health signals separate from the provenance gate. A verified artifact can still fail its canary, while a healthy canary cannot replace missing provenance.
+
+| Choice | Benefit | Trade-off |
+| --- | --- | --- |
+| Reverify at every admission | Shrinks stale-trust windows | More latency and trust-service load |
+| Cache evidence by digest and policy epoch | Bounds repeated verification work | Needs revocation and expiration semantics |
+| Promote only verified immutable digests | Removes tag drift at launch | Requires tooling to pass the digest end to end |
+
+<ConceptWalkthrough
+  title="Invalidate an allow after policy changes"
+  nodes={[{"id":"n0","label":"Cache","x":24,"y":25},{"id":"n1","label":"Policy","x":50,"y":67},{"id":"n2","label":"Gate","x":76,"y":25}]}
+  frames={[
+    {"title":"Cache an allow under epoch seven","note":"Builder X was trusted in that epoch.","values":{"n0":"allow A","n1":"epoch 7","n2":"allow"},"active":["n0","n1"]},
+    {"title":"Remove builder X from the allowlist","note":"The new policy has epoch eight.","values":{"n0":"old allow","n1":"epoch 8","n2":"recheck"},"active":["n1","n2"]},
+    {"title":"Deny under the new evidence policy","note":"A cached result from epoch seven cannot approve the current admission.","values":{"n0":"miss","n1":"epoch 8","n2":"deny"},"active":["n2"]},
+  ]}
+/>
+
+## Practice
+
+Trace a mutable alias that changes between approval and launch. Choose a failure policy for unavailable evidence in a staging environment and justify it. The demo assumes a separate trusted verifier already authenticated evidence and models only the subsequent identity checks. It does not verify signatures.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Verified:
+    digest: str
+    builder: str
+    repo: str
+    revision: str
+
+def allow(actual_digest, expected_repo, expected_revision, builders, evidence):
+    return evidence is not None and (
+        evidence.digest == actual_digest
+        and evidence.builder in builders
+        and evidence.repo == expected_repo
+        and evidence.revision == expected_revision
+    )
+
+cache = {}
+evidence = Verified("digest-a", "builder-x", "example/course", "rev1")
+
+def decision(digest, epoch, trusted, proof):
+    key = (digest, epoch)
+    if key not in cache:
+        cache[key] = allow(digest, "example/course", "rev1", trusted, proof)
+    return cache[key]
+
+assert decision("digest-a", 7, {"builder-x"}, evidence)
+assert not decision("digest-b", 7, {"builder-x"}, evidence)
+assert not decision("digest-a", 8, {"builder-y"}, evidence)
+assert not allow("digest-a", "example/other", "rev1", {"builder-x"}, evidence)
+assert not allow("digest-a", "example/course", "rev2", {"builder-x"}, evidence)
+assert not allow("digest-a", "example/course", "rev1", {"builder-x"}, None)
+print("Verified digest binding, source constraints, and policy-epoch cache invalidation.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-an-artifact-provenance-gate" tags={["provenance","admission","builds"]} questions={[
+  {"type":"mcq","q":"Which identifier must the runtime receive after admission?","options":["The admitted immutable digest","Only the mutable tag","The builder display name"],"answer":0,"explain":"A tag can point elsewhere before launch."},
+  {"type":"mcq","q":"Which cached decision can survive a policy epoch change unchanged?","options":["None unless explicitly revalidated against the current policy","Every previously signed decision","Any decision with a stable tag"],"answer":0,"explain":"The new policy can revoke a previously allowed builder or source."},
+]} />
