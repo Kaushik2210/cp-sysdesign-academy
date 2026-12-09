@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 354 lessons there are 621 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 355 lessons there are 623 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 396 trackable steps and 6 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 397 trackable steps and 6 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -55,7 +55,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 20 Matching and assignment | Partial (5 lessons with runnable Python, practice prompts and quizzes, including minimum DAG path cover. One embedded judge problem for weighted assignment.) | 5 |
 | 21 Graphs II | Partial (5 lessons with runnable Python and animated walkthroughs: Euler paths, Floyd-Warshall with min-plus matrix powers, functional graphs with binary lifting, 0–1 BFS, directed minimum arborescences, dominators, and offline connectivity with rollback DSU, biconnected components, and Johnson’s all-pairs shortest paths, and bridge-tree failure queries) | 10 |
 | 22 Advanced trees | Complete for its planned scope (9 lessons: small-to-large merging, Mo's algorithm for arrays and trees, virtual trees, tree isomorphism with hashing, link-cut trees, Cartesian trees, Euler tour trees, and partially persistent union-find, with four embedded judge problems; no top trees) | 9 |
-| 23 Advanced strings | Partial (palindromic trees and occurrence propagation, persistent binary tries for range XOR, suffix trees from suffix arrays and LCP, longest common substring with generalized suffix arrays, FM-index backward search, Lyndon factorization, lexicographic substring selection, and minimum palindrome partitions with series links) | 8 |
+| 23 Advanced strings | Partial (palindromic trees and occurrence propagation, persistent binary tries for range XOR, suffix trees from suffix arrays and LCP, longest common substring with generalized suffix arrays, FM-index backward search, Lyndon factorization, lexicographic substring selection, minimum palindrome partitions with series links, and De Bruijn sequences) | 9 |
 | 24 Game theory and counting | Partial (Nim and Sprague–Grundy, inclusion–exclusion, matrix powers and GF(2), FFT and NTT, Burnside’s lemma and necklaces, Berlekamp–Massey recurrence recovery, Kitamasa evaluation, XOR linear bases, ranked subset convolution, and retrograde solving for games with cycles) | 10 |
 | 25 Computational geometry | Partial (Orientation and segment intersection, monotone-chain convex hull, orthogonal sweep line, closest pair, rotating calipers, convex polygon point queries, convex Minkowski sums, and minimum enclosing circles) | 8 |
 | 26 Contest strategy | Partial (virtual contests and time triage, upsolving, editorials and rating bands) | 2 |
