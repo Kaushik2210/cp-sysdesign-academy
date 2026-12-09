@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("334");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("335");
   });
 });
 
@@ -1899,6 +1899,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/trees/tarjan-offline-lca/", [
       ["Merge a completed child","Relabel the merged set"],
       ["Read the label at the cross-branch query","Answer the query"],
+    ], true],
+    ["/sd/platform-operations-case-studies/design-a-safe-backfill-service/", [
+      ["Stage a complete backfill before publication","Commit the new manifest"],
+      ["Resolve a live-writer conflict","Compare touched partitions"],
     ], true],
   ];
 

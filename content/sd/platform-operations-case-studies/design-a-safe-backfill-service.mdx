@@ -1,0 +1,120 @@
+---
+title: "Design a Safe Data Backfill Service"
+track: sd
+module: platform-operations-case-studies
+order: 9
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/case-studies-data-and-transactions/design-a-data-pipeline"]
+tags: ["data-backfill","snapshot","resource-isolation"]
+type: case-study
+furtherReading:
+  - title: "Apache Airflow backfill semantics"
+    url: https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/backfill.html
+---
+
+A bug misclassified 14 days of orders. You need to rebuild downstream partitions while the normal pipeline continues processing fresh orders. A safe backfill gives readers either a complete old view or a complete corrected view and keeps live traffic inside its resource budget.
+
+## Define the job and its budget
+
+A request declares target dataset, logical interval, transform revision, input snapshot, and idempotency key. Partition by logical date, with smaller shards for unusually large dates. Return a job ID plus a view of pending, staged, validated, and published partitions. Require authentication and authorization for starts and publication. Cancellation stops new work and prevents unpublished output from becoming visible.
+
+If the affected inputs total 21 TiB and the aggregate spare read bandwidth is 350 MiB/s, a full scan takes at least 17.5 hours. A 30-hour completion target leaves roughly 12.5 hours for compute, throttling, output writes, validation, and retries if their costs cannot overlap. Use queue age and live p95/p99 latency to adjust admission, and cap resources at the tenant as well as fleet level.
+
+| State | Identity and contents |
+| --- | --- |
+| Job | Dataset, interval, transform version, input snapshot, affected partitions, status. |
+| Task | Job ID, partition, attempt epoch, lease and immutable output reference. |
+| Candidate | Full proposed partition map or a delta from the base view, plus validation results. |
+| Published view | Version of the current immutable manifest and its dataset snapshot. |
+
+## Compute and stage
+
+<Diagram kind="mermaid" code={`flowchart LR
+  S[(Pinned source)] --> W[Budgeted workers]
+  W --> O[(Staged partitions)]
+  O --> V[Validate affected range]
+  V --> C[Manifest commit]
+  C --> R[Readers]
+  L[Live pipeline] --> C
+`} caption="Both writers meet at one conditional publication step. Readers load a single view at a time." />
+
+Read the same input snapshot across attempts. Write immutable task outputs and record completion with the current task epoch through a conditional update. This avoids a slow worker overwriting the selected result. Verify coverage, record counts, and domain invariants before switching the read pointer. Keep old manifests and outputs during a rollback window.
+
+<ConceptWalkthrough
+  title="Stage a complete backfill before publication"
+  nodes={[{"id":"n0","label":"Old view","x":24,"y":25},{"id":"n1","label":"Staged","x":50,"y":67},{"id":"n2","label":"Reader","x":76,"y":25}]}
+  frames={[
+    {"title":"Calculate in isolation","note":"A worker writes the first new partition under a staging reference.","values":{"n0":"Live","n1":"Partial","n2":"Old rev"},"active":["n1"]},
+    {"title":"Validate the affected range","note":"All required replacements exist and match the input snapshot.","values":{"n0":"Live","n1":"Checked","n2":"Old rev"},"active":["n1"]},
+    {"title":"Commit the new manifest","note":"A conditional pointer swap makes the complete correction visible.","values":{"n0":"Retained","n1":"Committed","n2":"New rev"},"active":["n2"]},
+  ]}
+/>
+
+## Reconcile with concurrent writers
+
+Start with the current base manifest. On publication, use compare-and-swap to require that it is still current. If the live pipeline published in the meantime, compare the touched partition revisions. Rebase disjoint staged changes onto the fresh manifest and validate the merged view. If both jobs touched the same partition, stop and recompute it using an agreed input high-water mark, or freeze writes for that partition and drain late events afterward. An unconditional pointer replacement could silently discard live data.
+
+<ConceptWalkthrough
+  title="Resolve a live-writer conflict"
+  nodes={[{"id":"n0","label":"Backfill","x":24,"y":25},{"id":"n1","label":"Live","x":50,"y":67},{"id":"n2","label":"Pointer","x":76,"y":25}]}
+  frames={[
+    {"title":"Both read the same base","note":"Two writers prepare changes independently from revision 8.","values":{"n0":"Base 8","n1":"Base 8","n2":"Rev 8"},"active":["n0","n1"]},
+    {"title":"Live publishes first","note":"The backfill's expected revision no longer matches.","values":{"n0":"Base 8","n1":"Commit","n2":"Rev 9"},"active":["n1","n2"]},
+    {"title":"Compare touched partitions","note":"Rebase disjoint changes and recompute overlapping changes.","values":{"n0":"Check keys","n1":"Kept","n2":"Rev 9"},"active":["n0","n2"]},
+  ]}
+/>
+
+<TradeOffs caption="How should the correction become visible?" rows={[
+  {option:"Publish partition by partition",pros:"Small commits and earlier partial results",cons:"Readers may see mixed transform versions",chooseWhen:"Partitions are independent and consumers tolerate a mixed view"},
+  {option:"Swap an immutable view",pros:"A reader can pin one consistent revision",cons:"Needs old and new storage during staging",chooseWhen:"Readers compare or join values across partitions"},
+  {option:"Rebuild in a maintenance window",pros:"Fewer writer conflicts",cons:"Limited availability and more downtime pressure",chooseWhen:"The affected dataset can safely pause publication"}
+]} />
+
+## Failure modes and interview prompt
+
+A slow snapshot read can cause a backfill to fall behind retention. Pin the source explicitly and quantify the cost of that pin. A worker may write the same bytes twice after a timeout. Keep duplicate output unreachable and collect it only after the job and any readers can no longer reference it. The wall-clock completion SLA should distinguish waiting for spare capacity from workers falling behind.
+
+A backfill corrects day 8 while a late order changes that same partition. Trace which revision the validator saw. Explain how publication avoids dropping the late order, and what must be rerun before readers see the verified correction.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Dataset:
+    def __init__(self):
+        self.version = 8
+        self.rows = {'day-8': 'original', 'day-9': 'original'}
+
+    def publish(self, expected, changes):
+        if expected != self.version:
+            return False
+        self.rows = {**self.rows, **changes}
+        self.version += 1
+        return True
+
+    def rebase(self, base, changes):
+        if any(self.rows.get(key) != base.get(key) for key in changes):
+            return None
+        return self.version, changes
+
+
+dataset = Dataset()
+base = dataset.rows.copy()
+changes = {'day-8': 'fixed'}
+assert dataset.publish(8, {'day-10': 'new'})
+assert not dataset.publish(8, changes)
+assert dataset.publish(*dataset.rebase(base, changes))
+assert dataset.rows == {'day-8': 'fixed', 'day-9': 'original', 'day-10': 'new'}
+base = dataset.rows.copy()
+assert dataset.publish(10, {'day-8': 'late order included'})
+assert dataset.rebase(base, {'day-8': 'another fix'}) is None
+assert dataset.rows['day-8'] == 'late order included'
+print('Rebased disjoint updates and blocked publication over an overlapping update.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-safe-backfill-service" tags={["data-backfill","snapshot","resource-isolation"]} questions={[
+  {"type":"mcq","q":"A live commit touched a disjoint partition. Which action preserves both changes?","options":["Rebase onto the live manifest and publish conditionally","Replace the latest pointer using the old manifest","Drop the live commit and rerun validation"],"answer":0,"explain":"A fresh manifest starts from the published state and includes the backfill's disjoint replacements."},
+  {"type":"mcq","q":"What must a retry preserve to recompute a partition consistently?","options":["The same input snapshot and transform revision","The original worker identity","The same network connection"],"answer":0,"explain":"Snapshot and transform identity pin the input and logic. The retry can run on another worker."},
+]} />
