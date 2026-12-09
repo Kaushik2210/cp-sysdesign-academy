@@ -1,0 +1,130 @@
+---
+title: "Merge Priority Queues with Leftist Heaps"
+track: cp
+module: heaps-and-ordered-sets
+order: 6
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/heaps-and-ordered-sets/heap-internals-and-k-way-merge"]
+tags: ["heap","meld","invariants"]
+type: lesson
+furtherReading:
+  - title: "University of Maryland lecture notes on heaps"
+    url: https://www.cs.umd.edu/class/fall2022/cmsc420-0201/Lects/lect05-heaps.pdf
+---
+
+Two components each keep a priority queue. When the components merge, you need to combine those queues and continue extracting their minimums. A leftist heap supports that merge directly.
+
+## Keep a short right spine
+
+A node's rank is one plus the smaller rank of its two children. An empty child has rank zero. Store the larger-rank child on the left. Then rank is exactly the number of nonempty nodes on the right spine. A tree of rank $r$ contains at least $2^r-1$ nodes: both children have rank at least $r-1$, and the bound follows by induction. The right spine is logarithmic even if the whole tree is deep.
+
+<ConceptWalkthrough
+  title="Use rank to bound the right spine"
+  nodes={[{"id":"n0","label":"Root","x":24,"y":25},{"id":"n1","label":"Left","x":50,"y":67},{"id":"n2","label":"Right","x":76,"y":25}]}
+  frames={[
+    {"title":"Start with child ranks","note":"The root sees a rank-2 left child and a rank-1 right child.","values":{"n0":"Rank ?","n1":"Rank 2","n2":"Rank 1"},"active":["n1","n2"]},
+    {"title":"Read the shorter side","note":"Leftist order makes the smaller child rank the right rank.","values":{"n0":"1 + 1","n1":"Rank 2","n2":"Rank 1"},"active":["n0","n2"]},
+    {"title":"Compute the parent rank","note":"The right spine contains the root and one more node.","values":{"n0":"Rank 2","n1":"Unchanged","n2":"Short"},"active":["n0"]},
+  ]}
+/>
+
+## Meld two roots
+
+If a heap is empty, return the other root. Otherwise keep the smaller key as root and recursively meld its right child with the other heap. Restore the rank order by swapping children if the left rank is smaller. Then recompute the root rank. The original left child and both inputs to the recursive call obey heap order. None of their keys can be smaller than the root we chose.
+
+<ConceptWalkthrough
+  title="Meld and repair child order"
+  nodes={[{"id":"n0","label":"Heap A","x":24,"y":25},{"id":"n1","label":"Heap B","x":50,"y":67},{"id":"n2","label":"Result","x":76,"y":25}]}
+  frames={[
+    {"title":"Compare roots","note":"Keep key 2 above key 5.","values":{"n0":"Key 2","n1":"Key 5","n2":"Pick 2"},"active":["n0","n2"]},
+    {"title":"Meld on the right","note":"Merge the old right child with the second heap.","values":{"n0":"Right","n1":"Key 5","n2":"Recur"},"active":["n0","n1"]},
+    {"title":"Restore leftist order","note":"If the new right rank is greater, swap the children.","values":{"n0":"Swap","n1":"Rank fix","n2":"Heap OK"},"active":["n2"]},
+  ]}
+/>
+
+Each descent advances along an original right spine, and repairs occur on return. The total time is $O(\log(n+m+1))$ for heaps of sizes $n$ and $m$. Insert by melding a singleton. Extract the minimum by melding the removed root's children. Each stored item needs constant metadata. The example consumes two disjoint heap roots at meld time. Reusing a consumed root as an independent queue can alias mutable nodes.
+
+## Practice
+
+1. Derive the rank of a chain where every node has only a left child.
+2. Explain why exchanging two child subtrees cannot violate key order at the parent.
+3. Use one heap per connected component and combine it after a union. Decide which DSU representative keeps the returned heap handle.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from random import Random
+
+
+class Node:
+    def __init__(self, key):
+        self.key = key
+        self.left = self.right = None
+        self.rank = 1
+
+
+def rank(node):
+    return node.rank if node else 0
+
+
+def meld(a, b):
+    if a is None or b is None:
+        return a if b is None else b
+    if b.key < a.key:
+        a, b = b, a
+    a.right = meld(a.right, b)
+    if rank(a.left) < rank(a.right):
+        a.left, a.right = a.right, a.left
+    a.rank = rank(a.right) + 1
+    return a
+
+
+def check(root):
+    stack = [root] if root else []
+    while stack:
+        node = stack.pop()
+        assert rank(node.left) >= rank(node.right)
+        assert node.rank == rank(node.right) + 1
+        for child in (node.left, node.right):
+            if child:
+                assert node.key <= child.key
+                stack.append(child)
+
+
+rng = Random(91)
+for _ in range(450):
+    heaps = [None] * 5
+    expected = [[] for _ in heaps]
+    for _ in range(75):
+        i, j = rng.sample(range(len(heaps)), 2)
+        action = rng.randrange(3)
+        if action == 0:
+            value = rng.randrange(-20, 21)
+            heaps[i] = meld(heaps[i], Node(value))
+            expected[i].append(value)
+        elif action == 1:
+            heaps[i], heaps[j] = meld(heaps[i], heaps[j]), None
+            expected[i].extend(expected[j])
+            expected[j] = []
+        elif expected[i]:
+            value = min(expected[i])
+            expected[i].remove(value)
+            node = heaps[i]
+            assert node.key == value
+            heaps[i] = meld(node.left, node.right)
+        check(heaps[i])
+    for heap, values in zip(heaps, expected):
+        for value in sorted(values):
+            assert heap.key == value
+            heap = meld(heap.left, heap.right)
+        assert heap is None
+print('Checked 33,750 mixed operations and final sorted drains.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-leftist-heaps" tags={["heap","meld","invariants"]} questions={[
+  {"type":"mcq","q":"Which spine does a leftist heap guarantee is short?","options":["The path following right children","The path following left children","Every path from the root"],"answer":0,"explain":"The rank decreases by one along each right edge. A large rank requires exponentially many nodes."},
+  {"type":"mcq","q":"What does a meld repair after the recursive call finishes?","options":["Child rank order and the root rank","The order of all keys within each subtree","The key stored at the root"],"answer":0,"explain":"The recursive call preserves heap order. Swapping children restores the leftist condition."},
+]} />
