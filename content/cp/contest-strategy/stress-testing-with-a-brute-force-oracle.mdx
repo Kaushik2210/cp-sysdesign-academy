@@ -1,0 +1,137 @@
+---
+title: "Stress Testing Against a Brute-Force Oracle"
+track: cp
+module: contest-strategy
+order: 3
+difficulty: medium
+estMinutes: 40
+prerequisites: ["cp/contest-strategy/virtual-contests-and-time-triage"]
+tags: [contest-strategy, stress-testing, debugging, testing]
+type: lesson
+furtherReading:
+  - title: "Python documentation: random, seeding and reproducible sequences"
+    url: https://docs.python.org/3/library/random.html
+  - title: "Codeforces Testlib: generators, checkers and validators"
+    url: https://github.com/MikeMirzayanov/testlib
+---
+
+## Replace staring with a counterexample
+
+When a solution gets Wrong Answer on test 7, re-reading the code is slow and unreliable. A stress test automates the search for a failing input: a generator produces small random cases, a slow but obviously correct oracle answers them, and a loop stops at the first disagreement. Small inputs matter because you can read the failure by hand.
+
+## The three parts
+
+1. **Oracle.** The simplest correct program, even if it is exponential. Correctness matters, speed does not. Write it from the statement, not by copying your candidate.
+2. **Generator.** Random cases within tiny limits, drawn from a seeded random source so a failure can be replayed. Bias it toward edges: equal values, minimum sizes, and values at the bounds.
+3. **Shrinker.** Take the failing case and repeatedly remove elements or lower values while the disagreement persists. A five-line counterexample points at the bug; a fifty-line one does not.
+
+## Example: a greedy that looks right
+
+Noor's solution to minimum-coin change takes the largest coin as many times as possible, then moves down. It passes the samples. The oracle is a plain dynamic program over amounts.
+
+<ConceptWalkthrough
+  title="Find, shrink and explain a failing case"
+  nodes={[
+    {id: "gen", label: "Generate", x: 16, y: 50},
+    {id: "run", label: "Compare", x: 50, y: 50},
+    {id: "min", label: "Shrink", x: 84, y: 50},
+  ]}
+  frames={[
+    {title: "Round 5 disagrees", note: "The generator proposes coins 1, 2, 6, 8 and target 21. The candidate answers 5 and the oracle answers 4.", active: ["gen", "run"], values: {gen: "seed 7", run: "5 vs 4", min: "wait"}},
+    {title: "Drop what is not needed", note: "Removing coins or lowering the target while the answers still differ leaves the small case 6, 8 with target 18.", active: ["run", "min"], values: {gen: "seed 7", run: "differs", min: "2 coins"}},
+    {title: "Read the cause", note: "Greedy takes 8, 8 and is stuck with 2, while three coins of 6 reach 18. Largest-first needs a coin system where it is provably optimal.", active: ["min"], values: {gen: "seed 7", run: "fixed?", min: "3 coins"}},
+  ]}
+/>
+
+## Run the loop
+
+The demo seeds the generator, so the same failing case appears every run. It also checks that the oracle agrees with itself, which would catch a harness bug. The outputs below are what the code prints; rounds and cases depend on the seed.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+
+def fast(coins, target):
+    """Candidate: greedy largest coin first (wrong for some coin sets)."""
+    count = 0
+    for c in sorted(coins, reverse=True):
+        count += target // c
+        target %= c
+    return count if target == 0 else -1
+
+
+def brute(coins, target):
+    """Oracle: exact minimum coins by dynamic programming."""
+    INF = float("inf")
+    best = [0] + [INF] * target
+    for amount in range(1, target + 1):
+        for c in coins:
+            if c <= amount and best[amount - c] + 1 < best[amount]:
+                best[amount] = best[amount - c] + 1
+    return -1 if best[target] == INF else best[target]
+
+
+def generate(rng, max_coins, max_value):
+    n = rng.randint(1, max_coins)
+    coins = sorted(rng.sample(range(1, max_value + 1), min(n, max_value)))
+    return coins, rng.randint(1, 3 * max_value)
+
+
+def shrink(case, still_fails):
+    """Greedy shrinking: drop coins, then lower the target, while it still fails."""
+    coins, target = case
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(coins)):
+            smaller = coins[:i] + coins[i + 1:]
+            if smaller and still_fails((smaller, target)):
+                coins, changed = smaller, True
+                break
+        while target > 1 and still_fails((coins, target - 1)):
+            target -= 1
+            changed = True
+    return coins, target
+
+
+def stress(fast_fn, brute_fn, seed, rounds, max_coins=4, max_value=9):
+    rng = random.Random(seed)
+
+    def fails(case):
+        return fast_fn(*case) != brute_fn(*case)
+
+    for round_no in range(1, rounds + 1):
+        case = generate(rng, max_coins, max_value)
+        if fails(case):
+            return round_no, case, shrink(case, fails)
+    return None
+
+
+found = stress(fast, brute, seed=7, rounds=200)
+assert found is not None
+round_no, original, small = found
+assert fast(*small) != brute(*small)
+assert len(small[0]) <= len(original[0]) and small[1] <= original[1]
+assert stress(brute, brute, seed=7, rounds=200) is None
+print("first failing round:", round_no)
+print("original case:", original, "fast", fast(*original), "brute", brute(*original))
+print("shrunk case:  ", small, "fast", fast(*small), "brute", brute(*small))
+`} />
+
+## Pitfalls
+
+- An oracle that shares code or an idea with the candidate shares its bug. Write it independently, and prefer brute force over a second clever method.
+- Generators with large limits find failures that are hard to read. Keep sizes tiny first and widen later; many bugs appear at three or four elements.
+- Unseeded randomness loses the failure. Print the seed, and always replay it after you change code.
+- A passing stress test shows no failure in the cases you generated. It does not prove correctness, and it does not cover large inputs, so also test time limits with a maximum case.
+
+## Practice
+
+1. Change the generator in the demo so coins can repeat, and describe what the oracle and the candidate each do with duplicates. Decide whether the input should be validated instead.
+2. Write a stress loop for a problem you solved recently: a brute-force oracle, a tiny generator, and a case printer. Record how many rounds it took to find a bug, or what you changed when it found none.
+
+## Quiz
+
+<Quiz id="cp-m26-stress-testing" tags={["contest-strategy", "stress-testing"]} questions={[
+  {type: "mcq", q: "Why should a stress-test oracle be written separately from the candidate?", options: ["It must run faster than the candidate", "A shared idea or code path can hide the same bug in both programs", "Contest rules require two programs"], answer: 1, explain: "If both programs make the same mistake they agree, and the loop reports no failure."},
+  {type: "mcq", q: "After 1000 random rounds with no disagreement, what can you conclude?", options: ["The candidate is correct", "No failure appeared in those generated cases", "The oracle is correct"], answer: 1, explain: "Testing samples the input space. It cannot prove correctness, and it says nothing about large inputs or time limits."},
+]} />
