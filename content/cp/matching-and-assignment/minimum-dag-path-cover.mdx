@@ -1,0 +1,142 @@
+---
+title: "Minimum Vertex-Disjoint Path Cover in a DAG"
+track: cp
+module: matching-and-assignment
+order: 5
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/matching-and-assignment/bipartite-matching","cp/graphs/topological-sort"]
+tags: ["bipartite-matching","dag","path-cover"]
+type: lesson
+furtherReading:
+  - title: "University of Texas at Austin notes on bipartite matching and path cover"
+    url: https://www.cs.utexas.edu/~ecprice/courses/331/sp24/notes/bipartite.pdf
+---
+
+You want to visit every vertex of a directed acyclic graph using as few directed paths as possible, with every vertex appearing exactly once. Think of a schedule in which each task can have one immediate predecessor and one immediate successor.
+
+## Split each vertex into two roles
+
+Create one left copy for a vertex's outgoing choice and one right copy for its incoming choice. For every input edge U → V, add a bipartite edge from U's outgoing copy to V's incoming copy. Choosing a matching edge connects U directly to V in the original graph. A matching enforces at most one selected outgoing and at most one selected incoming edge per vertex. Using different copies lets an internal path vertex have both.
+
+<ConceptWalkthrough
+  title="Split each edge into an outgoing and incoming choice"
+  nodes={[{"id":"n0","label":"Slot out","x":24,"y":25},{"id":"n1","label":"DAG edge","x":50,"y":67},{"id":"n2","label":"Slot in","x":76,"y":25}]}
+  frames={[
+    {"title":"Read the allowed transition","note":"A can directly precede B.","values":{"n0":"Out A","n1":"A → B","n2":"In B"},"active":["n1"]},
+    {"title":"Select the matching edge","note":"This uses A's outgoing slot and B's incoming slot.","values":{"n0":"Used","n1":"Chosen","n2":"Used"},"active":["n0","n2"]},
+    {"title":"Keep the other slots separate","note":"A may still have a predecessor and B may still have a successor.","values":{"n0":"In A","n1":"Separate","n2":"Out B"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Convert a maximum matching back to paths
+
+Any path cover produces a matching by selecting its immediate successor edges. Conversely, a matching gives selected edges with indegree and outdegree at most one. Since the original graph is acyclic, these components are paths, including singleton vertices. Every selected edge reduces the number of paths by one, so a maximum matching of size $m_\star$ yields exactly $n-m_\star$ paths.
+
+Start at the vertices whose incoming copies are unmatched, then follow selected outgoing edges. If you add transitive reachability edges instead of actual edges, you are solving a different problem: replacing those edges by paths can reuse a vertex that already belongs to another path.
+
+<ConceptWalkthrough
+  title="Reconstruct paths from unmatched starts"
+  nodes={[{"id":"n0","label":"Starts","x":24,"y":25},{"id":"n1","label":"Matches","x":50,"y":67},{"id":"n2","label":"Cover","x":76,"y":25}]}
+  frames={[
+    {"title":"Find unmatched incoming copies","note":"A and B have no incoming edges in this chosen matching.","values":{"n0":"A, B","n1":"A→C, B→D","n2":"Pending"},"active":["n0"]},
+    {"title":"Follow each matched successor","note":"The chosen edges lead to distinct terminal vertices.","values":{"n0":"A, B","n1":"C, D","n2":"Walk"},"active":["n1"]},
+    {"title":"Count the paths","note":"Four vertices joined by two selected edges form two paths.","values":{"n0":"Two","n1":"Two edges","n2":"Two paths"},"active":["n2"]},
+  ]}
+/>
+
+## Worked example and complexity
+
+Take edges A → B, A → C, and B → D. One maximum matching chooses A's outgoing copy with C's incoming copy, and B's outgoing copy with D's incoming copy. The paths A → C and B → D cover all four vertices. A cover using A → B → D plus singleton C is equally good. One path is impossible because C and D both have no outgoing edges.
+
+The simple augmenting-path solver takes $O(nm+n)$ time and $O(n+m)$ space for $n$ vertices and $m$ original edges, assuming a visited stamp instead of clearing the visited array on every attempt. Hopcroft–Karp gives $O(n+m\sqrt n)$ time. The example uses recursive alternating search for small inputs. Very deep searches need an iterative search or a safe recursion strategy in Python.
+
+## Practice
+
+1. Show how a directed 3-cycle can produce a matching of size 3 even though zero paths cannot cover its vertices. Which proof step required a DAG?
+2. Add isolated vertices and verify each becomes its own path.
+3. Give every possible join a transition cost. Explain how a min-cost maximum matching can minimize join cost among all covers with the fewest paths.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from functools import lru_cache
+from random import Random
+
+
+def cover(graph):
+    n = len(graph)
+    incoming = [-1] * n
+    seen = [-1] * n
+
+    def augment(u, attempt):
+        for v in graph[u]:
+            if seen[v] == attempt:
+                continue
+            seen[v] = attempt
+            if incoming[v] == -1 or augment(incoming[v], attempt):
+                incoming[v] = u
+                return True
+        return False
+
+    for u in range(n):
+        augment(u, u)
+    following = [-1] * n
+    for v, u in enumerate(incoming):
+        if u != -1:
+            following[u] = v
+    paths = []
+    for start in range(n):
+        if incoming[start] != -1:
+            continue
+        path = []
+        while start != -1:
+            path.append(start)
+            start = following[start]
+        paths.append(path)
+    return paths
+
+
+def brute(graph):
+    n = len(graph)
+    valid = []
+
+    def walk(v, mask):
+        mask |= 1 << v
+        valid.append(mask)
+        for u in graph[v]:
+            walk(u, mask)
+
+    for v in range(n):
+        walk(v, 0)
+
+    @lru_cache(None)
+    def dp(remaining):
+        if not remaining:
+            return 0
+        first = remaining & -remaining
+        return 1 + min(dp(remaining ^ path)
+                       for path in valid if path & first and path & remaining == path)
+
+    return dp((1 << n) - 1)
+
+
+assert len(cover([[1, 2], [3], [], []])) == 2
+rng = Random(11)
+for _ in range(650):
+    n = rng.randrange(0, 9)
+    graph = [[v for v in range(u + 1, n) if rng.randrange(3) == 0] for u in range(n)]
+    paths = cover(graph)
+    assert sorted(v for path in paths for v in path) == list(range(n))
+    for path in paths:
+        assert all(v in graph[u] for u, v in zip(path, path[1:]))
+    assert len(paths) == brute(graph)
+print('Verified exact path reconstruction and optimality for 650 DAGs.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-minimum-dag-path-cover" tags={["bipartite-matching","dag","path-cover"]} questions={[
+  {"type":"mcq","q":"Why use separate incoming and outgoing copies of each vertex?","options":["A vertex may have one predecessor and one successor in the cover","Every original vertex appears twice in each output path","Maximum matchings require two copies of every matched edge"],"answer":0,"explain":"The two matching constraints control separate roles. An internal path vertex can use both slots."},
+  {"type":"mcq","q":"What guarantees the selected edges do not form cycles?","options":["The original graph is a DAG","The selected edges came from a maximum matching","Each vertex has at most one incoming edge"],"answer":0,"explain":"Degree bounds alone allow cycles. A selected cycle would also be a cycle in the original graph."},
+]} />
