@@ -1,134 +1,124 @@
 ---
-title: "Design a Durable Workflow Engine"
+title: "Deploy New Versions of Long-Running Workflows"
 track: sd
 module: platform-operations-case-studies
 order: 7
 difficulty: hard
 estMinutes: 30
-prerequisites: ["sd/case-studies-data-and-transactions/design-a-distributed-job-scheduler"]
-tags: ["workflows","replay","idempotency"]
+prerequisites: ["sd/data-serving-case-studies/design-durable-workflow-orchestration"]
+tags: ["workflows","replay","versioning"]
 type: case-study
 furtherReading:
-  - title: "Temporal documentation on event history"
-    url: https://docs.temporal.io/encyclopedia/event-history
+  - title: "Temporal Python SDK workflow versioning"
+    url: https://docs.temporal.io/develop/python/workflows/versioning
 ---
 
-A refund can wait hours for approval, survive deployments, and retry a vendor request after a timeout. The workflow engine owns the durable record of intent, approvals, timers, and results. Workers reconstruct the next action from that record.
+A refund workflow originally scheduled a receipt directly after the refund. A new requirement adds a policy review between those two activities. Some workflows have already recorded the receipt schedule, and some are waiting for approval. Design a rollout where both can finish while new workflows adopt the review.
 
-## Requirements and scale
+## Requirements, state, and capacity
 
-Start one refund workflow per request ID, expose its state, accept an operator approval, and continue after losing a worker. Require one refund effect per order in the payment provider. Assume 100 new workflows per second and 12 persisted events per workflow on average. That is about 1,200 events per second long-term. At 500 bytes per event that is roughly 52 GB per day before indexes and replication. Approval bursts determine peak throughput independently of arrival rate.
+The new workflow always reviews before sending a receipt. Existing workflows must replay against their original command order. Activity results come from history on replay. Pending activities can still retry, so keep stable operation keys across worker failures and versions.
 
-| API | Contract |
+Suppose 2% of 500,000 active runs still use version 1. If each of those runs receives a signal once per hour, the old worker pool receives about 2.8 signal-driven tasks per second on average. Keep enough old capacity for correlated signals and timer wakes. Track the age and next timer of the oldest pinned run before setting a retirement date.
+
+| Operation | Required behavior |
 | --- | --- |
-| `POST /workflows` | An idempotency key binds a request to one workflow ID. Reusing the key with a different payload returns a conflict. |
-| `POST /workflows/{id}/signals` | Record the approval once per signal ID. |
-| `GET /workflows/{id}` | Return current state and the latest applied sequence number. |
+| Start a workflow | Persist its definition version atomically with the start event. |
+| Signal a workflow | Deduplicate by signal ID and append to the existing run regardless of which version is the current default. |
+| Dispatch a task | Route the run ID and history sequence to a compatible worker. |
+| Change the default version | Affect new starts. Keep existing version routes available. |
 
-Keep a workflow header keyed by ID and a history table keyed by workflow ID and increasing sequence number. Store event type, payload, timestamp, and definition version. Keep dispatch entries in an outbox written in the same transaction as the events that create them.
+Each run stores its version, state, and last sequence. History stores ordered decisions and results keyed by run ID and sequence. Task dispatch carries the expected sequence. Reject stale completions with a sequence check so two workers cannot append conflicting next commands.
 
-## Replay rebuilds state
+## Catch command drift before deployment
 
 <Diagram kind="mermaid" code={`flowchart LR
-  C[Client] --> E[Workflow service]
-  E <--> H[(History and outbox)]
-  H --> Q[Task queue]
-  Q --> W[Worker]
-  W --> E
-  W --> P[Payment provider]
-`} caption="The workflow service serializes history writes. Activity workers call providers using stable operation keys." />
+  A[Workflow API] --> H[(Versioned history)]
+  H --> R[Task router]
+  R --> V1[Version 1 workers]
+  R --> V2[Version 2 workers]
+  H --> T[Replay fixtures]
+  T --> G[Deployment gate]
+`} caption="Pinning controls live routing. Replay tests independently check whether a candidate understands histories it may receive." />
 
-The workflow decision reads recorded history. A completed activity supplies its recorded result during replay. Represent time as a timer that emits a fired event. Read fresh network or database data inside an activity and record the result needed for later decisions. Append the next events and outbox entries only if the history sequence still matches the worker's expected version. A stale worker then reloads instead of overwriting a newer decision.
+Keep a replay fixture containing a run with a scheduled receipt and one interrupted between the refund and receipt. A candidate that unconditionally schedules a review where the history expects a receipt fails before it can run side effects. Include timers, retries, cancellations, and dormant workflows in the fixture corpus. Redact sensitive payloads while preserving structure and relevant branch values.
 
 <ConceptWalkthrough
-  title="Replay a refund decision"
-  nodes={[{"id":"n0","label":"Worker","x":24,"y":25},{"id":"n1","label":"Log","x":50,"y":67},{"id":"n2","label":"Next","x":76,"y":25}]}
+  title="Spot a replay mismatch"
+  nodes={[{"id":"n0","label":"History","x":24,"y":25},{"id":"n1","label":"Worker","x":50,"y":67},{"id":"n2","label":"Result","x":76,"y":25}]}
   frames={[
-    {"title":"Read the past","note":"A replacement loads the start and approval events.","values":{"n0":"Restart","n1":"Approved","n2":"Pending"},"active":["n0","n1"]},
-    {"title":"Match the intent","note":"The recorded schedule keeps the same operation key.","values":{"n0":"Replay","n1":"Scheduled","n2":"Same key"},"active":["n1"]},
-    {"title":"Resume after replay","note":"The workflow waits for the outstanding activity result.","values":{"n0":"Ready","n1":"Intact","n2":"Wait"},"active":["n2"]},
+    {"title":"Record the original order","note":"Version 1 scheduled a receipt after the refund.","values":{"n0":"Refund","n1":"V1","n2":"Receipt"},"active":["n0","n2"]},
+    {"title":"Try the new code","note":"Version 2 schedules a review in that position.","values":{"n0":"Receipt","n1":"V2","n2":"Review"},"active":["n1","n2"]},
+    {"title":"Reject command drift","note":"The replay gate compares the command names and stops.","values":{"n0":"Receipt","n1":"V2","n2":"Mismatch"},"active":["n2"]},
   ]}
 />
 
-## Recover after the provider commits
-
-If the provider commits before a crash hides its response, the workflow sees an outstanding attempt. Retry with the same operation key. The provider must bind that key to the same request parameters and response atomically with the refund. If the provider has no durable deduplication API, stop automatic retry after an ambiguous outcome and reconcile using the provider's records. A local database transaction cannot include an independent payment provider.
+## Choose a deployment strategy
 
 <ConceptWalkthrough
-  title="Retry after a lost refund response"
-  nodes={[{"id":"n0","label":"Worker","x":24,"y":25},{"id":"n1","label":"Provider","x":50,"y":67},{"id":"n2","label":"Log","x":76,"y":25}]}
+  title="Route old and new runs"
+  nodes={[{"id":"n0","label":"Old run","x":24,"y":25},{"id":"n1","label":"Router","x":50,"y":67},{"id":"n2","label":"New run","x":76,"y":25}]}
   frames={[
-    {"title":"Provider commits","note":"The first attempt succeeds, then the response is lost.","values":{"n0":"Crash","n1":"Refunded","n2":"Pending"},"active":["n1"]},
-    {"title":"Retry the same key","note":"The provider retrieves the original stored result.","values":{"n0":"Retry","n1":"Same key","n2":"Pending"},"active":["n0","n1"]},
-    {"title":"Persist the result","note":"The workflow records completion and later replay uses it.","values":{"n0":"Done","n1":"One refund","n2":"Complete"},"active":["n2"]},
+    {"title":"Pin an existing run","note":"The first start persisted version 1.","values":{"n0":"V1","n1":"V1","n2":"Pending"},"active":["n0"]},
+    {"title":"Change the default","note":"Only a new start receives version 2.","values":{"n0":"V1","n1":"V2","n2":"V2"},"active":["n1","n2"]},
+    {"title":"Replay both safely","note":"The router reads each run version before dispatch.","values":{"n0":"Receipt","n1":"Pinned","n2":"Review"},"active":["n0","n1","n2"]},
   ]}
 />
 
-<TradeOffs caption="Choose an execution model" rows={[
-  {option:"Event history with replay",pros:"Recover decisions and audit each transition",cons:"Replay cost grows with history, and code changes need compatibility",chooseWhen:"Long-running flows need detailed recovery"},
-  {option:"Persisted state machine",pros:"Small reads and explicit migrations",cons:"Debugging may require a separate audit trail",chooseWhen:"A small, stable transition graph fits in a durable row"}
+<TradeOffs caption="How to evolve the command sequence" rows={[
+  {option:"Pin each run to a worker version",pros:"Clear compatibility boundary",cons:"Old worker versions need capacity for long-lived runs",chooseWhen:"A change alters substantial orchestration logic"},
+  {option:"Record a version decision at a patch point",pros:"One worker release can handle old and new histories",cons:"Compatibility branches accumulate and need replay coverage",chooseWhen:"A local change can be isolated at a stable decision point"},
+  {option:"Start a new run at a migration checkpoint",pros:"The new run can carry a smaller, explicit state",cons:"Signals, timers, and outstanding work need a handoff protocol",chooseWhen:"A safe checkpoint exists and old workers must retire"}
 ]} />
 
-## Failure modes and interview prompt
+A patch marker has a stable ID and an ordered position in history. At replay the worker follows the recorded choice where present and preserves the old branch for histories that previously passed that point. A live feature flag can select the default for fresh starts. Reading a mutable flag to reconstruct a past command choice makes replay depend on deployment timing.
 
-A new deployment that changes the command sequence may fail when it replays an old history. Pin definitions by version or record a migration decision in history before taking a new branch. Test old histories against the new worker before deployment. Monitor schedule-to-start latency, failed replays, pending signals, and activity retries. Large histories can start a continuation with explicit carried state and a link to the previous run.
+## Rollback and interview prompt
 
-How would you support a 30-day approval window? Explain how approval and expiry race, which event wins, and what a client sees if it tries to approve a terminal workflow. Define an ordering rule based on the committed history and enforce it with an expected sequence check.
+Set the start default back to version 1 if the version-2 canary is unhealthy. Continue serving already-started version-2 runs with compatible workers. Pause or explicitly migrate affected runs if the version-2 worker itself is unsafe. Alert on routing failures, nondeterministic replay, and the oldest job stuck on a worker version.
+
+An old run is waiting for an approval signal as you migrate it. Where is the signal committed during handoff? Explain how you would atomically select an owner or forward signals by stable ID. Preserve a timer's original deadline and every outstanding activity key.
 
 ## Run and verify
 
 <CodeRunner language="python" code={`
-def decide(history):
-    if history[-1] == 'refund-recorded':
-        return 'complete'
-    if 'approved' not in history:
-        return 'wait-approval'
-    if 'refund-scheduled' in history:
-        return 'wait-result'
-    return 'schedule-refund'
+COMMANDS = {
+    1: ('refund', 'receipt'),
+    2: ('refund', 'review', 'receipt'),
+}
 
 
-class Provider:
-    def __init__(self):
-        self.results = {}
-        self.total = 0
-
-    def refund(self, key, amount):
-        if key in self.results:
-            previous_amount, result = self.results[key]
-            if previous_amount != amount:
-                raise ValueError('operation parameters changed')
-            return result
-        self.total += amount
-        result = 'refund-' + str(len(self.results) + 1)
-        self.results[key] = (amount, result)
-        return result
+def replay(history, version):
+    commands = COMMANDS[version]
+    recorded = tuple(history)
+    if recorded != commands[:len(recorded)]:
+        raise ValueError('command history drift')
+    return commands[len(recorded):]
 
 
-assert decide(['started']) == 'wait-approval'
-assert decide(['started', 'approved']) == 'schedule-refund'
-history = ['started', 'approved', 'refund-scheduled']
-provider = Provider()
-first = provider.refund('workflow-42:refund-1', 900)
-# Crash leaves the schedule in history, but no recorded result.
-assert decide(list(history)) == 'wait-result'
-retry = provider.refund('workflow-42:refund-1', 900)
-assert retry == first and provider.total == 900
+old_run = {'version': 1, 'history': ['refund', 'receipt']}
+new_run = {'version': 2, 'history': ['refund', 'review']}
 try:
-    provider.refund('workflow-42:refund-1', 901)
+    replay(old_run['history'], 2)
 except ValueError:
     pass
 else:
-    raise AssertionError('expected a conflict')
-history.append('refund-recorded')
-assert decide(list(history)) == 'complete'
-assert provider.total == 900
-print('Replay resumed the same refund and charged the ledger once.')
+    raise AssertionError('expected a replay mismatch')
+
+for run, remaining in [(old_run, ()), (new_run, ('receipt',))]:
+    assert replay(run['history'], run['version']) == remaining
+
+start_default = 1  # Roll back routing for fresh runs only.
+assert replay([], start_default) == ('refund', 'receipt')
+assert replay(new_run['history'], new_run['version']) == ('receipt',)
+assert replay(['refund'], 1) == ('receipt',)
+assert replay(['refund'], 2) == ('review', 'receipt')
+print('Caught command drift and checked pinned replay before and after rollback.')
 `} />
 
 ## Quiz
 
-<Quiz id="sd-design-a-durable-workflow-engine" tags={["workflows","replay","idempotency"]} questions={[
-  {"type":"mcq","q":"Why should workflow decisions read timers from history?","options":["A replay needs the same ordering of recorded events","The worker process stays alive until the timer fires","Timer IDs make the provider exactly once"],"answer":0,"explain":"A restarted worker reads the timer result from the shared record, even if its current clock shows a different time."},
-  {"type":"mcq","q":"A refund times out after the provider may have committed. What keeps the retry safe?","options":["Reuse the same operation key with the same refund parameters","Generate a new key for each attempt","Replay directly against the payment API"],"answer":0,"explain":"The provider can return its original refund result when it binds the effect and the key atomically."},
+<Quiz id="sd-design-a-durable-workflow-engine" tags={["workflows","replay","versioning"]} questions={[
+  {"type":"mcq","q":"A history already scheduled a receipt where the new worker expects a review. What should a replay test report?","options":["A command mismatch","A transient provider outage","A successful migration"],"answer":0,"explain":"The recorded command order and the candidate command order disagree."},
+  {"type":"mcq","q":"What should changing the default to version 1 do to existing version-2 runs?","options":["Keep routing them to compatible version-2 workers","Move them straight to version 1","Clear their pending timers"],"answer":0,"explain":"The default controls fresh starts. Active runs keep their persisted version until a compatible handoff."},
 ]} />

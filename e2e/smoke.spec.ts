@@ -1869,8 +1869,8 @@ test.describe("concept walkthroughs at phone width", () => {
       ["Restart the sweep between rounds","Replay to each new midpoint"],
     ], true],
     ["/sd/platform-operations-case-studies/design-a-durable-workflow-engine/", [
-      ["Replay a refund decision","Resume after replay"],
-      ["Retry after a lost refund response","Persist the result"],
+      ["Spot a replay mismatch","Reject command drift"],
+      ["Route old and new runs","Replay both safely"],
     ], true],
     ["/cp/sorting-and-searching/offline-dominance-counting/", [
       ["Sweep the first coordinate","Ask the height prefix"],
