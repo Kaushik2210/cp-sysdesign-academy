@@ -1567,7 +1567,7 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/contest-strategy/upsolving-editorials-and-rating-bands/", [
       ["A contest miss becomes a scheduled retry", "Retrieve the idea without notes"],
     ], true],
-    ["/cp/contest-strategy/stress-testing-with-a-brute-force-oracle/", [
+    ["/cp/contest-strategy/shrinking-failing-cases/", [
       ["Find, shrink and explain a failing case", "Read the cause"],
     ], true],
     ["/cp/range-queries/persistent-segment-trees/", [

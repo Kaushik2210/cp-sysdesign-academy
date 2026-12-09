@@ -58,7 +58,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 23 Advanced strings | Partial (palindromic trees and occurrence propagation, persistent binary tries for range XOR, suffix trees from suffix arrays and LCP, longest common substring with generalized suffix arrays, FM-index backward search, Lyndon factorization, lexicographic substring selection, minimum palindrome partitions with series links, De Bruijn sequences, and minimum cyclic rotation) | 10 |
 | 24 Game theory and counting | Partial (Nim and Spragueâ€“Grundy, inclusionâ€“exclusion, matrix powers and GF(2), FFT and NTT, Burnsideâ€™s lemma and necklaces, Berlekampâ€“Massey recurrence recovery, Kitamasa evaluation, XOR linear bases, ranked subset convolution, and retrograde solving for games with cycles) | 10 |
 | 25 Computational geometry | Partial (Orientation and segment intersection, monotone-chain convex hull, orthogonal sweep line, closest pair, rotating calipers, convex polygon point queries, convex Minkowski sums, minimum enclosing circles, lattice-point counting with Pickâ€™s theorem, and rectangle union area) | 10 |
-| 26 Contest strategy | Partial (virtual contests and time triage, upsolving, editorials and rating bands, stress testing against a brute-force oracle) | 3 |
+| 26 Contest strategy | Partial (virtual contests and time triage, upsolving, editorials and rating bands, shrinking failing stress cases) | 3 |
 
 ## Track 2: System Design
 
