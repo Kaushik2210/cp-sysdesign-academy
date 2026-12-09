@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("356");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("357");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 179 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 180 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1987,6 +1987,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/realtime-and-cache-case-studies/design-live-spectator-fanout/", [
       ["Coalesce snapshots for one slow viewer","Send the freshest frame"],
       ["Resume from the last applied score event","Advance after application"],
+    ], true],
+    ["/cp/advanced-strings/minimum-cyclic-rotation/", [
+      ["Skip a block after the first mismatch","Discard two starts"],
+      ["Handle two equal rotations","Choose a minimum representation"],
     ], true],
   ];
 
