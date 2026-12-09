@@ -1,0 +1,136 @@
+---
+title: "Design an Online Database Shard Split"
+track: sd
+module: regional-reliability-case-studies
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/regional-reliability-case-studies/design-a-multi-region-write-failover","sd/data-serving-case-studies/design-a-change-data-capture-pipeline"]
+tags: ["resharding","change-data-capture","fencing"]
+type: case-study
+furtherReading:
+  - title: "Vitess reshard workflow and cutover documentation"
+    url: https://vitess.io/docs/23.0/reference/vreplication/reshard/
+---
+
+A shard that serves half the keyspace has become too large. Split it into two ranges while the application continues serving most traffic. The hard part is preserving every acknowledged mutation while routers, the source, and the destinations move through different phases.
+
+## Requirements and capacity
+
+Support point reads and writes for partition-keyed records, retain idempotency histories, and avoid two simultaneous writers for a key. During cutover, use a bounded write pause with explicit retries. If the application needs transactions that cross the new boundary, define a distributed transaction mechanism or first move the boundary to preserve transaction groups.
+
+Suppose a source range stores 6 TiB and the copy can use only 300 MiB/s of spare IO. The initial scan takes at least 5.83 hours before verification and catch-up. At 3,000 mutations/s and 1 KiB per change, the source creates about 3.1 MB/s of change data. Reserve log retention past the longest copy plus failure and retry time. Stream as the copy runs when possible to reduce the tail at cutover.
+
+| Record | Required fields |
+| --- | --- |
+| Migration plan | Source shard, disjoint target ranges, operation ID, expected routing version. |
+| Copy checkpoint | Snapshot position, per-range cursor, checksums, bytes, and retry generation. |
+| Change progress | Per-target last contiguous applied source position, including deletions. |
+| Routing record | Range owner, epoch, and barrier position for the active plan. |
+
+## Copy a snapshot, then catch up
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Clients] --> R[Router]
+  R --> S[(Source owner)]
+  S --> B[Snapshot and log]
+  B --> A[(Target A)]
+  B --> D[(Target B)]
+  P[Migration controller] --> R
+  P --> S
+`} caption="Destinations prepare complete copies before the router changes write ownership." />
+
+Copy records at a durable snapshot position. Replay later source mutations to the correct destination by key. Apply inserts, updates, tombstones, and idempotency history consistently. Preserve ordering where required, and do not let a slow snapshot row overwrite a newer change. Validate range coverage, sample or hash data, and repeat validation at a stable watermark. Any read switched early needs a consistency story for requests that carry a version floor.
+
+<ConceptWalkthrough
+  title="Catch up two new shard ranges"
+  nodes={[{"id":"n0","label":"Source","x":24,"y":25},{"id":"n1","label":"Copy","x":50,"y":67},{"id":"n2","label":"Targets","x":76,"y":25}]}
+  frames={[
+    {"title":"Pin a snapshot","note":"The source stays the writer while destinations copy a known view.","values":{"n0":"Writer","n1":"At 100","n2":"Copying"},"active":["n0","n1"]},
+    {"title":"Replay changes after the snapshot","note":"Both targets consume the log and apply records in their own ranges.","values":{"n0":"Writes","n1":"Replay","n2":"Catching"},"active":["n1","n2"]},
+    {"title":"Verify both targets","note":"Each target shows its processed watermark.","values":{"n0":"Writer","n1":"Checked","n2":"Near tail"},"active":["n2"]},
+  ]}
+/>
+
+## Fence, catch the tail, and publish
+
+Stop source writes and capture the final acknowledged source barrier. Wait for both targets to apply through it, counting filtered events as consumed after processing them. Only then publish a new routing epoch that maps each range to its destination. Target writes require the new epoch. A stale router receives a retryable error from the fenced owner and refreshes its routing view.
+
+<ConceptWalkthrough
+  title="Publish ownership only after both targets catch up"
+  nodes={[{"id":"n0","label":"Source","x":24,"y":25},{"id":"n1","label":"Barrier","x":50,"y":67},{"id":"n2","label":"Targets","x":76,"y":25}]}
+  frames={[
+    {"title":"Stop old writes","note":"Fence the source and record the last acknowledged position.","values":{"n0":"Fenced","n1":"Pos 105","n2":"Behind"},"active":["n0","n1"]},
+    {"title":"Wait for both streams","note":"One range has not processed the full source tail.","values":{"n0":"Fenced","n1":"Pos 105","n2":"Wait"},"active":["n1","n2"]},
+    {"title":"Switch to the next epoch","note":"Once both have reached 105, new routing points to the targets.","values":{"n0":"Retired","n1":"Epoch 8","n2":"Writers"},"active":["n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Choose a cutover strategy" rows={[
+  {option:"Snapshot plus change replay and a short fence",pros:"One authoritative writer per key",cons:"A brief write interruption and dependence on log retention",chooseWhen:"A bounded retry window is acceptable"},
+  {option:"Application dual writes",pros:"May reduce routing interruption under a designed protocol",cons:"Partial failures, ordering, and conflict resolution are substantially harder",chooseWhen:"The writes are already idempotent and convergence rules are explicit"},
+  {option:"Offline maintenance window",pros:"Simpler data and ownership reasoning",cons:"Write downtime may last through the full transfer",chooseWhen:"Data size and availability requirements permit a pause"}
+]} />
+
+## Failure modes and interview prompt
+
+After target writes begin, pointing routing back to the stale source loses those writes. Either prepare reverse replication with an explicit reverse cutover barrier or continue forward and recover the target side. If the initial cutover is still paused and the targets have accepted no writes, safely allow old ownership to resume with a fresh, authoritative epoch and retry the migration later.
+
+At the fence, target A has applied source position 105 and target B has applied 103. The barrier is 105. Two of the remaining events modify only A's keys. Explain how B can still advance its processed position after seeing those events, and why the controller cannot assume it is caught up from A's report alone.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Migration:
+    def __init__(self):
+        self.epoch = 7
+        self.source_writes = True
+        self.source_position = 100
+        self.applied = [100, 100]
+        self.barrier = None
+
+    def write_source(self, epoch):
+        if not self.source_writes or epoch != self.epoch:
+            return False
+        self.source_position += 1
+        return True
+
+    def fence(self):
+        self.source_writes = False
+        self.barrier = self.source_position
+
+    def apply(self, target, position):
+        assert position == self.applied[target] + 1
+        assert position <= self.source_position
+        self.applied[target] = position
+
+    def publish(self):
+        if self.barrier is None or min(self.applied) < self.barrier:
+            return False
+        self.epoch += 1
+        self.barrier = None
+        return True
+
+
+split = Migration()
+assert split.write_source(7)
+assert split.write_source(7)
+split.fence()
+assert not split.write_source(7)
+split.apply(0, 101)
+split.apply(0, 102)
+split.apply(1, 101)
+assert not split.publish()
+split.apply(1, 102)
+assert split.publish()
+assert split.epoch == 8 and not split.write_source(7)
+assert not split.publish()
+print('Blocked cutover until both targets reached the fenced source barrier.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-an-online-shard-split" tags={["resharding","change-data-capture","fencing"]} questions={[
+  {"type":"mcq","q":"When can the controller safely publish the new shard owners?","options":["After fencing old writes and verifying both target streams reached the final barrier","Immediately after the first snapshot row is copied","When either target applies the latest event"],"answer":0,"explain":"Both ranges need every acknowledged mutation through the cutover point before accepting writes."},
+  {"type":"mcq","q":"Why can a target advance its processed watermark for a source event in the other range?","options":["It inspected the event and proved it has no local change to apply","It can infer the event content from the other target's timestamp","It can safely delete the corresponding key in its own range"],"answer":0,"explain":"A contiguous processed watermark includes skipped records after determining they do not affect this target."},
+]} />

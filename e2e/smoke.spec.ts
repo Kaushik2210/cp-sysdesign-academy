@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("348");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("349");
   });
 });
 
@@ -1955,6 +1955,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/trees/kruskal-reconstruction-tree/", [
       ["Record a component merge with a new parent","Record the reconstruction node"],
       ["Read the first threshold through LCA","Return the recorded weight"],
+    ], true],
+    ["/sd/regional-reliability-case-studies/design-an-online-shard-split/", [
+      ["Catch up two new shard ranges","Verify both targets"],
+      ["Publish ownership only after both targets catch up","Switch to the next epoch"],
     ], true],
   ];
 
