@@ -1,0 +1,165 @@
+---
+title: "Square-Root Decomposition with Sorted Blocks"
+track: cp
+module: range-queries
+order: 11
+difficulty: hard
+estMinutes: 45
+prerequisites: ["cp/range-queries/lazy-propagation", "cp/sorting-and-searching/binary-search"]
+tags: [range-queries, sqrt-decomposition, blocks, lazy]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms: Sqrt Decomposition"
+    url: https://cp-algorithms.com/data_structures/sqrt_decomposition.html
+  - title: "USACO Guide: Square Root Decomposition"
+    url: https://usaco.guide/plat/sqrt
+---
+
+## Intuition
+
+Some range queries have no tidy segment-tree merge. Take range add together with the question "how many values in this range are at least x?" Two adjacent segment-tree nodes cannot combine their counts for an arbitrary x without storing a sorted list, and a range add shifts every value in a node. Square-root decomposition accepts a coarser structure: split the array into blocks of about sqrt(n) elements, keep each block sorted, and give each block one lazy offset.
+
+## The structure
+
+- **Blocks.** With block size B, there are about n over B blocks.
+- **Sorted copy per block.** It answers "how many elements here are at least x" with one binary search.
+- **Lazy offset per block.** A whole block that lies inside an update only adds v to its offset. Its sorted copy stays valid, because every element moved by the same amount.
+- **Partial blocks.** The at most two blocks that an update or query cuts through are handled element by element. An update rebuilds that block's sorted copy.
+
+For a query with threshold x, a full block searches its sorted copy for x minus its offset.
+
+## Cost
+
+An update touches at most two partial blocks, each costing about B log B to re-sort, plus about n over B offsets. A query scans at most 2B elements and does one binary search per full block, about (n over B) log B. Taking B near sqrt(n) balances the terms, giving roughly sqrt(n) log n per operation.
+
+## Example
+
+Take the array 5, 1, 4, 2, 8, 7, 3, 6, 9 and add 2 to positions 2 through 7 (zero-indexed) with block size 3. Position 2 and positions 6 and 7 fall in partial blocks; the middle block gets a lazy offset. Counting values at least 7 in positions 1 through 8 then reads partial elements directly and binary-searches the full block.
+
+<ConceptWalkthrough
+  title="Update partial blocks and tag the full ones"
+  nodes={[
+    {id: "b0", label: "Block 0", x: 18, y: 50},
+    {id: "b1", label: "Block 1", x: 50, y: 50},
+    {id: "b2", label: "Block 2", x: 82, y: 50},
+  ]}
+  frames={[
+    {title: "Cut the range into blocks", note: "Add 2 to positions 2 to 7 with block size 3. Block 0 and block 2 are only partly covered. Block 1 is fully covered.", active: ["b0", "b1", "b2"], values: {b0: "partial", b1: "full", b2: "partial"}},
+    {title: "Rebuild partial, tag full", note: "The partial blocks change their stored elements and re-sort. The full block only adds 2 to its lazy offset.", active: ["b0", "b2"], values: {b0: "re-sort", b1: "+2 lazy", b2: "re-sort"}},
+    {title: "Answer a threshold query", note: "Partial blocks are scanned with their offsets applied. The full block uses one binary search for the threshold minus its offset.", active: ["b1"], values: {b0: "scan", b1: "bisect", b2: "scan"}},
+  ]}
+/>
+
+## Check it against brute force
+
+The demo builds the blocks, applies random range adds, and checks every threshold count against a direct loop. The printed numbers come from the code: a block size of 100 for 10000 elements and 9007 queries checked.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+import random
+from bisect import bisect_left
+
+
+class SqrtBlocks:
+    """Range add and 'count values >= x' with blocks of size about sqrt(n)."""
+
+    def __init__(self, values):
+        self.a = list(values)
+        self.n = len(self.a)
+        self.size = max(1, int(math.isqrt(self.n)))
+        self.lazy = [0] * ((self.n + self.size - 1) // self.size)
+        self.sorted_block = [None] * len(self.lazy)
+        for b in range(len(self.lazy)):
+            self._rebuild(b)
+
+    def _rebuild(self, b):
+        lo, hi = b * self.size, min(self.n, (b + 1) * self.size)
+        self.sorted_block[b] = sorted(self.a[lo:hi])
+
+    def add(self, l, r, v):
+        """Add v to a[l..r] inclusive."""
+        bl, br = l // self.size, r // self.size
+        if bl == br:
+            for i in range(l, r + 1):
+                self.a[i] += v
+            self._rebuild(bl)
+            return
+        for i in range(l, (bl + 1) * self.size):
+            self.a[i] += v
+        self._rebuild(bl)
+        for i in range(br * self.size, r + 1):
+            self.a[i] += v
+        self._rebuild(br)
+        for b in range(bl + 1, br):
+            self.lazy[b] += v
+
+    def count_at_least(self, l, r, x):
+        bl, br = l // self.size, r // self.size
+        total = 0
+        if bl == br:
+            for i in range(l, r + 1):
+                total += self.a[i] + self.lazy[bl] >= x
+            return total
+        for i in range(l, (bl + 1) * self.size):
+            total += self.a[i] + self.lazy[bl] >= x
+        for i in range(br * self.size, r + 1):
+            total += self.a[i] + self.lazy[br] >= x
+        for b in range(bl + 1, br):
+            blk = self.sorted_block[b]
+            total += len(blk) - bisect_left(blk, x - self.lazy[b])
+        return total
+
+
+def brute_add(a, l, r, v):
+    for i in range(l, r + 1):
+        a[i] += v
+
+
+def brute_count(a, l, r, x):
+    return sum(1 for i in range(l, r + 1) if a[i] >= x)
+
+
+rng = random.Random(11)
+checked = 0
+for trial in range(300):
+    n = rng.randint(1, 40)
+    base = [rng.randint(-5, 5) for _ in range(n)]
+    sq, ref = SqrtBlocks(base), base[:]
+    for _ in range(60):
+        l = rng.randint(0, n - 1)
+        r = rng.randint(l, n - 1)
+        if rng.random() < 0.5:
+            v = rng.randint(-3, 3)
+            sq.add(l, r, v)
+            brute_add(ref, l, r, v)
+        else:
+            x = rng.randint(-8, 8)
+            assert sq.count_at_least(l, r, x) == brute_count(ref, l, r, x)
+            checked += 1
+print("block size for n = 10000:", SqrtBlocks(range(10000)).size)
+print("queries checked against brute force:", checked)
+
+demo = SqrtBlocks([5, 1, 4, 2, 8, 7, 3, 6, 9])
+demo.add(2, 7, 2)
+print("count >= 7:", demo.count_at_least(1, 8, 7), "raw cells:", demo.a, "lazy:", demo.lazy)
+assert demo.count_at_least(1, 8, 7) == brute_count([5, 1, 6, 4, 10, 9, 5, 8, 9], 1, 8, 7)
+`} />
+
+## Pitfalls
+
+- Forgetting the offset in partial blocks. Elements stored in a block are raw values; a scan must add that block's offset before comparing.
+- Binary-searching the sorted copy with x instead of x minus the offset.
+- Rebuilding more than the two edge blocks, which turns each update into linear work.
+- Picking B by hand. Near sqrt(n) is a good start, but measure: the sort in a rebuild makes a slightly smaller block faster in practice.
+- Using it when a segment tree fits. Decomposition is slower by a factor near sqrt(n) over log n, so reserve it for queries that do not merge cleanly.
+
+## Practice
+
+1. Add a query that returns the sum of values in a range, handling the lazy offsets. Check it against a brute-force sum.
+2. Try block sizes of 16, 100 and 400 on 10000 elements with 5000 updates and queries. Record which is fastest and explain it using the update and query costs above.
+
+## Quiz
+
+<Quiz id="cp-m12-sqrt-sorted-blocks" tags={["range-queries", "sqrt-decomposition"]} questions={[
+  {type: "mcq", q: "A range add covers a whole block. Why does the block's sorted copy not need rebuilding?", options: ["Sorting is lazy", "Every element shifts by the same amount, so the order is unchanged", "The block is skipped by later queries"], answer: 1, explain: "Adding the same value keeps relative order, so only the lazy offset changes."},
+  {type: "predict", q: "A full block has lazy offset 3 and you need elements at least 7. What threshold do you binary-search in its sorted copy?", options: ["7", "4", "10"], answer: 1, explain: "Stored value plus 3 must be at least 7, so the stored value must be at least 4."},
+]} />

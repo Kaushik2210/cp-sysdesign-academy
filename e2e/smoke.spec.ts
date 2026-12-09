@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("368");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("369");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 187 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 188 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1572,6 +1572,9 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/range-queries/persistent-segment-trees/", [
       ["Fork an array and copy only the update path", "Read both versions independently"],
+    ], true],
+    ["/cp/range-queries/sqrt-decomposition-sorted-blocks/", [
+      ["Update partial blocks and tag the full ones", "Answer a threshold query"],
     ], true],
     ["/cp/range-queries/two-dimensional-fenwick/", [
       ["Combine two-dimensional prefixes and apply a point update", "Update a cell inside the rectangle"],
