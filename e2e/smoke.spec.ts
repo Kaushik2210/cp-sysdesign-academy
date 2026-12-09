@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("363");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("364");
   });
 });
 
@@ -2015,6 +2015,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-trees/union-find-with-potentials/", [
       ["Compress a path while preserving the total difference","Point A straight to the root"],
       ["Check a constraint inside one component","Reject an inconsistent claim"],
+    ], true],
+    ["/sd/ml-platform-case-studies/design-a-document-ingestion-pipeline/", [
+      ["Keep a table value next to its meaning","Attach a stable citation"],
+      ["Expose only a complete document revision","Promote with a revision check"],
     ], true],
   ];
 

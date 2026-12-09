@@ -1,0 +1,115 @@
+---
+title: "Design a Layout-Aware Document Ingestion Pipeline"
+track: sd
+module: ml-platform-case-studies
+order: 6
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/ai-systems/retrieval-augmented-generation"]
+tags: ["document-ingestion","multimodal","indexing"]
+type: case-study
+furtherReading:
+  - title: "Google Cloud Document AI on layout parsing and chunking"
+    url: https://docs.cloud.google.com/document-ai/docs/layout-parse-chunk
+---
+
+Technicians search thousands of scanned manuals. A hit that extracts a pressure limit but drops the table headers can show the right number with the wrong unit. Build a pipeline that preserves sections, tables, page positions, and the document revision behind every result.
+
+## Requirements and capacity
+
+Index text PDFs and scanned pages. Keep a navigable page citation with each hit. Publish complete document revisions and keep results scoped to permissions that are current at query time. Quarantine unreadable files with an explicit status.
+
+At 50,000 pages per day and two seconds per OCR page, the workload consumes about 28 worker-hours per day if every page needs OCR. A burst of 20,000 pages with a two-hour target requires roughly six fully utilized workers at that rate, before retries and downstream work. Track page age and spend for scanned and native-text inputs separately.
+
+| Record | Fields |
+| --- | --- |
+| Upload | Document ID, immutable source reference, content hash, revision. |
+| Parsed block | Revision, page, bounding box, block type, section path, parse version. |
+| Chunk | Stable revision-scoped ID, block references, embedding version. |
+| Index commit | Document ID, target revision, expected chunk count, publication state. |
+
+<Diagram kind="mermaid" code={`flowchart LR
+  B[(Source files)] --> P[Parse and OCR]
+  P --> L[Layout blocks]
+  L --> E[Chunk and embed]
+  E --> S[Staged index entries]
+  S --> C[Revision commit]
+`} caption="Versioned blocks carry page evidence through to published chunks." />
+
+## Keep structure through extraction
+
+Route native-text pages through layout extraction and scanned regions through OCR. Preserve headings and block order. Attach table headers and units to row chunks, and reference the original coordinates when a user opens a citation. Test merged cells and multi-page tables as separate fixtures. Record uncertain mappings rather than silently filling missing headers.
+
+<ConceptWalkthrough
+  title="Keep a table value next to its meaning"
+  nodes={[{"id":"n0","label":"Header","x":24,"y":25},{"id":"n1","label":"Cell","x":50,"y":67},{"id":"n2","label":"Chunk","x":76,"y":25}]}
+  frames={[
+    {"title":"Find the relevant column","note":"The layout parser identifies a pressure column in bar.","values":{"n0":"Pressure","n1":"Value 6","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Bind the cell to the header","note":"Preserve the unit along with the value.","values":{"n0":"Unit bar","n1":"Value 6","n2":"6 bar"},"active":["n1","n2"]},
+    {"title":"Attach a stable citation","note":"Carry both source revision and page with the chunk.","values":{"n0":"Context","n1":"Page 4","n2":"Cited"},"active":["n2"]},
+  ]}
+/>
+
+## Publish an entire revision
+
+Stage all chunks under revision-scoped IDs. Check expected counts and referenced pages, then move a document's active revision through a conditional commit. A retry can reuse the same deterministic chunk ID. A stale parser cannot switch a superseded upload back to active. Retrieve only results from committed revisions that the caller may see. Removal from access should take effect at query time even if background index cleanup is still pending.
+
+<ConceptWalkthrough
+  title="Expose only a complete document revision"
+  nodes={[{"id":"n0","label":"Live","x":24,"y":25},{"id":"n1","label":"Staged","x":50,"y":67},{"id":"n2","label":"Commit","x":76,"y":25}]}
+  frames={[
+    {"title":"Start a replacement upload","note":"Search still returns the previous complete revision.","values":{"n0":"Rev 5","n1":"Rev 6","n2":"Waiting"},"active":["n0","n1"]},
+    {"title":"Verify expected chunks","note":"A partial stage cannot become active.","values":{"n0":"Rev 5","n1":"Checked","n2":"Ready"},"active":["n1"]},
+    {"title":"Promote with a revision check","note":"A complete newer revision becomes visible atomically through the catalog.","values":{"n0":"Rev 6","n1":"Complete","n2":"Switched"},"active":["n0","n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Choose chunk boundaries" rows={[
+  {option:"Fixed-size text windows",pros:"Simple and inexpensive",cons:"Can separate table values from headings or units",chooseWhen:"Documents are mostly straightforward prose"},
+  {option:"Layout-aware blocks",pros:"Preserves structural context and citations",cons:"Depends on parser quality and document format",chooseWhen:"Tables, captions, and multi-column pages carry essential meaning"}
+]} />
+
+## Interview prompt
+
+A new parser improves native-text headings but misreads table column order in scanned pages. Choose an evaluation slice and a rollback mechanism. Include retrieval accuracy, displayed citation fidelity, and the count of documents held back from publication.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Catalog:
+    def __init__(self):
+        self.active = 5
+        self.requested = 6
+        self.staged = {}
+
+    def stage(self, revision, key, chunk):
+        self.staged.setdefault(revision, {})[key] = chunk
+
+    def publish(self, revision, expected_keys):
+        entries = self.staged.get(revision, {})
+        if revision != self.requested or entries.keys() != expected_keys:
+            return False
+        self.active = revision
+        return True
+
+
+catalog = Catalog()
+chunk = {'text': 'Pressure: 6 bar', 'page': 4, 'revision': 6}
+catalog.stage(6, 'pressure', chunk)
+catalog.stage(6, 'pressure', chunk)
+assert not catalog.publish(6, {'pressure', 'temperature'})
+assert catalog.active == 5
+catalog.stage(6, 'temperature', {'text': 'Temperature: 40 C', 'page': 5, 'revision': 6})
+assert catalog.publish(6, {'pressure', 'temperature'})
+assert catalog.staged[catalog.active]['pressure']['page'] == 4
+catalog.requested = 7
+assert not catalog.publish(6, {'pressure', 'temperature'})
+print('Checked idempotent chunk writes, citation provenance, and complete revision publication.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-document-ingestion-pipeline" tags={["document-ingestion","multimodal","indexing"]} questions={[
+  {"type":"mcq","q":"What does a chunk containing a table value need to preserve?","options":["Its identifying headers or units and the source location","Only its token count","Only the parser's confidence"],"answer":0,"explain":"The surrounding labels define how to interpret the cell. Source references let a reader check it."},
+  {"type":"mcq","q":"Why keep the old revision active during parsing?","options":["A failed or incomplete replacement should never become the visible document","A retry must change every document identifier","New revisions may omit access control"],"answer":0,"explain":"The old complete revision can serve while the replacement is staged and checked."},
+]} />
