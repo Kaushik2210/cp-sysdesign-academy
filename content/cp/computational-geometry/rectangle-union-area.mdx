@@ -1,0 +1,117 @@
+---
+title: "Rectangle Union Area with a Sweep Line"
+track: cp
+module: computational-geometry
+order: 10
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/computational-geometry/orthogonal-sweep-line","cp/range-queries/segment-trees"]
+tags: ["geometry","sweep-line","segment-tree"]
+type: lesson
+furtherReading:
+  - title: "USACO Guide on area of rectangles"
+    url: https://usaco.guide/adv/count-min
+---
+
+Add the area covered by one or more axis-aligned rectangles. Summing rectangle areas double-counts overlaps. Sweep across vertical strips and count the length of their covered y intervals.
+
+## Turn x coordinates into events
+
+Use half-open rectangles. Each left boundary adds a y interval and each right boundary removes it. Before applying events at x, add the width since the previous x multiplied by the existing covered length. Events at the same x enclose zero area, so process them as a group or let successive widths equal zero.
+
+<ConceptWalkthrough
+  title="Integrate the area between consecutive x events"
+  nodes={[{"id":"n0","label":"Width","x":24,"y":25},{"id":"n1","label":"Union y","x":50,"y":67},{"id":"n2","label":"Area","x":76,"y":25}]}
+  frames={[
+    {"title":"Read the existing y union","note":"The current strip has three units of vertical coverage.","values":{"n0":"Pending","n1":"Length 3","n2":"Pending"},"active":["n1"]},
+    {"title":"Reach the next event","note":"The next x lies two units farther to the right.","values":{"n0":"Width 2","n1":"Length 3","n2":"2 × 3"},"active":["n0","n1"]},
+    {"title":"Add the strip before changing coverage","note":"The old active set determines all six square units.","values":{"n0":"Width 2","n1":"Old set","n2":"Add 6"},"active":["n2"]},
+  ]}
+/>
+
+## Compress endpoints and maintain length
+
+Sort distinct y endpoints. Leaf i represents the gap from endpoint i to endpoint i+1. The compressed index locates a gap while the original endpoints give its physical length. For a segment-tree node store the number of active updates that completely cover it and stop there. If positive, its covered length is the full span. Otherwise use the sum of its children's lengths, or zero at a leaf. Keep child state during full-node coverage so it becomes visible again when the full coverage is removed.
+
+<ConceptWalkthrough
+  title="Reveal child coverage when a full interval expires"
+  nodes={[{"id":"n0","label":"Parent","x":24,"y":25},{"id":"n1","label":"Children","x":50,"y":67},{"id":"n2","label":"Length","x":76,"y":25}]}
+  frames={[
+    {"title":"Cover the whole span","note":"An active rectangle covers the complete node.","values":{"n0":"Count 1","n1":"Retained","n2":"Length 7"},"active":["n0","n2"]},
+    {"title":"Remove the complete cover","note":"The parent counter returns to zero.","values":{"n0":"Count 0","n1":"Retained","n2":"Recheck"},"active":["n0"]},
+    {"title":"Read the residual intervals","note":"The children still cover four units of the span.","values":{"n0":"Count 0","n1":"Length 4","n2":"Length 4"},"active":["n1","n2"]},
+  ]}
+/>
+
+Each rectangle generates two updates. Sorting plus $O(\log n)$ work per update takes $O(n\log n)$ total, with $O(n)$ auxiliary space. Filter degenerate rectangles before looking up endpoints. Use wide arithmetic for the strip width times length.
+
+## Practice
+
+1. Sum the union of [0,3) × [0,2) and [1,4) × [1,4) by hand. The middle strip includes overlapping active y intervals.
+2. Test identical rectangles, rectangles that only touch, and negative coordinates.
+3. Explain why the same tree's covered length does not give the perimeter. Which vertical changes need separate accounting?
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from random import Random
+
+
+def union_area(rectangles):
+    rectangles = [r for r in rectangles if r[0] < r[2] and r[1] < r[3]]
+    if not rectangles:
+        return 0
+    ys = sorted({y for _, lo, _, hi in rectangles for y in (lo, hi)})
+    rank = {y: i for i, y in enumerate(ys)}
+    count = [0] * (4 * len(ys))
+    length = count.copy()
+
+    def update(node, lo, hi, a, b, delta):
+        if a <= lo and hi <= b:
+            count[node] += delta
+        else:
+            mid = (lo + hi) // 2
+            if a < mid:
+                update(node * 2, lo, mid, a, b, delta)
+            if mid < b:
+                update(node * 2 + 1, mid, hi, a, b, delta)
+        if count[node]:
+            length[node] = ys[hi] - ys[lo]
+        elif hi - lo == 1:
+            length[node] = 0
+        else:
+            length[node] = length[node * 2] + length[node * 2 + 1]
+
+    events = []
+    for x1, y1, x2, y2 in rectangles:
+        events.append((x1, rank[y1], rank[y2], 1))
+        events.append((x2, rank[y1], rank[y2], -1))
+    events.sort()
+    previous, area = events[0][0], 0
+    for x, a, b, delta in events:
+        area += (x - previous) * length[1]
+        update(1, 0, len(ys) - 1, a, b, delta)
+        previous = x
+    return area
+
+
+assert union_area([(0, 0, 3, 2), (1, 1, 4, 4)]) == 13
+rng = Random(49)
+for _ in range(1000):
+    rectangles = []
+    for _ in range(rng.randrange(12)):
+        a, b = sorted(rng.sample(range(-6, 7), 2))
+        c, d = sorted(rng.sample(range(-6, 7), 2))
+        rectangles.append((a, c, b, d))
+    cells = {(x, y) for a, c, b, d in rectangles
+             for x in range(a, b) for y in range(c, d)}
+    assert union_area(rectangles) == len(cells)
+print('Matched unit-cell enumeration on 1,000 rectangle sets.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-rectangle-union-area" tags={["geometry","sweep-line","segment-tree"]} questions={[
+  {"type":"mcq","q":"When does a node report its full physical span?","options":["When its local complete-cover count is positive","When both endpoints have consecutive ranks","When its parent has no overlap"],"answer":0,"explain":"One complete cover is sufficient to cover every gap in the node."},
+  {"type":"mcq","q":"Why keep original endpoints after compression?","options":["Compressed index differences may not equal lengths","Sorting removes rectangles with duplicate coordinates","The segment tree cannot store indices"],"answer":0,"explain":"The gap from coordinate 2 to coordinate 8 has length six even if its ranks are adjacent."},
+]} />

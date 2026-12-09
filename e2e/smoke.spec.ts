@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("360");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("361");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 181 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 182 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2003,6 +2003,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/lld-case-studies/design-a-timing-wheel/", [
       ["Reject an old deadline after renewal","Inspect the old slot"],
       ["Distinguish two revolutions in one bucket","Fire on the later visit"],
+    ], true],
+    ["/cp/computational-geometry/rectangle-union-area/", [
+      ["Integrate the area between consecutive x events","Add the strip before changing coverage"],
+      ["Reveal child coverage when a full interval expires","Read the residual intervals"],
     ], true],
   ];
 
