@@ -1,0 +1,114 @@
+---
+title: "Fractional Cascading Across Sorted Lists"
+track: cp
+module: sorting-and-searching
+order: 9
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/sorting-and-searching/binary-search"]
+tags: ["binary-search","fractional-cascading","preprocessing"]
+type: lesson
+furtherReading:
+  - title: "MIT Advanced Data Structures notes on multiple-list queries"
+    url: https://courses.csail.mit.edu/6.851/spring14/scribe/lec3.pdf
+---
+
+Given several sorted lists, return the first index in each whose value is at least x. Independent binary searches repeat work. Fractional cascading arranges the lists so one search guides the next.
+
+## Sample every second entry
+
+Build augmented lists from right to left. The last augmented list equals its original. Each earlier augmented list merges its original entries with every second entry of the next augmented list. At every augmented value store two lower-bound pointers. One points into its own original list and one points into the next augmented list. Also store an end pointer for queries beyond the final value.
+
+<ConceptWalkthrough
+  title="Build a bridge to the next sorted list"
+  nodes={[{"id":"n0","label":"Original","x":24,"y":25},{"id":"n1","label":"Sample","x":50,"y":67},{"id":"n2","label":"Augment","x":76,"y":25}]}
+  frames={[
+    {"title":"Read the original list","note":"The current catalog has values 2 and 7.","values":{"n0":"2, 7","n1":"Pending","n2":"Pending"},"active":["n0"]},
+    {"title":"Copy every second next value","note":"The next catalog contributes sampled value 5.","values":{"n0":"2, 7","n1":"5","n2":"Merge"},"active":["n1"]},
+    {"title":"Merge and store lower bounds","note":"Each augmented entry points to both destination lists.","values":{"n0":"2, 7","n1":"5","n2":"2, 5, 7"},"active":["n2"]},
+  ]}
+/>
+
+If the current augmented lower bound has value y, the original list has the same first eligible value as it would for x. All original entries appear in the augmented list, so no original value lies in the half-open interval from x to y. Read the original index from the stored pointer.
+
+## Correct the next pointer by at most one
+
+The pointer for y may be one entry too far right in the next augmented list. Any next-list entry at least x and strictly below y was omitted by sampling, or it would have appeared before y in the current list. Every second entry is sampled, so there can be at most one such entry. Test the previous position. This works for duplicates when pointers target the first equal value, and applies at the end sentinel as well.
+
+<ConceptWalkthrough
+  title="Correct the bridged position locally"
+  nodes={[{"id":"n0","label":"Query","x":24,"y":25},{"id":"n1","label":"Pointer","x":50,"y":67},{"id":"n2","label":"Answer","x":76,"y":25}]}
+  frames={[
+    {"title":"Search the current augmented list","note":"The first value admitting query 4 is 5.","values":{"n0":"x = 4","n1":"Value 5","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Follow the bridge","note":"The next list pointer lands on value 5.","values":{"n0":"x = 4","n1":"Next 5","n2":"Check left"},"active":["n1"]},
+    {"title":"Move left when the predecessor qualifies","note":"The unsampled predecessor 4 is the correct next lower bound.","values":{"n0":"x = 4","n1":"Prev 4","n2":"Value 4"},"active":["n2"]},
+  ]}
+/>
+
+The total augmented length is at most twice the total original length since each backward step copies at most half of the next list. Merge and compute pointers with monotone scans for linear preprocessing time and space, plus bookkeeping for empty lists. The query costs $O(\log(N+1)+k)$ for overall input size $N$ and $k$ lists. Returning one result per list already requires $O(k)$ time.
+
+## Practice
+
+1. Trace a query below every value, one equal to duplicated values, and one above every value.
+2. Explain why sampling every third entry would require checking up to two predecessors.
+3. Decide whether the approach is suitable when queries and arbitrary insertions alternate.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from bisect import bisect_left
+from heapq import merge
+from random import Random
+
+
+def build(lists):
+    augmented = [[] for _ in lists]
+    original_pos = [[] for _ in lists]
+    bridge = [[] for _ in lists]
+    next_values = []
+    for i in range(len(lists) - 1, -1, -1):
+        values = list(merge(lists[i], next_values[1::2]))
+        augmented[i] = values
+        a = b = 0
+        for value in values:
+            while a < len(lists[i]) and lists[i][a] < value:
+                a += 1
+            while b < len(next_values) and next_values[b] < value:
+                b += 1
+            original_pos[i].append(a)
+            bridge[i].append(b)
+        original_pos[i].append(len(lists[i]))
+        bridge[i].append(len(next_values))
+        next_values = values
+
+    def lookup(x):
+        if not lists:
+            return []
+        pos = bisect_left(augmented[0], x)
+        answers = []
+        for i, next_array in enumerate(augmented[1:], 1):
+            answers.append(original_pos[i - 1][pos])
+            pos = bridge[i - 1][pos]
+            if pos and next_array[pos - 1] >= x:
+                pos -= 1
+        answers.append(original_pos[-1][pos])
+        return answers
+    return lookup
+
+
+rng = Random(23)
+for _ in range(700):
+    lists = [sorted(rng.randrange(-8, 9) for _ in range(rng.randrange(21)))
+             for _ in range(rng.randrange(12))]
+    lookup = build(lists)
+    for x in range(-10, 11):
+        assert lookup(x) == [bisect_left(row, x) for row in lists]
+print('Matched 14,700 multiple-list queries with duplicates and empty lists.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-fractional-cascading" tags={["binary-search","fractional-cascading","preprocessing"]} questions={[
+  {"type":"mcq","q":"Why can the next lower-bound position lie one entry to the left of a stored pointer?","options":["An unsampled qualifying entry may lie before the pointer","The next list is sorted in reverse","The pointer always skips duplicates"],"answer":0,"explain":"Sampling every second entry means two consecutive qualifying entries would include a sample and prevent this larger augmented successor."},
+  {"type":"mcq","q":"What does the end sentinel represent?","options":["A lower bound beyond the end of the catalog","The smallest value in each list","The last valid item"],"answer":0,"explain":"It holds the out-of-range positions and still permits one predecessor check in the next list."},
+]} />

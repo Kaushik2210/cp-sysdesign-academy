@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("365");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("366");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 184 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 185 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2023,6 +2023,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/heaps-and-ordered-sets/indexed-min-heaps/", [
       ["Keep positions synchronized after a heap swap","Write both reverse lookups"],
       ["Decrease a key and move upward","Restore the minimum"],
+    ], true],
+    ["/cp/sorting-and-searching/fractional-cascading/", [
+      ["Build a bridge to the next sorted list","Merge and store lower bounds"],
+      ["Correct the bridged position locally","Move left when the predecessor qualifies"],
     ], true],
   ];
 
