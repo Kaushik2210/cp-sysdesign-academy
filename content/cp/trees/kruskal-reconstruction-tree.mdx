@@ -1,0 +1,156 @@
+---
+title: "Kruskal Reconstruction Trees for Threshold Queries"
+track: cp
+module: trees
+order: 10
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/graphs/minimum-spanning-tree","cp/trees/lowest-common-ancestor"]
+tags: ["kruskal","threshold-connectivity","bottleneck-path"]
+type: lesson
+furtherReading:
+  - title: "USACO Guide on Kruskal reconstruction trees"
+    url: https://usaco.guide/plat/kruskal-tree
+---
+
+When can two towns connect if roads open in increasing order of their weight? Repeating a graph search at many thresholds is expensive. A Kruskal reconstruction tree records each merge so the answer becomes one lowest common ancestor query.
+
+## Record merges as internal nodes
+
+Create one leaf for each original vertex. Process edges by weight in nondecreasing order. When an edge connects different DSU components, create a parent node with the two current component trees as children. Store the edge weight at this new internal node. Union the DSU components and set the representative's tree pointer to the new node. If the edge connects already-joined vertices, skip it.
+
+<ConceptWalkthrough
+  title="Record a component merge with a new parent"
+  nodes={[{"id":"n0","label":"Left tree","x":24,"y":25},{"id":"n1","label":"Edge","x":50,"y":67},{"id":"n2","label":"Right tree","x":76,"y":25}]}
+  frames={[
+    {"title":"Start with separate components","note":"U and V are roots of different components.","values":{"n0":"U","n1":"Weight 3","n2":"V"},"active":["n0","n2"]},
+    {"title":"Process the connecting edge","note":"The DSU merges two previously separate components.","values":{"n0":"Join","n1":"Weight 3","n2":"Join"},"active":["n1"]},
+    {"title":"Record the reconstruction node","note":"A parent with label 3 links the old component roots.","values":{"n0":"Child U","n1":"Parent 3","n2":"Child V"},"active":["n0","n1","n2"]},
+  ]}
+/>
+
+The DSU representative and the reconstruction tree root need separate arrays. Union by size can keep a representative from either component, while every successful merge creates a new tree node. For a disconnected graph the structure is a forest with at most $2n-1$ nodes when $n$ is positive.
+
+## Why the LCA is the threshold
+
+After processing all edges through weight $w$, DSU components match connectivity using only edges at most $w$. The lowest ancestor containing both leaves is exactly the merge that first put their components together. Its weight is the smallest feasible threshold, also called the minimum bottleneck over U–V paths. Edges with the same weight may produce different internal tree shapes depending on tie order, but connectivity after that complete weight group and the answer weight are identical.
+
+<ConceptWalkthrough
+  title="Read the first threshold through LCA"
+  nodes={[{"id":"n0","label":"Leaf A","x":24,"y":25},{"id":"n1","label":"Common node","x":50,"y":67},{"id":"n2","label":"Leaf D","x":76,"y":25}]}
+  frames={[
+    {"title":"Look at two leaves","note":"A and D lie below separate earlier merges.","values":{"n0":"A","n1":"Search","n2":"D"},"active":["n0","n2"]},
+    {"title":"Find their lowest common parent","note":"Their component trees first join at a node labeled 7.","values":{"n0":"Under U","n1":"Label 7","n2":"Under V"},"active":["n1"]},
+    {"title":"Return the recorded weight","note":"A lower edge limit cannot connect them. Threshold 7 can.","values":{"n0":"Need ≤ 7","n1":"Answer 7","n2":"Connected"},"active":["n1"]},
+  ]}
+/>
+
+Preprocess the reconstruction forest with binary lifting. Sorting takes $O(m\log m)$ and union-by-size with path compression adds $O(m\alpha(n))$. The lifting table takes $O(n\log n)$ time and memory. A query takes $O(\log n)$. Reject queries across components and handle a vertex queried against itself separately. The demo uses nonnegative weights and returns zero for an empty path. For signed weights, specify how to represent an empty path separately from the set of real edge weights.
+
+## Practice
+
+1. For every vertex and a threshold $w$, return the size of its component. Precompute the leaf count at each reconstruction node and climb as high as weights allow.
+2. Compare this tree with [parallel binary search](/cp/sorting-and-searching/parallel-binary-search/) for connectivity queries extended to ask for the total size of two components.
+3. Change the problem to maximize the minimum road capacity along a path. Explain how sorting in descending order changes merge labels and threshold comparisons.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from random import Random
+
+
+def reconstruction(n, edges):
+    parent = list(range(n))
+    size = [1] * n
+    component_root = list(range(n))
+    children = [()] * n
+    label = [None] * n
+
+    def find(u):
+        while parent[u] != u:
+            parent[u] = parent[parent[u]]
+            u = parent[u]
+        return u
+
+    for u, v, w in sorted(edges, key=lambda e: e[2]):
+        a, b = find(u), find(v)
+        if a == b:
+            continue
+        children.append((component_root[a], component_root[b]))
+        label.append(w)
+        if size[a] < size[b]:
+            a, b = b, a
+        parent[b] = a
+        size[a] += size[b]
+        component_root[a] = len(label) - 1
+
+    first_up = [0] * len(label)
+    depth = [0] * len(label)
+    for v in range(n):
+        if parent[v] != v:
+            continue
+        root = component_root[v]
+        first_up[root] = root
+        stack = [root]
+        while stack:
+            u = stack.pop()
+            for child in children[u]:
+                first_up[child] = u
+                depth[child] = depth[u] + 1
+                stack.append(child)
+
+    table = [first_up]
+    for _ in range(1, len(label).bit_length()):
+        prev = table[-1]
+        table.append([prev[ancestor] for ancestor in prev])
+
+    def query(u, v):
+        if u == v:
+            return 0
+        if find(u) != find(v):
+            return None
+        if depth[u] < depth[v]:
+            u, v = v, u
+        gap = depth[u] - depth[v]
+        for j in range(len(table)):
+            if gap & (1 << j):
+                u = table[j][u]
+        if u == v:
+            return label[u]
+        for row in reversed(table):
+            if row[u] != row[v]:
+                u, v = row[u], row[v]
+        return label[first_up[u]]
+
+    return query
+
+
+rng = Random(127)
+checked = 0
+for _ in range(650):
+    n = rng.randrange(1, 12)
+    inf = 10**9
+    d = [[0 if u == v else inf for v in range(n)] for u in range(n)]
+    edges = []
+    for _ in range(rng.randrange(0, 26)):
+        u, v, w = rng.randrange(n), rng.randrange(n), rng.randrange(8)
+        edges.append((u, v, w))
+        d[u][v] = d[v][u] = min(d[u][v], w)
+    for k in range(n):
+        for u in range(n):
+            for v in range(n):
+                d[u][v] = min(d[u][v], max(d[u][k], d[k][v]))
+    query = reconstruction(n, edges)
+    for u in range(n):
+        for v in range(n):
+            assert query(u, v) == (None if d[u][v] == inf else d[u][v])
+            checked += 1
+print(f'Matched {checked} bottleneck queries against a min-max Floyd sweep.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-kruskal-reconstruction-tree" tags={["kruskal","threshold-connectivity","bottleneck-path"]} questions={[
+  {"type":"mcq","q":"What weight is stored at a new reconstruction-tree node?","options":["The edge weight that merged its two components","The sum of all earlier edges","The next skipped edge weight"],"answer":0,"explain":"The label marks the threshold at which vertices in the two subtrees first connected."},
+  {"type":"mcq","q":"What changes if equal-weight edges are processed in a different order?","options":["The reconstruction shape may change while threshold answers stay the same","The minimum feasible threshold always decreases","Every DSU representative becomes a new leaf"],"answer":0,"explain":"Connectivity after a full weight group depends on its edge set, so ties cannot change the first threshold."},
+]} />
