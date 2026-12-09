@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("336");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("337");
   });
 });
 
@@ -1907,6 +1907,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/computational-geometry/minimum-enclosing-circle/", [
       ["Compare two and three support points","Use three supports"],
       ["Repair a shuffled prefix","Test the constrained disk"],
+    ], true],
+    ["/sd/trust-and-governance-case-studies/design-temporary-privileged-access/", [
+      ["Approve and exchange a scoped grant","Check every use"],
+      ["Revoke an already issued credential","Reject stale authority"],
     ], true],
   ];
 

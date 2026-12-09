@@ -1,0 +1,121 @@
+---
+title: "Design a Temporary Privileged Access Broker"
+track: sd
+module: trust-and-governance-case-studies
+order: 4
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/trust-and-governance-case-studies/design-an-authorization-decision-service"]
+tags: ["iam","least-privilege","revocation"]
+type: case-study
+furtherReading:
+  - title: "Google Cloud IAM on temporary elevated access"
+    url: https://docs.cloud.google.com/iam/docs/pam-request-temporary-elevated-access?hl=en
+---
+
+An incident responder needs 20 minutes of access to inspect one production resource. Permanent administrator roles are unnecessary. Build a broker that records why someone requested access, who approved it, and when downstream services must stop honoring it.
+
+## Requirements, data, and scale
+
+Issue access for one identity, resource scope, and action set. Sensitive scopes require approval from an eligible second identity. A grant expires automatically and can be revoked early. Report both the broker's grant state and any delay expected at resource servers. Keep append-only audit events for requests, decisions, issuance, and revocation.
+
+Suppose 3,600 grants per day each generate four audit events of 1 KiB. That's about 14 MiB of daily event payload before replication and indexes. The authorization path is likely larger than the approval path: if 1,000 concurrently elevated sessions each make five requests per second, resource servers collectively perform 5,000 checks per second. Checking a central revocation store on every request can move that load onto the broker.
+
+| Endpoint | Contract |
+| --- | --- |
+| Request grant | Bind an idempotency key to requester, role, audience, resource, justification, and expiry. |
+| Approve grant | Check role eligibility and separation of duties against the current policy revision. |
+| Exchange grant | Recheck its status and policy using authoritative state, then issue a short-lived audience-bound credential. |
+| Revoke grant | Commit the revocation, advance its grant version, and publish an invalidation. |
+
+## Keep approval, credential, and authorization distinct
+
+<Diagram kind="mermaid" code={`flowchart LR
+  U[Requester] --> B[Access broker]
+  A[Approver] --> B
+  B --> G[(Grant state)]
+  G --> I[Credential issuer]
+  I --> U
+  U --> R[Resource server]
+  G --> R
+`} caption="Approval enables issuance. The resource server validates scope and freshness when receiving a request." />
+
+The approval authorizes a particular request. It does not authorize a wider scope or an extension of the expiry. Establish an immutable scope and revalidate policy at commit. Use a signed token or an opaque credential with introspection. With signed tokens, resource servers still check the issuer, audience, granted action, expiry, and any freshness requirement using trusted time.
+
+<ConceptWalkthrough
+  title="Approve and exchange a scoped grant"
+  nodes={[{"id":"n0","label":"Requester","x":24,"y":25},{"id":"n1","label":"Broker","x":50,"y":67},{"id":"n2","label":"Server","x":76,"y":25}]}
+  frames={[
+    {"title":"Request one scope","note":"The requester asks for one action on one resource.","values":{"n0":"Read logs","n1":"Pending","n2":"Waiting"},"active":["n0","n1"],"edges":[{"from":"n0","to":"n1"}]},
+    {"title":"Approve the request","note":"A distinct authorized approver activates the same scope.","values":{"n0":"Scope set","n1":"Approved","n2":"Waiting"},"active":["n1"],"edges":[{"from":"n0","to":"n1"}]},
+    {"title":"Check every use","note":"The issued credential is checked at the resource server.","values":{"n0":"Token","n1":"Recorded","n2":"Validate"},"active":["n0","n2"],"edges":[{"from":"n0","to":"n2"}]},
+  ]}
+/>
+
+## Bound revocation delay
+
+An offline resource server sees a previously issued signed credential as valid until its deadline. If immediate revocation is required for a high-risk action, check the current grant version against a sufficiently fresh authoritative source, and fail closed when freshness cannot be established. For read-only operations, an explicit business decision may accept a short revocation window. Issuer TTL should be capped at the grant's remaining lifetime. A refresh is a fresh authorization decision.
+
+<ConceptWalkthrough
+  title="Revoke an already issued credential"
+  nodes={[{"id":"n0","label":"Broker","x":24,"y":25},{"id":"n1","label":"Token","x":50,"y":67},{"id":"n2","label":"Server","x":76,"y":25}]}
+  frames={[
+    {"title":"Issue with a deadline","note":"The active grant and the credential have bounded expiry.","values":{"n0":"Epoch 3","n1":"Short TTL","n2":"Allow"},"active":["n0","n1","n2"],"edges":[{"from":"n0","to":"n1"},{"from":"n1","to":"n2"}]},
+    {"title":"Advance the grant version","note":"Revocation leaves the original credential carrying epoch 3.","values":{"n0":"Epoch 4","n1":"Epoch 3","n2":"Check"},"active":["n0","n2"],"edges":[{"from":"n0","to":"n2"}]},
+    {"title":"Reject stale authority","note":"A fresh version check finds the mismatch and denies access.","values":{"n0":"Revoked","n1":"Stale","n2":"Deny"},"active":["n1","n2"],"edges":[{"from":"n0","to":"n2"}]},
+  ]}
+/>
+
+<TradeOffs caption="Where should resource servers validate freshness?" rows={[
+  {option:"Online introspection",pros:"Current revocation decisions are authoritative when the store is available",cons:"Extra latency and availability dependency",chooseWhen:"Writes or exports need prompt revocation"},
+  {option:"Short-lived signed credentials",pros:"Local validation during broker outages",cons:"A revoked grant may remain usable through token expiry",chooseWhen:"The bounded residual access window is acceptable"},
+  {option:"Push revocation updates with freshness limits",pros:"Fast common path with a visible cache age",cons:"Partitions and missed events require an explicit fallback",chooseWhen:"Resource servers can enforce a staleness policy per action"}
+]} />
+
+## Failure modes and interview prompt
+
+Make request and approval transitions conditional on the current state so a retry cannot bring an expired or denied request back to life. Ensure audit records survive notification failures by writing the transition and audit outbox together. Use separate emergency access, with explicit scope, auditing, and expiry, for broker outages.
+
+A revocation is committed while the responder's token still has four minutes left and one region loses connectivity. Decide what that region allows. Quantify the residual access window, state the dependency and clock assumptions, and explain how the model changes for an irreversible administrative write.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+grant = {'subject': 'oncall', 'action': 'read', 'resource': 'prod-logs',
+         'audience': 'logs-api', 'expiry': 20, 'version': 3, 'active': True}
+
+
+def issue(grant, now):
+    if not grant['active'] or now >= grant['expiry']:
+        return None
+    token = dict(grant)
+    token['expiry'] = min(now + 5, grant['expiry'])
+    return token
+
+
+def allows(token, subject, action, resource, audience, now, current_version):
+    if token is None or now >= token['expiry']:
+        return False
+    scope = (token['subject'], token['action'], token['resource'], token['audience'])
+    return scope == (subject, action, resource, audience) and token['version'] == current_version
+
+
+scope = ('oncall', 'read', 'prod-logs', 'logs-api')
+token = issue(grant, 17)
+assert token['expiry'] == 20
+assert allows(token, *scope, 18, 3)
+assert not allows(token, 'other', *scope[1:], 18, 3)
+assert not allows(token, *scope[:3], 'another-api', 18, 3)
+assert not allows(token, *scope, 20, 3)
+grant.update(active=False, version=4)
+assert not allows(token, *scope, 18, 4)
+assert issue(grant, 18) is None
+print('Checked subject, audience, capped expiry, and revocation on a trusted token model.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-temporary-privileged-access" tags={["iam","least-privilege","revocation"]} questions={[
+  {"type":"mcq","q":"What must the issuer do when the grant expires in two minutes and the normal token TTL is five minutes?","options":["Cap token expiry at the grant deadline","Issue a five-minute token and rely on log review","Extend the approval for three minutes"],"answer":0,"explain":"The token must expire within the approved access window."},
+  {"type":"mcq","q":"What bounds revocation delay in local-only token validation?","options":["The remaining token lifetime and allowed clock skew","The audit event retention time","The number of distinct approvers"],"answer":0,"explain":"Offline validation cannot discover a fresh revocation by itself, so the expiry and skew set the last time the token can be accepted."},
+]} />
