@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("344");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("345");
   });
 });
 
@@ -1939,6 +1939,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/trees/second-best-spanning-tree/", [
       ["Create and break a fundamental cycle","Record the positive exchange"],
       ["Skip a tied maximum for the strict answer","Use the next distinct weight"],
+    ], true],
+    ["/sd/regional-reliability-case-studies/design-a-database-connection-broker/", [
+      ["Lease one backend across two transactions","Serve the next client"],
+      ["Discard a connection from an old writer epoch","Open fresh capacity"],
     ], true],
   ];
 

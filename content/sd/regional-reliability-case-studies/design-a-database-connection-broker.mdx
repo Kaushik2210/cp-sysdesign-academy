@@ -1,0 +1,133 @@
+---
+title: "Design a Database Connection Broker"
+track: sd
+module: regional-reliability-case-studies
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/regional-reliability-case-studies/design-a-multi-region-write-failover"]
+tags: ["connection-pooling","databases","failover"]
+type: case-study
+furtherReading:
+  - title: "PgBouncer pooling modes and compatibility"
+    url: https://www.pgbouncer.org/features
+---
+
+A service scales from 20 to 200 processes, each with a default pool of 30 connections. The primary database cannot sustain 6,000 server connections. Design a broker that multiplexes short transactions, caps backend usage, and distinguishes safe retries from transactions with an unknown commit outcome.
+
+## Requirements and a connection budget
+
+Pool by database, authentication identity, and session compatibility. Allow thousands of client sockets, but cap concurrent backend connections and bounded waiters. Reserve database capacity for recovery and administration. Avoid letting a burst of slow queries monopolize the whole pool.
+
+If a database limit is 600 and the team reserves 60 connections for administration and replication capacity within that budget, there are 540 left to distribute across all brokers for the endpoint. Six brokers can each have quotas of 90. During rolling upgrades, allocating that same quota independently to old and new brokers would exceed the budget. Use centrally assigned quotas, a controlled handoff, or an enforced server-side limit as defense in depth.
+
+| Resource | Key and ownership |
+| --- | --- |
+| Client session | Client ID, identity, compatibility mode, and transaction state. |
+| Backend lease | Broker identity, connection ID, database target, and writer epoch. |
+| Wait entry | Tenant, arrival time, deadline, and logical operation ID if available. |
+| Connection budget | Global cap and per-broker quota for the database target. |
+
+## Lease for a transaction, or for a session
+
+<Diagram kind="mermaid" code={`flowchart LR
+  A[Application clients] --> Q[Deadline-aware wait queue]
+  Q --> P[Pool broker]
+  P --> D[(Database primary)]
+  T[Topology and quotas] --> P
+`} caption="A pooled connection is leased to one client transaction. Logical client count is separate from backend capacity." />
+
+In transaction pooling, a backend is returned after database confirmation that the transaction has ended, followed by verified cleanup of supported state. In session pooling, the specific backend remains assigned until the client disconnects. Features such as session-scoped temporary objects and session settings can require pinning or explicit virtualization. Audit supported protocol behavior before enabling transaction pooling. If cleanup cannot be verified after an error, discard the backend rather than hand it to another client.
+
+<ConceptWalkthrough
+  title="Lease one backend across two transactions"
+  nodes={[{"id":"n0","label":"Client A","x":24,"y":25},{"id":"n1","label":"Backend","x":50,"y":67},{"id":"n2","label":"Client B","x":76,"y":25}]}
+  frames={[
+    {"title":"Start a transaction","note":"Client A acquires a free connection.","values":{"n0":"Running","n1":"Leased A","n2":"Waiting"},"active":["n0","n1"]},
+    {"title":"Finish and verify cleanup","note":"The broker checks idle state and resets permitted session changes.","values":{"n0":"Done","n1":"Verify","n2":"Waiting"},"active":["n1"]},
+    {"title":"Serve the next client","note":"Client B receives the backend only after cleanup succeeds.","values":{"n0":"Done","n1":"Leased B","n2":"Running"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Retire connections across failover
+
+When the primary changes, stop admitting writes on the old epoch. Close idle old connections. Prevent busy old connections from rejoining the available pool and use the underlying database's fencing guarantees to block stale writes. Routing alone cannot fence transactions already executing. If a connection fails during COMMIT, the client may have lost the response after the database committed. Retry only through a durable idempotency key or check the transaction's application outcome. Do not blindly replay arbitrary statements.
+
+<ConceptWalkthrough
+  title="Discard a connection from an old writer epoch"
+  nodes={[{"id":"n0","label":"Old lease","x":24,"y":25},{"id":"n1","label":"Broker","x":50,"y":67},{"id":"n2","label":"New writer","x":76,"y":25}]}
+  frames={[
+    {"title":"Primary migration begins","note":"An existing transaction still holds an old connection.","values":{"n0":"Epoch 7","n1":"Freeze","n2":"Epoch 8"},"active":["n0","n1"]},
+    {"title":"Old lease returns","note":"The broker sees the epoch mismatch on release.","values":{"n0":"Epoch 7","n1":"Mismatch","n2":"Ready"},"active":["n0","n1"]},
+    {"title":"Open fresh capacity","note":"New requests acquire only current-epoch connections.","values":{"n0":"Closed","n1":"Epoch 8","n2":"Serving"},"active":["n1","n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Choose a pooling mode" rows={[
+  {option:"Transaction pooling",pros:"More clients per backend",cons:"Session features need restrictions, pinning, or virtualization",chooseWhen:"Transactions are short and session state is limited"},
+  {option:"Session pooling",pros:"Preserves backend session semantics",cons:"Idle clients occupy backend capacity",chooseWhen:"The workload uses long-lived session state"},
+  {option:"Bounded wait with deadline",pros:"Controls queued demand and tail latency",cons:"Some work must be shed even if a backend might free up later",chooseWhen:"The database needs protection during burst or failure"}
+]} />
+
+## Failure modes and interview prompt
+
+Track wait latency, queued requests, pinning percentage, actual backend connection count, open transactions, rejected tasks, and reconnect rate. Cancel expired waiters before lease and avoid synchronized reconnection with jitter. A test with healthy reads alone may miss leaked session state or idle transactions.
+
+A migration causes 20% of clients to pin connections indefinitely. Show how the broker prevents starvation of short transactions. Consider separate reserved quotas, idle policies, and rejecting new long-lived sessions before the backend reaches its hard connection limit.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Broker:
+    def __init__(self, cap):
+        self.cap = cap
+        self.epoch = 7
+        self.next_id = 0
+        self.busy = {}
+        self.idle = set()
+
+    def lease(self):
+        if self.idle:
+            conn = self.idle.pop()
+        elif len(self.busy) < self.cap:
+            conn = self.next_id
+            self.next_id += 1
+        else:
+            return None
+        self.busy[conn] = self.epoch
+        return conn
+
+    def release(self, conn, safe):
+        epoch = self.busy.pop(conn)
+        if safe and epoch == self.epoch:
+            self.idle.add(conn)
+
+    def promote(self):
+        self.epoch += 1
+        self.idle.clear()
+
+
+pool = Broker(2)
+a, b = pool.lease(), pool.lease()
+assert pool.lease() is None
+pool.release(a, safe=True)
+assert pool.lease() == a
+pool.release(a, safe=False)
+c = pool.lease()
+assert c != a
+pool.promote()
+assert pool.lease() is None  # Old open leases count against the cap.
+pool.release(b, safe=True)
+d = pool.lease()
+assert d not in (a, b, c)
+pool.release(c, safe=True)
+assert c not in pool.idle and b not in pool.idle
+print('Checked bounded leases, failed cleanup, and stale-epoch retirement.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-database-connection-broker" tags={["connection-pooling","databases","failover"]} questions={[
+  {"type":"mcq","q":"When is an old writer connection safe to return to the new writer's available pool?","options":["Never. It must be retired and replaced with a current-epoch connection","Immediately after an application rollback","As soon as the primary passes a health check"],"answer":0,"explain":"The old session belongs to a different primary. Reusing it crosses the topology boundary."},
+  {"type":"mcq","q":"A connection drops during COMMIT. What should the client assume?","options":["The outcome could be committed or rolled back until verified","The transaction definitely rolled back","The next connection will inherit the transaction"],"answer":0,"explain":"A lost response can follow a successful commit. Reconciliation or a durable idempotency contract is required before retrying effects."},
+]} />
