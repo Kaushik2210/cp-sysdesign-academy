@@ -1,0 +1,134 @@
+---
+title: "Design a Durable Workflow Engine"
+track: sd
+module: platform-operations-case-studies
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/case-studies-data-and-transactions/design-a-distributed-job-scheduler"]
+tags: ["workflows","replay","idempotency"]
+type: case-study
+furtherReading:
+  - title: "Temporal documentation on event history"
+    url: https://docs.temporal.io/encyclopedia/event-history
+---
+
+A refund can wait hours for approval, survive deployments, and retry a vendor request after a timeout. The workflow engine owns the durable record of intent, approvals, timers, and results. Workers reconstruct the next action from that record.
+
+## Requirements and scale
+
+Start one refund workflow per request ID, expose its state, accept an operator approval, and continue after losing a worker. Require one refund effect per order in the payment provider. Assume 100 new workflows per second and 12 persisted events per workflow on average. That is about 1,200 events per second long-term. At 500 bytes per event that is roughly 52 GB per day before indexes and replication. Approval bursts determine peak throughput independently of arrival rate.
+
+| API | Contract |
+| --- | --- |
+| `POST /workflows` | An idempotency key binds a request to one workflow ID. Reusing the key with a different payload returns a conflict. |
+| `POST /workflows/{id}/signals` | Record the approval once per signal ID. |
+| `GET /workflows/{id}` | Return current state and the latest applied sequence number. |
+
+Keep a workflow header keyed by ID and a history table keyed by workflow ID and increasing sequence number. Store event type, payload, timestamp, and definition version. Keep dispatch entries in an outbox written in the same transaction as the events that create them.
+
+## Replay rebuilds state
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Client] --> E[Workflow service]
+  E <--> H[(History and outbox)]
+  H --> Q[Task queue]
+  Q --> W[Worker]
+  W --> E
+  W --> P[Payment provider]
+`} caption="The workflow service serializes history writes. Activity workers call providers using stable operation keys." />
+
+The workflow decision reads recorded history. A completed activity supplies its recorded result during replay. Represent time as a timer that emits a fired event. Read fresh network or database data inside an activity and record the result needed for later decisions. Append the next events and outbox entries only if the history sequence still matches the worker's expected version. A stale worker then reloads instead of overwriting a newer decision.
+
+<ConceptWalkthrough
+  title="Replay a refund decision"
+  nodes={[{"id":"n0","label":"Worker","x":24,"y":25},{"id":"n1","label":"Log","x":50,"y":67},{"id":"n2","label":"Next","x":76,"y":25}]}
+  frames={[
+    {"title":"Read the past","note":"A replacement loads the start and approval events.","values":{"n0":"Restart","n1":"Approved","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Match the intent","note":"The recorded schedule keeps the same operation key.","values":{"n0":"Replay","n1":"Scheduled","n2":"Same key"},"active":["n1"]},
+    {"title":"Resume after replay","note":"The workflow waits for the outstanding activity result.","values":{"n0":"Ready","n1":"Intact","n2":"Wait"},"active":["n2"]},
+  ]}
+/>
+
+## Recover after the provider commits
+
+If the provider commits before a crash hides its response, the workflow sees an outstanding attempt. Retry with the same operation key. The provider must bind that key to the same request parameters and response atomically with the refund. If the provider has no durable deduplication API, stop automatic retry after an ambiguous outcome and reconcile using the provider's records. A local database transaction cannot include an independent payment provider.
+
+<ConceptWalkthrough
+  title="Retry after a lost refund response"
+  nodes={[{"id":"n0","label":"Worker","x":24,"y":25},{"id":"n1","label":"Provider","x":50,"y":67},{"id":"n2","label":"Log","x":76,"y":25}]}
+  frames={[
+    {"title":"Provider commits","note":"The first attempt succeeds, then the response is lost.","values":{"n0":"Crash","n1":"Refunded","n2":"Pending"},"active":["n1"]},
+    {"title":"Retry the same key","note":"The provider retrieves the original stored result.","values":{"n0":"Retry","n1":"Same key","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Persist the result","note":"The workflow records completion and later replay uses it.","values":{"n0":"Done","n1":"One refund","n2":"Complete"},"active":["n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Choose an execution model" rows={[
+  {option:"Event history with replay",pros:"Recover decisions and audit each transition",cons:"Replay cost grows with history, and code changes need compatibility",chooseWhen:"Long-running flows need detailed recovery"},
+  {option:"Persisted state machine",pros:"Small reads and explicit migrations",cons:"Debugging may require a separate audit trail",chooseWhen:"A small, stable transition graph fits in a durable row"}
+]} />
+
+## Failure modes and interview prompt
+
+A new deployment that changes the command sequence may fail when it replays an old history. Pin definitions by version or record a migration decision in history before taking a new branch. Test old histories against the new worker before deployment. Monitor schedule-to-start latency, failed replays, pending signals, and activity retries. Large histories can start a continuation with explicit carried state and a link to the previous run.
+
+How would you support a 30-day approval window? Explain how approval and expiry race, which event wins, and what a client sees if it tries to approve a terminal workflow. Define an ordering rule based on the committed history and enforce it with an expected sequence check.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+def decide(history):
+    if history[-1] == 'refund-recorded':
+        return 'complete'
+    if 'approved' not in history:
+        return 'wait-approval'
+    if 'refund-scheduled' in history:
+        return 'wait-result'
+    return 'schedule-refund'
+
+
+class Provider:
+    def __init__(self):
+        self.results = {}
+        self.total = 0
+
+    def refund(self, key, amount):
+        if key in self.results:
+            previous_amount, result = self.results[key]
+            if previous_amount != amount:
+                raise ValueError('operation parameters changed')
+            return result
+        self.total += amount
+        result = 'refund-' + str(len(self.results) + 1)
+        self.results[key] = (amount, result)
+        return result
+
+
+assert decide(['started']) == 'wait-approval'
+assert decide(['started', 'approved']) == 'schedule-refund'
+history = ['started', 'approved', 'refund-scheduled']
+provider = Provider()
+first = provider.refund('workflow-42:refund-1', 900)
+# Crash leaves the schedule in history, but no recorded result.
+assert decide(list(history)) == 'wait-result'
+retry = provider.refund('workflow-42:refund-1', 900)
+assert retry == first and provider.total == 900
+try:
+    provider.refund('workflow-42:refund-1', 901)
+except ValueError:
+    pass
+else:
+    raise AssertionError('expected a conflict')
+history.append('refund-recorded')
+assert decide(list(history)) == 'complete'
+assert provider.total == 900
+print('Replay resumed the same refund and charged the ledger once.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-durable-workflow-engine" tags={["workflows","replay","idempotency"]} questions={[
+  {"type":"mcq","q":"Why should workflow decisions read timers from history?","options":["A replay needs the same ordering of recorded events","The worker process stays alive until the timer fires","Timer IDs make the provider exactly once"],"answer":0,"explain":"A restarted worker reads the timer result from the shared record, even if its current clock shows a different time."},
+  {"type":"mcq","q":"A refund times out after the provider may have committed. What keeps the retry safe?","options":["Reuse the same operation key with the same refund parameters","Generate a new key for each attempt","Replay directly against the payment API"],"answer":0,"explain":"The provider can return its original refund result when it binds the effect and the key atomically."},
+]} />

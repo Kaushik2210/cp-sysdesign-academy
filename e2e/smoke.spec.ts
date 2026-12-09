@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("326");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("327");
   });
 });
 
@@ -1867,6 +1867,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/sorting-and-searching/parallel-binary-search/", [
       ["Bucket a round of midpoint tests","Apply two edges and answer both"],
       ["Restart the sweep between rounds","Replay to each new midpoint"],
+    ], true],
+    ["/sd/platform-operations-case-studies/design-a-durable-workflow-engine/", [
+      ["Replay a refund decision","Resume after replay"],
+      ["Retry after a lost refund response","Persist the result"],
     ], true],
   ];
 
