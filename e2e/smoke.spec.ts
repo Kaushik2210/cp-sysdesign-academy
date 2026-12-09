@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("362");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("363");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 182 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 183 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2011,6 +2011,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/regional-reliability-case-studies/design-erasure-coded-object-repair/", [
       ["Stage a replacement before publishing","Commit the replacement"],
       ["Repair the most exposed stripe first","Dispatch under the repair budget"],
+    ], true],
+    ["/cp/advanced-trees/union-find-with-potentials/", [
+      ["Compress a path while preserving the total difference","Point A straight to the root"],
+      ["Check a constraint inside one component","Reject an inconsistent claim"],
     ], true],
   ];
 
