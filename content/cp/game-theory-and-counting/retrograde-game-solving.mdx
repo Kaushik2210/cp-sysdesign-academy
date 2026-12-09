@@ -1,0 +1,126 @@
+---
+title: "Retrograde Solving for Games with Cycles"
+track: cp
+module: game-theory-and-counting
+order: 10
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/game-theory-and-counting/nim-and-sprague-grundy"]
+tags: ["game-theory","retrograde-analysis","graph-games"]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms on games on arbitrary graphs"
+    url: https://cp-algorithms.com/game_theory/games_on_graphs.html
+---
+
+A token starts at a room. Players alternate moving it along directed corridors. A player facing no outgoing corridor loses. If play continues forever, the outcome is a draw. A two-room cycle may be a draw, but a player who can leave the cycle and force a terminal win will do so. The goal is to classify every starting room.
+
+## Propagate outcomes backward
+
+Read each label from the current mover's perspective.
+
+- **Win:** at least one move hands the other player a loss.
+- **Loss:** every move hands the other player a win. A terminal room is the empty case.
+- **Draw:** the player can avoid a forced loss but cannot force a win.
+
+Store reverse edges. Queue terminal rooms as losses. When processing a loss, mark each unresolved predecessor as a win. When processing a win, decrement each unresolved predecessor's remaining count. A count of zero makes that predecessor a loss. Each queue insertion records a final label and each predecessor edge is inspected at most once.
+
+<ConceptWalkthrough
+  title="Propagate a forced win backward"
+  nodes={[{"id":"n0","label":"Room A","x":24,"y":25},{"id":"n1","label":"Room B","x":50,"y":67},{"id":"n2","label":"Terminal","x":76,"y":25}]}
+  frames={[
+    {"title":"Seed the terminal","note":"At the terminal, the player to move loses.","values":{"n0":"Unknown","n1":"Unknown","n2":"Loss"},"active":["n2"]},
+    {"title":"Find the direct winner","note":"Room B can hand the opponent the terminal.","values":{"n0":"Unknown","n1":"Win","n2":"Loss"},"active":["n1","n2"]},
+    {"title":"Exhaust room A","note":"Room A can move only to the win at room B.","values":{"n0":"Loss","n1":"Win","n2":"Loss"},"active":["n0","n1"]},
+  ]}
+/>
+
+An unresolved state at the end has no edge to a loss and at least one edge to another unresolved state. Either player can keep the game in unresolved states on their own turn. If the opponent chooses an edge to a resolved win, the following mover can force a win. That establishes a draw under optimal play. A state with a self-loop and an edge to a terminal state is a win despite the loop.
+
+<ConceptWalkthrough
+  title="Distinguish a cycle from an exit"
+  nodes={[{"id":"n0","label":"Room X","x":24,"y":25},{"id":"n1","label":"Room Y","x":50,"y":67},{"id":"n2","label":"Exit","x":76,"y":25}]}
+  frames={[
+    {"title":"Keep unresolved options","note":"X and Y point at each other, so neither is terminal.","values":{"n0":"Unknown","n1":"Unknown","n2":"Loss"},"active":["n0","n1"]},
+    {"title":"Add an escape move","note":"Give Y an edge to the losing terminal.","values":{"n0":"Unknown","n1":"Can exit","n2":"Loss"},"active":["n1","n2"]},
+    {"title":"Resolve the cycle","note":"Y wins by exiting. X loses because its only move goes to Y.","values":{"n0":"Loss","n1":"Win","n2":"Loss"},"active":["n0","n1"]},
+  ]}
+/>
+
+## Why the proof handles cycles
+
+Induct on the order of queue discoveries. A win has a move to an earlier loss. For each loss all moves reach earlier wins. When a player follows the winning policy, these discovery times decrease across the resulting path until the opponent has no move. This argument does not assume that the entire directed graph is acyclic. The algorithm takes $O(V+E)$ time and space.
+
+If a graph shares one state representation across two players with different legal actions, include the turn in every vertex. Define any extra terminal outcomes before building predecessors. In normal play every zero-outdegree node is a loss. Grundy values here would require additional theory for loopy games.
+
+## Practice
+
+1. Add a winning move output by remembering the losing successor at the instant a predecessor becomes a win.
+2. Produce a draw-preserving move for each draw using the final labels.
+3. Change the rule so the player who cannot move wins. Initialize terminal rooms as wins and verify which exits in the lesson's example change value.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from collections import deque
+from random import Random
+
+
+def classify(graph):
+    previous = [[] for _ in graph]
+    remaining = list(map(len, graph))
+    status = ['draw'] * len(graph)
+    queue = deque()
+    for u, neighbors in enumerate(graph):
+        if not neighbors:
+            status[u] = 'loss'
+            queue.append(u)
+        for v in neighbors:
+            previous[v].append(u)
+    while queue:
+        v = queue.popleft()
+        for u in previous[v]:
+            if status[u] != 'draw':
+                continue
+            if status[v] == 'loss':
+                status[u] = 'win'
+            else:
+                remaining[u] -= 1
+                if remaining[u] != 0:
+                    continue
+                status[u] = 'loss'
+            queue.append(u)
+    return status
+
+
+def full_scan(graph):
+    status = ['draw'] * len(graph)
+    while True:
+        after = [
+            'win' if any(status[v] == 'loss' for v in row)
+            else 'loss' if all(status[v] == 'win' for v in row)
+            else 'draw'
+            for row in graph
+        ]
+        if after == status:
+            return after
+        status = after
+
+
+assert classify([[1], [0]]) == ['draw', 'draw']
+assert classify([[1], [0, 2], []]) == ['loss', 'win', 'loss']
+assert classify([[0, 1, 1], []]) == ['win', 'loss']
+rng = Random(7)
+for _ in range(1500):
+    n = rng.randrange(1, 11)
+    graph = [[v for v in range(n) if rng.randrange(4) == 0] for _ in range(n)]
+    assert classify(graph) == full_scan(graph)
+print('Matched full-scan retrograde classification on 1,500 directed graphs.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-retrograde-game-solving" tags={["game-theory","retrograde-analysis","graph-games"]} questions={[
+  {"type":"mcq","q":"What flips a predecessor to win immediately?","options":["A move to any known losing state","A move to any known winning state","The discovery of any cycle"],"answer":0,"explain":"The next mover inherits a losing position, so this move forces a win for the current player."},
+  {"type":"mcq","q":"Why can an unresolved state avoid a forced loss?","options":["It has an unresolved successor and no successor classified as a loss","Every successor is a known win","Every unresolved state has no legal move"],"answer":0,"explain":"Both players can choose unresolved successors on their turns. A move to a resolved win hands the opponent a forced win."},
+]} />

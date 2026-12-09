@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("330");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("331");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 164 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 165 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1883,6 +1883,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/platform-operations-case-studies/design-a-proxy-configuration-control-plane/", [
       ["Match ACKs to live streams","Ignore the stale reply"],
       ["Replace an upstream without a gap","Retire the old pool"],
+    ], true],
+    ["/cp/game-theory-and-counting/retrograde-game-solving/", [
+      ["Propagate a forced win backward","Exhaust room A"],
+      ["Distinguish a cycle from an exit","Resolve the cycle"],
     ], true],
   ];
 
