@@ -1,0 +1,130 @@
+---
+title: "Design Live Spectator Fan-Out"
+track: sd
+module: realtime-and-cache-case-studies
+order: 5
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/case-studies-core-services/design-a-multiplayer-game-backend"]
+tags: ["realtime","fan-out","backpressure"]
+type: case-study
+furtherReading:
+  - title: "Google SRE on handling overload"
+    url: https://sre.google/sre-book/handling-overload/
+---
+
+A popular match has 120,000 spectators, but the simulation has one authoritative match state. A viewer on a poor connection should skip intermediate positions without missing the final score. Design the distribution path around which messages can be replaced and which must be recovered.
+
+## Requirements and sizing
+
+Show current state with low delay, preserve official score events, and bound per-connection memory. Support reconnects to another gateway. The design is for spectators, who do not submit simulation inputs.
+
+At ten 400-byte snapshots per second, sending to 120,000 viewers consumes 480 MB/s of payload egress before headers. Putting 4,000 viewers on each gateway spreads the load across 30 gateways, about 16 MB/s each for this match. A per-viewer application buffer of 64 KiB adds about 250 MiB of payload buffering per full gateway. Reserve headroom for TLS, socket buffers, and reconnect bursts.
+
+| Message | Contract |
+| --- | --- |
+| Snapshot | Complete replaceable view with match epoch, sequence, and score-log watermark. |
+| Score event | Durable ordered event with an independent per-match cursor. |
+| Subscribe | Present a match ID and the last applied durable cursor. |
+| Recover | Fetch missed events, or fetch a checkpoint and reset the cursor if history expired. |
+
+## Split simulation from fan-out
+
+<Diagram kind="mermaid" code={`flowchart LR
+  M[Match owner] --> B[Regional distribution]
+  M --> L[(Durable score log)]
+  B --> G[Fan-out gateways]
+  G --> V[Spectators]
+  L --> G
+`} caption="Gateways reuse encoded snapshots across connections and recover score events from durable history." />
+
+Send each snapshot to the interested gateways once. Share its encoded bytes where the transport allows it, then send independently to each viewer. Give every connection a bounded durable queue and at most one pending replaceable snapshot. Coalesce only complete snapshots. If the payload contains deltas, first form a replacement checkpoint or retain the dependencies needed to apply the latest delta.
+
+<ConceptWalkthrough
+  title="Coalesce snapshots for one slow viewer"
+  nodes={[{"id":"n0","label":"Gateway","x":24,"y":25},{"id":"n1","label":"Buffer","x":50,"y":67},{"id":"n2","label":"Viewer","x":76,"y":25}]}
+  frames={[
+    {"title":"Queue a full snapshot","note":"The viewer is still draining an older write.","values":{"n0":"Frame 8","n1":"Frame 8","n2":"Slow"},"active":["n0","n1"]},
+    {"title":"Replace the pending frame","note":"Frame 9 contains the complete view and can supersede frame 8.","values":{"n0":"Frame 9","n1":"Frame 9","n2":"Slow"},"active":["n1"]},
+    {"title":"Send the freshest frame","note":"A faster viewer can keep receiving frames independently.","values":{"n0":"Ready","n1":"Drained","n2":"Frame 9"},"active":["n2"]},
+  ]}
+/>
+
+## Recover without skipping score events
+
+Treat the score cursor as the last **applied** durable event. A snapshot watermark may help reconcile the rendered state, but accepting a snapshot does not acknowledge score events the viewer never applied. Prevent replay gaps by using a durable cursor that can catch up and then tail the same log. Deduplicate by event sequence. A gateway that cannot buffer more durable events closes that connection with a recovery indication when possible. The client can reconnect using its last applied cursor even if the close indication never arrives.
+
+<ConceptWalkthrough
+  title="Resume from the last applied score event"
+  nodes={[{"id":"n0","label":"Viewer","x":24,"y":25},{"id":"n1","label":"Log","x":50,"y":67},{"id":"n2","label":"Replay","x":76,"y":25}]}
+  frames={[
+    {"title":"Reconnect to a fresh gateway","note":"The viewer reports that event 12 was applied.","values":{"n0":"Pos 12","n1":"Through 14","n2":"Waiting"},"active":["n0"]},
+    {"title":"Read from the durable cursor","note":"The gateway fetches events 13 and 14 in order.","values":{"n0":"Pos 12","n1":"13, 14","n2":"Send"},"active":["n1","n2"]},
+    {"title":"Advance after application","note":"The viewer applies both events and records the new cursor.","values":{"n0":"Pos 14","n1":"Through 14","n2":"Caught up"},"active":["n0","n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Choose a behavior for slow viewers" rows={[
+  {option:"Replace pending snapshots",pros:"Latest position stays available with bounded memory",cons:"Some motion frames are skipped",chooseWhen:"Each snapshot can be rendered independently"},
+  {option:"Ordered event replay",pros:"Preserves score history and reconnect continuity",cons:"Needs retained storage and catch-up capacity",chooseWhen:"Missing an event changes application behavior"},
+  {option:"Reset from a checkpoint",pros:"Bounds recovery when old events expired",cons:"The viewer loses details earlier than the checkpoint",chooseWhen:"Current correct state matters more than reconstructing old events"}
+]} />
+
+## Failure modes and interview prompt
+
+Track snapshot age, skipped frames, durable lag, reconnect rates, and gateway queue bytes. If the match owner changes, viewers must reject old snapshots from the previous epoch. Use a fenced source for official score events and document how cursor continuity survives promotion.
+
+A viewer receives snapshot 80, then reconnects with score cursor 12. The snapshot watermark says score event 14 exists. Decide which events to replay and how to avoid playing score celebrations twice. Explain how your answer changes if event 13 has expired.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from collections import deque
+
+
+class Connection:
+    def __init__(self, limit):
+        self.snapshot = None
+        self.durable = deque()
+        self.limit = limit
+        self.closed = False
+
+    def offer_snapshot(self, frame):
+        if not self.closed:
+            self.snapshot = frame
+
+    def offer_event(self, event):
+        if self.closed:
+            return False
+        if len(self.durable) == self.limit:
+            self.closed = True
+            return False
+        self.durable.append(event)
+        return True
+
+
+def replay(log, cursor):
+    if log and cursor < log[0] - 1:
+        return None
+    return [event for event in log if event > cursor]
+
+
+slow = Connection(2)
+slow.offer_snapshot(8)
+slow.offer_snapshot(9)
+assert slow.snapshot == 9
+assert slow.offer_event(13)
+assert slow.offer_event(14)
+assert not slow.offer_event(15) and slow.closed
+assert replay([12, 13, 14, 15], 12) == [13, 14, 15]
+assert replay([14, 15], 12) is None
+assert replay([14, 15], 13) == [14, 15]
+print('Checked bounded queues, snapshot replacement, and cursor-based recovery.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-live-spectator-fanout" tags={["realtime","fan-out","backpressure"]} questions={[
+  {"type":"mcq","q":"When can a pending snapshot be replaced by a newer one?","options":["When the newer snapshot is independently renderable","Whenever both have the same message size","When both arrived in one transport packet"],"answer":0,"explain":"A delta may depend on state that only the older message would establish."},
+  {"type":"mcq","q":"Which cursor should a reconnecting spectator send?","options":["The last durable event it successfully applied","The newest snapshot number it saw","The highest event ever queued by the gateway"],"answer":0,"explain":"A queued event may never have reached the client. Replay must begin after the last applied durable event."},
+]} />

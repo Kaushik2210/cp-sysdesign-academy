@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("355");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("356");
   });
 });
 
@@ -1983,6 +1983,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-strings/de-bruijn-sequences/", [
       ["Turn a bit window into a directed edge","Take the last two bits"],
       ["Recover windows after linearizing the cycle","Read all four windows"],
+    ], true],
+    ["/sd/realtime-and-cache-case-studies/design-live-spectator-fanout/", [
+      ["Coalesce snapshots for one slow viewer","Send the freshest frame"],
+      ["Resume from the last applied score event","Advance after application"],
     ], true],
   ];
 
