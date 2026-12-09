@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("346");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("347");
   });
 });
 
@@ -1947,6 +1947,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/stacks-and-queues/sliding-window-aggregation/", [
       ["Combine aggregates from front to back","Check the affine example"],
       ["Transfer when the front empties","Pop the oldest item"],
+    ], true],
+    ["/sd/ml-platform-case-studies/design-a-human-review-queue/", [
+      ["Route a case before making a change","Commit the review"],
+      ["Audit the population that was automated","Estimate automatic error"],
     ], true],
   ];
 

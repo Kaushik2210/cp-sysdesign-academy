@@ -1,0 +1,130 @@
+---
+title: "Design a Human Review Queue for Model Decisions"
+track: sd
+module: ml-platform-case-studies
+order: 5
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/ml-platform-case-studies/design-a-staged-model-deployment","sd/regional-reliability-case-studies/design-a-fair-multi-tenant-work-queue"]
+tags: ["ml-systems","human-review","audit-sampling"]
+type: case-study
+furtherReading:
+  - title: "NIST AI Risk Management Framework Playbook on measurement"
+    url: https://airc.nist.gov/airmf-resources/playbook/measure/
+---
+
+A catalog model flags near-duplicate listings. A wrong merge hides a valid product. Send uncertain or high-impact decisions to a reviewer, preserve a way to undo a merge, and reserve capacity to audit automatically handled cases.
+
+## Workload and policy
+
+The system processes 200,000 decisions a day. If 4% require review, that is 8,000 mandatory cases. Twenty reviewers available six hours each at 45 seconds per review can finish at most 9,600 cases per day before breaks, queues, and escalations. Auditing 0.5% of the remaining 192,000 cases adds 960 reviews, putting planned utilization at roughly 93%. Shift boundaries and uneven case complexity can push queue delay beyond the SLA even when daily totals fit.
+
+Define separate policy thresholds for when the model may act automatically, when it must abstain, and what the system does on review timeout. Validate confidence against outcomes on held-out data. A score from one model version is not necessarily calibrated the same way after a model change. Never silently make an uncertain decision automatic because the queue is full. Pause reversible actions or surface an explicit pending outcome.
+
+| Record | Main fields |
+| --- | --- |
+| Candidate | Case ID, data snapshot, model version, score, proposed action. |
+| Review task | Case ID, policy version, reason, queue class, lease expiry, generation. |
+| Decision | Outcome, reviewer or automation ID, decision revision, evidence snapshot. |
+| Audit sample | Cohort, selection probability, adjudicated label, linkage to the original decision. |
+
+## Separate decisions from review leases
+
+<Diagram kind="mermaid" code={`flowchart LR
+  M[Model] --> P[Versioned policy]
+  P --> A[Automatic disposition]
+  P --> Q[Required review queue]
+  A --> S[Random audit sample]
+  Q --> R[Reviewer]
+  S --> R
+  R --> D[(Decision history)]
+  A --> D
+`} caption="Required review handles risk. Random auditing measures outcomes on cases the automatic path handled." />
+
+A worker claims a case with a lease and generation number. A decision commit checks the generation and case revision, so a reviewer cannot overwrite the result after another reviewer has taken over. Display the evidence version used at claim time. If the catalog item changes before a decision, reopen the new revision rather than applying a stale outcome.
+
+<ConceptWalkthrough
+  title="Route a case before making a change"
+  nodes={[{"id":"n0","label":"Candidate","x":24,"y":25},{"id":"n1","label":"Policy","x":50,"y":67},{"id":"n2","label":"Review","x":76,"y":25}]}
+  frames={[
+    {"title":"Score a listing pair","note":"The model proposes a merge with uncertain evidence.","values":{"n0":"Maybe same","n1":"Check","n2":"Waiting"},"active":["n0","n1"]},
+    {"title":"Abstain at the threshold","note":"Policy holds the merge until a reviewer resolves it.","values":{"n0":"Pending","n1":"Abstain","n2":"Queued"},"active":["n1","n2"]},
+    {"title":"Commit the review","note":"The current lease holder records a decision against the evidence revision.","values":{"n0":"Current","n1":"Lease OK","n2":"Decided"},"active":["n2"]},
+  ]}
+/>
+
+## Measure errors outside the review queue
+
+Mandatory cases are selected because they look uncertain or expensive to get wrong. Their error rate is not a valid estimate of the automatic path. Use a reproducible random sample from automatic cases and record the selection probabilities. If you oversample rare categories, use population weights or report each slice separately. Reviewer decisions can also be wrong. Double-review a subset independently and send disagreements for adjudication.
+
+<ConceptWalkthrough
+  title="Audit the population that was automated"
+  nodes={[{"id":"n0","label":"Auto path","x":24,"y":25},{"id":"n1","label":"Sampler","x":50,"y":67},{"id":"n2","label":"Estimate","x":76,"y":25}]}
+  frames={[
+    {"title":"Define the audited population","note":"Select automatic cases with known probabilities.","values":{"n0":"Auto cases","n1":"Random","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Review selected cases","note":"Record original outcome plus the adjudicated label.","values":{"n0":"Selected","n1":"Labeled","n2":"Compare"},"active":["n1","n2"]},
+    {"title":"Estimate automatic error","note":"Required reviews stay outside the automatic-path estimate.","values":{"n0":"Auto only","n1":"Weighted","n2":"Error rate"},"active":["n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Choose how cases enter review" rows={[
+  {option:"Uncertainty threshold",pros:"Easy to explain and tune",cons:"Misses overconfident errors and can drift after a model update",chooseWhen:"Held-out results support confidence calibration"},
+  {option:"Policy-based required review",pros:"Protects cases where errors cost the most",cons:"Rules need ongoing maintenance and staffing",chooseWhen:"Certain decisions should always require a reviewer"},
+  {option:"Probability sample of automatic cases",pros:"Provides an estimate of automatic-path quality",cons:"Consumes review capacity and detects some errors after the fact",chooseWhen:"You need ongoing monitoring without reviewing everything"}
+]} />
+
+## Interview prompt
+
+A new model produces far more high-confidence results while reports of mistaken product merges rise. Explain which metrics distinguish a calibration regression from a change in catalog mix. Decide how to stop or roll back automatic merging without losing manual decisions and queued cases. Track tail wait time, audits by cohort, override rate, and the undo success rate.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from fractions import Fraction
+
+# Each stratum has (population size, audit sample size, observed errors).
+strata = {
+    'common': (900, 90, 9),
+    'rare': (100, 50, 15),
+}
+population = sum(size for size, _, _ in strata.values())
+weighted_errors = sum(Fraction(size * errors, sampled)
+                      for size, sampled, errors in strata.values())
+naive = Fraction(sum(errors for _, _, errors in strata.values()),
+                 sum(sampled for _, sampled, _ in strata.values()))
+weighted = weighted_errors / population
+assert naive == Fraction(6, 35)
+assert weighted == Fraction(3, 25)
+
+class Review:
+    def __init__(self):
+        self.generation = 0
+        self.outcome = None
+
+    def claim(self):
+        assert self.outcome is None
+        self.generation += 1
+        return self.generation
+
+    def decide(self, generation, outcome):
+        if self.outcome is not None or generation != self.generation:
+            return False
+        self.outcome = outcome
+        return True
+
+
+case = Review()
+stale = case.claim()
+current = case.claim()
+assert not case.decide(stale, 'merge')
+assert case.decide(current, 'keep-separate')
+assert not case.decide(current, 'merge')
+print('Weighted automatic error estimate: 12%. Rejected a stale review claim.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-human-review-queue" tags={["ml-systems","human-review","audit-sampling"]} questions={[
+  {"type":"mcq","q":"Why sample automatic decisions separately from mandatory reviews?","options":["Mandatory reviews were selected because of risk and can bias the automatic error estimate","Automatically handled cases have no possible errors","Reviewers need a separate model for every case"],"answer":0,"explain":"A sample drawn from the population you intend to measure supports a meaningful automatic-path estimate."},
+  {"type":"mcq","q":"A reviewer submits after the lease was assigned to someone else. What should protect the decision?","options":["A conditional write requiring the active lease generation","Accepting whichever reviewer submits last","A higher model score on the old evidence"],"answer":0,"explain":"The older claim no longer owns the case. A generation check rejects its stale result."},
+]} />
