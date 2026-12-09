@@ -1,0 +1,128 @@
+---
+title: "Sliding Window Aggregation with Two Stacks"
+track: cp
+module: stacks-and-queues
+order: 6
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/stacks-and-queues/queues-deques-bfs"]
+tags: ["queue","monoid","amortized-analysis"]
+type: lesson
+furtherReading:
+  - title: "Library Checker — Queue Operate All Composite"
+    url: https://judge.yosupo.jp/problem/queue_operate_all_composite
+---
+
+A queue holds transforms that must be applied from oldest to newest. You can append a transform, remove the oldest one, or ask for their combined effect. The operation is associative, but the order matters, and individual transforms may have no inverse. Keep the aggregate in two stacks.
+
+## Combine in queue order
+
+An associative operation satisfies $(a\star b)\star c=a\star(b\star c)$. An identity makes the empty aggregate well defined. Our convention is that combining A with B applies A first, then B. If A sends $x$ to $a_1x+b_1$ and B sends $x$ to $a_2x+b_2$, the combined pair is $(a_2a_1,a_2b_1+b_2)$.
+
+The back stack accepts new entries. Its aggregate runs from bottom to top, so appending X combines the old back aggregate with X. The front stack removes the oldest entry. Its aggregate runs from top to bottom, so when we push X onto the front, combine X with the previous front aggregate. The total combines the front aggregate, then the back aggregate.
+
+<ConceptWalkthrough
+  title="Combine aggregates from front to back"
+  nodes={[{"id":"n0","label":"Front","x":24,"y":25},{"id":"n1","label":"Back","x":50,"y":67},{"id":"n2","label":"Whole","x":76,"y":25}]}
+  frames={[
+    {"title":"Read the oldest part first","note":"The front top is the oldest remaining item.","values":{"n0":"Apply A","n1":"Apply B","n2":"Pending"},"active":["n0"]},
+    {"title":"Combine without switching order","note":"Apply A before B, even though the stacks store data differently.","values":{"n0":"First","n1":"Second","n2":"A then B"},"active":["n1","n2"]},
+    {"title":"Check the affine example","note":"Doubling plus 1 then adding 3 gives 2x + 4.","values":{"n0":"2x + 1","n1":"x + 3","n2":"2x + 4"},"active":["n2"]},
+  ]}
+/>
+
+## Why transfer is cheap over time
+
+If a pop finds the front stack empty, move every back value to the front, using the front combination rule. Popping from back and pushing onto front reverses their stack order. The oldest value ends up on top. Store an aggregate beside each stack entry so removing one restores the previous aggregate immediately.
+
+<ConceptWalkthrough
+  title="Transfer when the front empties"
+  nodes={[{"id":"n0","label":"Back","x":24,"y":25},{"id":"n1","label":"Front","x":50,"y":67},{"id":"n2","label":"Oldest","x":76,"y":25}]}
+  frames={[
+    {"title":"Pop needs the front","note":"The front stack is empty while A and B are on the back stack.","values":{"n0":"A, B","n1":"Empty","n2":"A"},"active":["n0","n1"]},
+    {"title":"Move newest values first","note":"B moves first, then A is placed on top.","values":{"n0":"Empty","n1":"B, A","n2":"A"},"active":["n1"]},
+    {"title":"Pop the oldest item","note":"Removing A restores the aggregate for B immediately.","values":{"n0":"Empty","n1":"B","n2":"B"},"active":["n1","n2"]},
+  ]}
+/>
+
+Each value is pushed onto the back once, moved to the front at most once, and popped from the front at most once. The queue takes $O(1)$ amortized push and pop, $O(1)$ aggregate, and $O(n)$ space when one combine costs $O(1)$. A single pop can still cost $O(n)$ on transfer. If combining large objects costs more, multiply the operation count by the cost of a combine. Commutativity is unnecessary. Associativity is essential.
+
+## Work through a noncommutative window
+
+Push A, which sends $x$ to $2x+1$, then B, which adds 3. The combination sends $x$ to $2x+4$. Pop A and push C, which multiplies by 3. Now B then C sends $x$ to $3x+9$. Reversing them gives $3x+3$, a useful test because commutative operations would hide the bug.
+
+## Practice
+
+1. Use greatest common divisor as the operation and 0 as the identity. Compute each fixed-size window GCD in amortized linear time.
+2. Add an identity matrix and combine matrices in queue order. Test against a literal left-to-right product.
+3. Try subtraction instead of addition. Construct a three-item queue whose result changes after regrouping.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from collections import deque
+from random import Random
+
+
+MOD = 101
+IDENTITY = (1, 0)
+
+
+def then(a, b):
+    a1, a0 = a
+    b1, b0 = b
+    return b1 * a1 % MOD, (b1 * a0 + b0) % MOD
+
+
+class AggregateQueue:
+    def __init__(self):
+        self.front, self.back = [], []
+
+    def push(self, value):
+        aggregate = self.back[-1][1] if self.back else IDENTITY
+        self.back.append((value, then(aggregate, value)))
+
+    def pop(self):
+        if not self.front:
+            while self.back:
+                value, _ = self.back.pop()
+                aggregate = self.front[-1][1] if self.front else IDENTITY
+                self.front.append((value, then(value, aggregate)))
+        if not self.front:
+            raise IndexError('empty queue')
+        return self.front.pop()[0]
+
+    def aggregate(self):
+        left = self.front[-1][1] if self.front else IDENTITY
+        right = self.back[-1][1] if self.back else IDENTITY
+        return then(left, right)
+
+
+rng = Random(18)
+rng_checks = 0
+for _ in range(120):
+    queue, direct = AggregateQueue(), deque()
+    for _ in range(150):
+        if direct and rng.randrange(2):
+            assert queue.pop() == direct.popleft()
+        else:
+            pair = rng.randrange(MOD), rng.randrange(MOD)
+            queue.push(pair)
+            direct.append(pair)
+        current = queue.aggregate()
+        for x in (0, 1, rng.randrange(MOD)):
+            expected = x
+            for a, b in direct:
+                expected = (a * expected + b) % MOD
+            assert (current[0] * x + current[1]) % MOD == expected
+            rng_checks += 1
+assert AggregateQueue().aggregate() == IDENTITY
+print(f'Matched {rng_checks} direct evaluations of noncommutative queue folds.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-sliding-window-aggregation" tags={["queue","monoid","amortized-analysis"]} questions={[
+  {"type":"mcq","q":"Which property lets the queue combine two stack summaries without reading individual entries?","options":["Associativity","Commutativity","Every entry has an inverse"],"answer":0,"explain":"Associativity allows regrouping without changing the chronological order of operands."},
+  {"type":"mcq","q":"In which order should the front and back summaries be combined?","options":["Front summary then back summary","Back summary then front summary","Either order for all operations"],"answer":0,"explain":"Front entries occur earlier in queue order. Noncommutative operations make the order observable."},
+]} />

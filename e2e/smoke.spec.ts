@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("345");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("346");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 172 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 173 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1943,6 +1943,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/regional-reliability-case-studies/design-a-database-connection-broker/", [
       ["Lease one backend across two transactions","Serve the next client"],
       ["Discard a connection from an old writer epoch","Open fresh capacity"],
+    ], true],
+    ["/cp/stacks-and-queues/sliding-window-aggregation/", [
+      ["Combine aggregates from front to back","Check the affine example"],
+      ["Transfer when the front empties","Pop the oldest item"],
     ], true],
   ];
 
