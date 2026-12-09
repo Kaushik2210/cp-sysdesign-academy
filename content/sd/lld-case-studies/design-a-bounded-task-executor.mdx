@@ -1,0 +1,147 @@
+---
+title: "Design a Bounded Task Executor"
+track: sd
+module: lld-case-studies
+order: 13
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/queues-and-streaming/backpressure-retries-and-dlq"]
+tags: ["low-level-design","concurrency","backpressure"]
+type: case-study
+furtherReading:
+  - title: "Oracle Java ThreadPoolExecutor reference"
+    url: https://docs.oracle.com/en/java/javase/23/docs/api/java.base/java/util/concurrent/ThreadPoolExecutor.html
+---
+
+An application submits a mix of quick computations and slow reads to a worker pool. During a burst the caller can create work much faster than workers can finish it. Design an executor that bounds queued work, reports cancellation, and lets the application shut down without accepting requests it cannot run.
+
+## Define the transitions
+
+A task handle exposes its state and eventual result. The executor has a finite worker count and a finite queue. Under one lock, accept a new task only while the executor is open and the waiting queue has capacity. Resolve rejection immediately. Dequeue and claim a task in the same critical section. Execute user callbacks after releasing the lock. Signal a condition variable when work arrives and recheck the wait predicate after wakeup.
+
+| Operation | State transition |
+| --- | --- |
+| Submit | Create a pending handle if there is room, otherwise return rejection. |
+| Claim | Change pending to running as a worker removes the task from the queue. |
+| Cancel pending | Remove from the queue and finish as cancelled. |
+| Cancel running | Request cooperative cancellation. Finish according to the worker's actual outcome. |
+| Close and drain | Reject new submissions, process accepted work, then stop. |
+
+Waiting capacity bounds queued task count. Total accepted unfinished tasks can still include the running worker count, and bytes require a separate bound when task payload sizes vary. In a rough sizing example, eight workers taking 20 ms each can serve about 400 tasks/s with no overhead. A full queue of 80 tasks adds about 200 ms of waiting if that service rate holds. Tail durations and scheduling make this an estimate.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  P[Producer] --> Q[Bounded queue]
+  Q --> W[Worker pool]
+  W --> F[Task handle]
+  Q --> R[Reject when full]
+  P --> C[Close admission]
+  C --> Q
+`} caption="Queue admission and worker claims share one state machine. Task execution runs outside it." />
+
+## Make cancellation race-safe
+
+If cancellation wins the lock before claim, the task leaves the queue and cannot run. If a worker has already claimed it, the worker may have started side effects. A cooperative flag lets user code stop at safe boundaries. The handle must distinguish cancellation requested from execution stopped. Treat tasks with external side effects as needing idempotency at the destination if retries are allowed.
+
+<ConceptWalkthrough
+  title="Race a cancellation against a worker claim"
+  nodes={[{"id":"n0","label":"Client","x":24,"y":25},{"id":"n1","label":"Queue","x":50,"y":67},{"id":"n2","label":"Worker","x":76,"y":25}]}
+  frames={[
+    {"title":"Task is waiting","note":"Either a cancellation or a claim can acquire the lock first.","values":{"n0":"Handle","n1":"Pending","n2":"Ready"},"active":["n1"]},
+    {"title":"Worker claims under the lock","note":"The handle transitions to running before the task leaves the queue.","values":{"n0":"Handle","n1":"Removed","n2":"Running"},"active":["n1","n2"]},
+    {"title":"Request cooperative cancellation","note":"The task may already have effects, so wait for the worker to finish.","values":{"n0":"Cancel","n1":"Empty","n2":"Flag set"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Shut down without accepting more work
+
+A graceful close atomically closes admission and wakes idle workers. Workers continue until the queue is empty. Termination requires both an empty queue and no running tasks. For immediate shutdown, explicitly transition queued tasks to cancelled and request that running tasks stop. Report the disposition of every accepted handle.
+
+<ConceptWalkthrough
+  title="Close admission and drain accepted work"
+  nodes={[{"id":"n0","label":"Caller","x":24,"y":25},{"id":"n1","label":"Queue","x":50,"y":67},{"id":"n2","label":"Pool","x":76,"y":25}]}
+  frames={[
+    {"title":"Begin shutdown","note":"Close admission and wake workers while existing work remains.","values":{"n0":"Closed","n1":"Pending","n2":"Active"},"active":["n0","n1"]},
+    {"title":"Finish accepted tasks","note":"The queue empties while one last task still runs.","values":{"n0":"Rejected","n1":"Empty","n2":"Busy"},"active":["n1","n2"]},
+    {"title":"Finish termination","note":"There are no queued or running tasks.","values":{"n0":"Closed","n1":"Empty","n2":"Stopped"},"active":["n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Choose a full-queue policy" rows={[
+  {option:"Reject immediately",pros:"Bounds caller delay and preserves worker isolation",cons:"The caller must handle rejection or shed work",chooseWhen:"HTTP handlers and event-loop callbacks need predictable latency"},
+  {option:"Wait for space with a deadline",pros:"Provides direct backpressure to a synchronous producer",cons:"A producer can block while holding resources needed by workers",chooseWhen:"The caller can safely wait without holding those dependencies"},
+  {option:"Run work on the submitting thread",pros:"Naturally slows some producers",cons:"May block nonblocking callers or exceed the pool's intended concurrency",chooseWhen:"Submitting threads can execute the tasks safely"}
+]} />
+
+## Interview prompt
+
+A worker task submits another task to the same pool and blocks on the result. All other workers do the same. Explain the deadlock, including what happens with an unbounded queue. Choose nonblocking task composition, a separate dependency pool, or an explicit policy for worker-submitted tasks.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from collections import deque
+
+
+class ExecutorModel:
+    def __init__(self, waiting_limit):
+        self.waiting_limit = waiting_limit
+        self.pending = deque()
+        self.states = {}
+        self.closed = False
+
+    def submit(self):
+        if self.closed or len(self.pending) == self.waiting_limit:
+            return None
+        handle = len(self.states)
+        self.states[handle] = 'pending'
+        self.pending.append(handle)
+        return handle
+
+    def claim(self):
+        if not self.pending:
+            return None
+        handle = self.pending.popleft()
+        self.states[handle] = 'running'
+        return handle
+
+    def cancel(self, handle):
+        if self.states[handle] == 'pending':
+            self.pending.remove(handle)
+            self.states[handle] = 'cancelled'
+        elif self.states[handle] == 'running':
+            self.states[handle] = 'cancel-requested'
+
+    def finish(self, handle, stopped=False):
+        assert self.states[handle] in ('running', 'cancel-requested')
+        self.states[handle] = 'cancelled' if stopped else 'complete'
+
+    def drained(self):
+        return self.closed and not any(
+            state in ('pending', 'running', 'cancel-requested') for state in self.states.values()
+        )
+
+
+pool = ExecutorModel(2)
+a, b = pool.submit(), pool.submit()
+assert pool.submit() is None
+pool.cancel(b)
+c = pool.submit()
+assert pool.claim() == a
+pool.cancel(a)
+assert pool.states[a] == 'cancel-requested'
+pool.closed = True
+assert pool.submit() is None and not pool.drained()
+assert pool.claim() == c
+pool.finish(c)
+assert not pool.drained()
+pool.finish(a, stopped=True)
+assert pool.drained() and pool.states[b] == 'cancelled'
+print('Verified bounded admission, both cancellation orders, and graceful drain.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-bounded-task-executor" tags={["low-level-design","concurrency","backpressure"]} questions={[
+  {"type":"mcq","q":"When is it safe to report that a running task was cancelled?","options":["Once the worker actually stops execution","As soon as a caller requests cancellation","When the task is removed from the waiting queue"],"answer":0,"explain":"A running task may continue until it checks the cancellation flag or completes."},
+  {"type":"mcq","q":"Why check admission and append to the queue under the same lock?","options":["Otherwise submissions can race with capacity checks or shutdown","It prevents tasks from invoking callbacks","It makes user task bodies run faster"],"answer":0,"explain":"The lifecycle and capacity predicates must still hold when the task becomes accepted."},
+]} />

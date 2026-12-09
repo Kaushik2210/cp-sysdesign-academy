@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("340");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("341");
   });
 });
 
@@ -1923,6 +1923,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/advanced-trees/euler-tour-trees/", [
       ["Link two cyclic tours","Close the new cycle"],
       ["Cut at the two opposite edge tokens","Remove both crossings"],
+    ], true],
+    ["/sd/lld-case-studies/design-a-bounded-task-executor/", [
+      ["Race a cancellation against a worker claim","Request cooperative cancellation"],
+      ["Close admission and drain accepted work","Finish termination"],
     ], true],
   ];
 
