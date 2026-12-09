@@ -1,0 +1,142 @@
+---
+title: "Minimum Enclosing Circle with Randomized Insertion"
+track: cp
+module: computational-geometry
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/computational-geometry/closest-pair"]
+tags: ["geometry","randomized-algorithms","circles"]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms on the minimum enclosing circle"
+    url: https://cp-algorithms.com/geometry/enclosing-circle.html
+---
+
+Find the smallest disk containing every input point. A farthest pair gives a lower bound on the diameter. That pair alone can suffice, but an acute triangle can force a larger circle through all three vertices.
+
+## Read the support of a disk
+
+An optimum has at most three boundary points that certify its radius. A disk supported by one point has radius zero. Two support points are opposite ends of a diameter. With three points, the center is the intersection of the perpendicular bisectors. To see why this suffices, consider the boundary vectors from the center: their convex hull must contain the origin. Otherwise a small translation toward those points lets the disk shrink. In the plane the origin can be expressed using at most three of the boundary vectors. The same weighted combination shows that moving the center away cannot reduce its maximum distance to those support points.
+
+<ConceptWalkthrough
+  title="Compare two and three support points"
+  nodes={[{"id":"n0","label":"Pair","x":24,"y":25},{"id":"n1","label":"Third","x":50,"y":67},{"id":"n2","label":"Disk","x":76,"y":25}]}
+  frames={[
+    {"title":"Start with a diameter","note":"The two endpoints define a minimum possible disk.","values":{"n0":"Opposite","n1":"Check","n2":"Diameter"},"active":["n0","n2"]},
+    {"title":"Test the third point","note":"An acute triangle can put its third point outside that disk.","values":{"n0":"Fixed","n1":"Outside","n2":"Too small"},"active":["n1","n2"]},
+    {"title":"Use three supports","note":"The perpendicular bisectors meet at the circumcenter.","values":{"n0":"Boundary","n1":"Boundary","n2":"Circle"},"active":["n0","n1","n2"]},
+  ]}
+/>
+
+## Repair an invalid prefix
+
+Shuffle the input first. Keep the smallest disk for the processed prefix. When new point P lies outside it, P must lie on the new optimum's boundary. If it were strictly inside, shifting the center toward the previous optimum and interpolating their radii would produce a smaller feasible disk. Rebuild the prefix with P pinned to the boundary.
+
+Scan the earlier points again. If Q lies outside the constrained disk, pin Q as well. Search the earlier prefix with P and Q on the boundary, starting at the diameter disk. The possible centers now lie on one perpendicular bisector. Each earlier point restricts the center to a half-line, or imposes no restriction. If the current optimum fails an earlier point R, the new optimum occurs at that point's bisector constraint boundary, producing the circle through P, Q, and R. This is why the three nested scans only change state on a containment failure.
+
+<ConceptWalkthrough
+  title="Repair a shuffled prefix"
+  nodes={[{"id":"n0","label":"Prefix","x":24,"y":25},{"id":"n1","label":"New point","x":50,"y":67},{"id":"n2","label":"Support","x":76,"y":25}]}
+  frames={[
+    {"title":"Contain earlier points","note":"The current optimum covers all processed points.","values":{"n0":"Covered","n1":"P arrives","n2":"Old disk"},"active":["n0"]},
+    {"title":"Pin the violating point","note":"P lies outside the old disk and becomes a boundary point.","values":{"n0":"Rebuild","n1":"Pin P","n2":"P"},"active":["n1","n2"]},
+    {"title":"Test the constrained disk","note":"Q outside the one-pin solution adds a second boundary requirement.","values":{"n0":"Scan","n1":"Pin Q","n2":"P and Q"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Costs and precision
+
+Under uniform random insertion, at most three indices in a prefix can individually determine a change in its unconstrained optimum, so the chance of an expensive rebuild at prefix length $i$ is at most $3/i$. With one pinned point at most two additional supporting points can trigger the inner repairs. A backward-analysis sum makes each outer rebuild expected linear in its prefix length, and the total expected number of arithmetic operations is $O(n)$. Worst-case insertion order costs $O(n^3)$. Shuffling uses $O(n)$ space for the copied input.
+
+The example uses exact rational arithmetic on small integer inputs to make boundary decisions reproducible. Its arithmetic operation count does not describe the cost of arbitrary-size integers. In contest code using floating point, use squared distances, a scale-aware containment tolerance, and tests near collinearity. A production implementation may need robust predicates.
+
+## Practice
+
+1. For `[(0, 0), (4, 0), (2, 1)]`, show why the circle with diameter from `(0, 0)` to `(4, 0)` is optimal.
+2. Change the third point to `(2, 4)`. Find the exact squared radius and compare it with the farthest pair's diameter disk.
+3. Test input permutations of a collinear set with duplicate endpoints. Show why the extreme two points are enough.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from fractions import Fraction as F
+from itertools import combinations
+from random import Random
+
+
+def dist2(a, b):
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+
+
+def disk(center, point):
+    return center, dist2(center, point)
+
+
+def midpoint(a, b):
+    return disk(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), a)
+
+
+def circumcircle(a, b, c):
+    bx, by = b[0] - a[0], b[1] - a[1]
+    cx, cy = c[0] - a[0], c[1] - a[1]
+    det = 2 * (bx * cy - by * cx)
+    if not det:
+        return None
+    b2, c2 = bx * bx + by * by, cx * cx + cy * cy
+    center = (a[0] + (b2 * cy - c2 * by) / det,
+              a[1] + (bx * c2 - cx * b2) / det)
+    return disk(center, a)
+
+
+def contains(circle, p):
+    return circle is not None and dist2(circle[0], p) <= circle[1]
+
+
+def minimum_disk(points, rng):
+    points = list(points)
+    rng.shuffle(points)
+    circle = None
+    for i, p in enumerate(points):
+        if contains(circle, p):
+            continue
+        circle = disk(p, p)
+        for j in range(i):
+            q = points[j]
+            if contains(circle, q):
+                continue
+            circle = midpoint(p, q)
+            for k in range(j):
+                r = points[k]
+                if not contains(circle, r):
+                    circle = circumcircle(p, q, r)
+                    assert circle is not None  # Exact two-pin invariant.
+    return circle
+
+
+def brute_radius(points):
+    candidates = [disk(p, p) for p in points]
+    candidates += [midpoint(a, b) for a, b in combinations(points, 2)]
+    candidates += [circumcircle(a, b, c) for a, b, c in combinations(points, 3)]
+    return min(c[1] for c in candidates if all(contains(c, p) for p in points))
+
+
+rng = Random(43)
+cases = [[(0, 0)], [(0, 0), (4, 0), (2, 4)], [(i, 2 * i) for i in range(5)] * 2]
+cases += [[(rng.randrange(-4, 5), rng.randrange(-4, 5))
+           for _ in range(rng.randrange(1, 9))] for _ in range(550)]
+assert minimum_disk([], rng) is None
+for case in cases:
+    points = [(F(x), F(y)) for x, y in case]
+    answer = minimum_disk(points, rng)
+    assert all(contains(answer, p) for p in points)
+    assert answer[1] == brute_radius(points)
+print(f'Checked {len(cases)} point sets against support enumeration.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-minimum-enclosing-circle" tags={["geometry","randomized-algorithms","circles"]} questions={[
+  {"type":"mcq","q":"When a new point lies outside the current optimum, what must be true of the new optimum?","options":["The new point lies on its boundary","The center stays at the previous center","The farthest pair always determines it"],"answer":0,"explain":"If the new point were interior, a small move toward the smaller previous disk would preserve feasibility and shrink the radius."},
+  {"type":"mcq","q":"Why shuffle before applying the three nested scans?","options":["The probability of changing the optimum controls expected rebuilding work","Shuffling makes the circle unique","It removes the need for containment tests"],"answer":0,"explain":"Only a few support points can require a rebuild as the last point of a random prefix."},
+]} />

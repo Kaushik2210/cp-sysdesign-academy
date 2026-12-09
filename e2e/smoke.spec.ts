@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("335");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("336");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 167 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 168 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1903,6 +1903,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/platform-operations-case-studies/design-a-safe-backfill-service/", [
       ["Stage a complete backfill before publication","Commit the new manifest"],
       ["Resolve a live-writer conflict","Compare touched partitions"],
+    ], true],
+    ["/cp/computational-geometry/minimum-enclosing-circle/", [
+      ["Compare two and three support points","Use three supports"],
+      ["Repair a shuffled prefix","Test the constrained disk"],
     ], true],
   ];
 
