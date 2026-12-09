@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("322");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("323");
   });
 });
 
@@ -1851,6 +1851,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/platform-operations-case-studies/design-a-backlog-aware-worker-autoscaler/", [
       ["Separate demand from feasible throughput","Report the missed drain objective"],
       ["Hold steady through a transient queue dip","Drain worker leases before scaling down"],
+    ], true],
+    ["/sd/platform-operations-case-studies/design-a-workload-placement-scheduler/", [
+      ["Filter before scoring","Score the remaining worker"],
+      ["Reserve under a current generation","Reject the stale plan and replan"],
     ], true],
   ];
 

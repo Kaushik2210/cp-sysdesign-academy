@@ -1,0 +1,113 @@
+---
+title: "Design a Workload Placement Scheduler"
+track: sd
+module: platform-operations-case-studies
+order: 5
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/platform-operations-case-studies/design-a-backlog-aware-worker-autoscaler","sd/regional-reliability-case-studies/design-a-tenant-cell-architecture"]
+tags: ["scheduling","capacity","reservations"]
+type: case-study
+furtherReading:
+  - title: "Kubernetes — Scheduler"
+    url: https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/
+---
+
+## Requirements and sizing
+
+Assign batch jobs to workers while respecting requested CPU, memory, and hardware class. Prefer data locality after hard constraints are satisfied. Handle duplicate delivery, capacity churn and lost assignment replies. Keep planner recommendations separate from the authority that reserves capacity.
+
+At 4,000 submissions/s and 40 feasibility checks per scheduled job, expect 160,000 checks/s before conflict retries. Scanning all 5,000 workers for every submission would require 20 million checks/s. Partition by hard constraints or use a bounded candidate sample. If sampling finds no fit, broaden the search before claiming the pool is full.
+
+## Placement and reservation
+
+| Interface | Contract |
+| --- | --- |
+| `POST /jobs` | Enqueue a job with a stable ID, resource vector and hard constraints. |
+| Capacity announcement | Report free resources, worker health and a monotone generation. |
+| Reservation | Atomically claim capacity and record the attempt; issue a fencing token to the worker. |
+
+Filter by compatibility and available CPU and memory. Score feasible candidates using locality and fragmentation. A scalar score cannot replace vector checks: 8 leftover CPU units do not help a job that needs more memory than remains. On the winning candidate, compare its current generation and deduct both resources in one reservation transaction. Reserve the job only once. Cached free resources guide planning; the transaction enforces the safety invariant.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  J[Job queue] --> P[Placement planner]
+  W[Worker reports] --> I[Capacity index]
+  I --> P
+  P --> R[Reservation ledger]
+  R --> B[Worker binding]
+  B --> W`} />
+
+<ConceptWalkthrough
+  title="Filter before scoring"
+  nodes={[{"id":"n0","label":"Job","x":24,"y":25},{"id":"n1","label":"Fit","x":50,"y":67},{"id":"n2","label":"Score","x":76,"y":25}]}
+  frames={[
+    {"title":"Read the requested resources","note":"The job needs four CPU units and eight memory units.","values":{"n0":"4 CPU","n1":"8 RAM","n2":"pending"},"active":["n0"]},
+    {"title":"Reject the memory-constrained worker","note":"Worker A has enough CPU but only six memory units.","values":{"n0":"A","n1":"6 RAM","n2":"reject"},"active":["n1"]},
+    {"title":"Score the remaining worker","note":"Worker B passes both hard checks and can be ranked by locality.","values":{"n0":"B","n1":"fits","n2":"score"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Failures and trade-offs
+
+A planner that loses a race refreshes candidate capacity and retries with jitter. If the bind response is lost, retry using the same reservation token and return the existing assignment. Expiring a reservation must fence the old attempt at the worker before releasing its resources to another job. If a node becomes unreachable, quarantine its capacity until safe ownership is established. Measure queue age by job class, conflicts, rejected recommendations, and actual fragmentation.
+
+| Approach | Advantage | Cost |
+| --- | --- | --- |
+| Bin packing | Preserves empty workers for large jobs | Can concentrate work and failure impact |
+| Spreading | Reduces concentration | May leave no worker with a large contiguous resource budget |
+| Small candidate sample | Reduces planning cost | Can miss rare feasible workers |
+
+<ConceptWalkthrough
+  title="Reserve under a current generation"
+  nodes={[{"id":"n0","label":"Plan","x":24,"y":25},{"id":"n1","label":"Ledger","x":50,"y":67},{"id":"n2","label":"Worker","x":76,"y":25}]}
+  frames={[
+    {"title":"Two planners read the same generation","note":"Each plan believes there is capacity for its job.","values":{"n0":"v7","n1":"v7","n2":"free"},"active":["n0","n1"]},
+    {"title":"Accept the first reservation","note":"Resource accounting advances the generation.","values":{"n0":"winner","n1":"v8","n2":"held"},"active":["n1","n2"]},
+    {"title":"Reject the stale plan and replan","note":"The second planner cannot reserve against generation seven.","values":{"n0":"refresh","n1":"v8","n2":"held"},"active":["n0","n1"]},
+  ]}
+/>
+
+## Practice
+
+Explain why two workers with free memory of 4 GiB each cannot place one 6 GiB job. Choose a policy for a job that has waited several minutes despite plenty of aggregate CPU. The demo models atomic reservations in one ledger and tests CPU and memory independently.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Ledger:
+    def __init__(self, cpu, memory, generation):
+        self.cpu = cpu
+        self.memory = memory
+        self.generation = generation
+        self.by_job = {}
+
+    def reserve(self, job, cpu, memory, expected):
+        if job in self.by_job:
+            resources, token = self.by_job[job]
+            return token if resources == (cpu, memory) else None
+        if expected != self.generation or cpu > self.cpu or memory > self.memory:
+            return None
+        self.cpu -= cpu
+        self.memory -= memory
+        self.generation += 1
+        self.by_job[job] = ((cpu, memory), self.generation)
+        return self.generation
+
+small = Ledger(8, 6, 7)
+assert small.reserve("job", 4, 8, 7) is None
+worker = Ledger(8, 10, 7)
+assert worker.reserve("first", 4, 8, 7) == 8
+assert worker.reserve("other", 1, 1, 7) is None
+assert worker.reserve("first", 4, 8, 7) == 8
+assert worker.reserve("first", 3, 8, 7) is None
+assert worker.reserve("other", 1, 1, 8) == 9
+assert (worker.cpu, worker.memory) == (3, 1)
+print("Verified independent capacity checks, stale generations and retry identity.")
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-workload-placement-scheduler" tags={["scheduling","capacity","reservations"]} questions={[
+  {"type":"mcq","q":"When should a worker be scored?","options":["After passing every hard constraint","Before checking device requirements","Only after binding the job"],"answer":0,"explain":"A good locality score cannot make an infeasible resource vector fit."},
+  {"type":"mcq","q":"What prevents two concurrent planners from double-counting the same capacity?","options":["An atomic reservation against current capacity","A shorter cache TTL","A larger candidate sample"],"answer":0,"explain":"A cached capacity report may be stale before either planner commits."},
+]} />
