@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("343");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("344");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 171 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 172 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1935,6 +1935,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/regional-reliability-case-studies/design-a-session-consistent-read-router/", [
       ["Select a replica for a read with a version floor","Serve from an eligible replica"],
       ["Check an old token after failover","Refuse to weaken the floor"],
+    ], true],
+    ["/cp/trees/second-best-spanning-tree/", [
+      ["Create and break a fundamental cycle","Record the positive exchange"],
+      ["Skip a tied maximum for the strict answer","Use the next distinct weight"],
     ], true],
   ];
 

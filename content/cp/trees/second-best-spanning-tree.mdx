@@ -1,0 +1,182 @@
+---
+title: "Find a Strictly Second-Best Spanning Tree"
+track: cp
+module: trees
+order: 9
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/graphs/minimum-spanning-tree","cp/trees/lowest-common-ancestor"]
+tags: ["mst","binary-lifting","cycle-exchange"]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms on second-best spanning trees"
+    url: https://cp-algorithms.com/graph/second_best_mst.html
+---
+
+A minimum spanning tree costs 6. Another tree costs 6 as well. What is the least cost strictly above 6? The word **strictly** changes which edge you remove when an exchange cycle contains ties.
+
+## Exchange one edge
+
+Build a minimum spanning tree with Kruskal. For a non-tree edge of weight $w$ between U and V, adding it creates a cycle consisting of that edge and the tree path between U and V. Remove any path edge of weight $x$ to recover a tree at extra cost $w-x$. Every path edge has $x \le w$ by minimality of the original tree. The cheapest strictly positive exchange removes the heaviest path edge whose weight is smaller than $w$.
+
+<ConceptWalkthrough
+  title="Create and break a fundamental cycle"
+  nodes={[{"id":"n0","label":"New edge","x":24,"y":25},{"id":"n1","label":"Path","x":50,"y":67},{"id":"n2","label":"Extra cost","x":76,"y":25}]}
+  frames={[
+    {"title":"Add a non-tree edge","note":"Weight 7 closes a cycle with path weights 2 and 5.","values":{"n0":"Weight 7","n1":"2, 5","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Remove the heaviest eligible edge","note":"Removing weight 5 leaves a spanning tree.","values":{"n0":"Weight 7","n1":"Remove 5","n2":"7 - 5"},"active":["n1","n2"]},
+    {"title":"Record the positive exchange","note":"The replacement adds 2 to the tree cost.","values":{"n0":"Entered","n1":"Connected","n2":"Plus 2"},"active":["n2"]},
+  ]}
+/>
+
+Keep the two largest **distinct** path weights. If the maximum is below $w$, remove it. If it equals $w$, use the next distinct weight if it exists. If all path edges have weight $w$, the cycle contributes only alternative minima.
+
+<ConceptWalkthrough
+  title="Skip a tied maximum for the strict answer"
+  nodes={[{"id":"n0","label":"New edge","x":24,"y":25},{"id":"n1","label":"Top weights","x":50,"y":67},{"id":"n2","label":"Decision","x":76,"y":25}]}
+  frames={[
+    {"title":"See the tied maximum","note":"The entering weight 5 equals the maximum path weight.","values":{"n0":"Weight 5","n1":"5, 3","n2":"Check"},"active":["n0","n1"]},
+    {"title":"Reject a zero difference","note":"Removing another 5 would produce an equal-cost MST.","values":{"n0":"Weight 5","n1":"Top 5","n2":"Tie"},"active":["n2"]},
+    {"title":"Use the next distinct weight","note":"Removing the 3 gives the smallest strictly positive increase.","values":{"n0":"Weight 5","n1":"Remove 3","n2":"Plus 2"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Why one exchange is enough
+
+Fix the reference MST $T$ and a cheapest strictly heavier tree $S$. Each edge in $S$ outside $T$ can be matched to a different edge of $T$ outside $S$ on its fundamental cycle. To see the matching condition, contract the shared edges. For any subset of extra edges from $S$, the union of their $T$ paths is a forest containing both endpoints of each of those extra edges in the same component. Inside each such component the extra edges also form a forest, so there are at most as many of them as path edges available for matching. Hall's condition gives the pairing.
+
+The sum of the paired weight differences equals the cost difference between $S$ and $T$. Each difference is nonnegative, so at least one is positive and no larger than that sum. The corresponding single exchange is therefore as cheap as a strictly heavier tree can be.
+
+## Query path weights
+
+Use binary lifting with a pair of largest distinct edge weights at every jump. Merging two pairs keeps the largest two distinct values from their union. Lift the deeper endpoint and then lift both endpoints until their parents agree. Merge the traversed jump pairs and the two final edges. With $n$ vertices and $m$ edges, time is $O(m\log m+n\log n+m\log n)$ and auxiliary space is $O(m+n\log n)$.
+
+Keep original edge indices when tracking Kruskal choices so parallel edges retain their own identity. Handle empty jump segments without a numeric sentinel, since negative edge weights are valid. If there is no positive exchange, no strictly heavier spanning tree exists.
+
+## Practice
+
+1. Compute the strict second cost for a four-edge cycle with weights `1, 3, 3, 3`.
+2. Decide which part of the exchange rule changes if an alternative MST of equal cost counts as second.
+3. Extend the output to include the entering and removed edge IDs and test multiple equal-weight edges on the path.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from itertools import combinations
+from random import Random
+
+
+def second_weight(n, edges):
+    parent = list(range(n))
+    size = [1] * n
+
+    def root(u):
+        while parent[u] != u:
+            parent[u] = parent[parent[u]]
+            u = parent[u]
+        return u
+
+    tree = [[] for _ in range(n)]
+    chosen = set()
+    total = 0
+    for i in sorted(range(len(edges)), key=lambda j: edges[j][2]):
+        u, v, w = edges[i]
+        a, b = root(u), root(v)
+        if a == b:
+            continue
+        if size[a] < size[b]:
+            a, b = b, a
+        parent[b] = a
+        size[a] += size[b]
+        chosen.add(i)
+        tree[u].append((v, w))
+        tree[v].append((u, w))
+        total += w
+    if len(chosen) != n - 1:
+        return None
+
+    def top(a, b):
+        return tuple(sorted(set(a + b), reverse=True)[:2])
+
+    depth = [0] * n
+    up = [[0] * n]
+    weights = [[()] * n]
+    stack = [0]
+    while stack:
+        u = stack.pop()
+        for v, w in tree[u]:
+            if v == up[0][u]:
+                continue
+            up[0][v] = u
+            weights[0][v] = (w,)
+            depth[v] = depth[u] + 1
+            stack.append(v)
+    for _ in range(1, n.bit_length()):
+        old, values = up[-1], weights[-1]
+        up.append([old[old[u]] for u in range(n)])
+        weights.append([top(values[u], values[old[u]]) for u in range(n)])
+
+    def path(u, v):
+        if depth[u] < depth[v]:
+            u, v = v, u
+        result = ()
+        delta = depth[u] - depth[v]
+        for j in reversed(range(len(up))):
+            if (delta >> j) & 1:
+                result = top(result, weights[j][u])
+                u = up[j][u]
+        if u == v:
+            return result
+        for j in reversed(range(len(up))):
+            if up[j][u] != up[j][v]:
+                result = top(result, top(weights[j][u], weights[j][v]))
+                u, v = up[j][u], up[j][v]
+        return top(result, top(weights[0][u], weights[0][v]))
+
+    best = None
+    for i, (u, v, w) in enumerate(edges):
+        if i in chosen:
+            continue
+        removed = next((x for x in path(u, v) if x < w), None)
+        if removed is not None:
+            candidate = total + w - removed
+            best = candidate if best is None else min(best, candidate)
+    return best
+
+
+def enumerate_weights(n, edges):
+    weights = set()
+    for subset in combinations(edges, n - 1):
+        adjacent = [[] for _ in range(n)]
+        for u, v, _ in subset:
+            adjacent[u].append(v)
+            adjacent[v].append(u)
+        seen, todo = {0}, [0]
+        while todo:
+            for v in adjacent[todo.pop()]:
+                if v not in seen:
+                    seen.add(v)
+                    todo.append(v)
+        if len(seen) == n:
+            weights.add(sum(w for _, _, w in subset))
+    return sorted(weights)
+
+
+assert second_weight(2, [(0, 1, 1), (0, 1, 1), (0, 1, 3)]) == 3
+assert second_weight(3, [(0, 1, 1), (1, 2, 5), (0, 2, 5)]) == 10
+rng = Random(13)
+for _ in range(450):
+    n = rng.randrange(1, 7)
+    candidates = [pair for pair in combinations(range(n), 2) if rng.randrange(4) != 0]
+    edges = [(u, v, rng.randrange(-4, 6)) for u, v in candidates[:11]]
+    totals = enumerate_weights(n, edges)
+    assert second_weight(n, edges) == (totals[1] if len(totals) > 1 else None)
+print('Matched strict second costs on 450 small weighted graphs and explicit tie cases.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-second-best-spanning-tree" tags={["mst","binary-lifting","cycle-exchange"]} questions={[
+  {"type":"mcq","q":"An entering edge has weight 9 and the path contains weights 3, 9, and 9. Which removal gives the cheapest strictly higher tree?","options":["Remove the weight-3 edge","Remove the first weight-9 edge","Remove both weight-9 edges"],"answer":0,"explain":"Removing either weight-9 edge ties the existing cost. The greatest distinct weight below 9 is 3."},
+  {"type":"mcq","q":"Why keep edge indices through Kruskal?","options":["Parallel edges may have equal endpoints and still be distinct exchange candidates","MSTs cannot have negative edge weights","Sorting by weights deletes parallel edges"],"answer":0,"explain":"Endpoint equality alone does not identify which input edge became part of the tree."},
+]} />
