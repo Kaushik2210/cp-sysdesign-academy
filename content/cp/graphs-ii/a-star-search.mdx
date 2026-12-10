@@ -1,0 +1,141 @@
+---
+title: "A* Search with Admissible Heuristics"
+track: cp
+module: graphs-ii
+order: 12
+difficulty: medium
+estMinutes: 40
+prerequisites: ["cp/graphs/dijkstra-shortest-paths"]
+tags: [graph, shortest-path, a-star, heuristic, grid]
+type: lesson
+furtherReading:
+  - title: "Red Blob Games: Introduction to the A* algorithm"
+    url: https://www.redblobgames.com/pathfinding/a-star/introduction.html
+  - title: "Wikipedia: A* search algorithm"
+    url: https://en.wikipedia.org/wiki/A*_search_algorithm
+---
+
+## Intuition
+
+Dijkstra explores in every direction, closest first, even when you know the target is to the east. A* adds a guess of the distance still to go. It expands the node with the smallest total of cost so far plus guessed cost remaining, so effort flows toward the target.
+
+## The rule
+
+For each node keep g, the cheapest cost found from the start, and add h, the heuristic estimate to the goal. The priority queue is ordered by f = g + h. Everything else is Dijkstra, and with h = 0 it is exactly Dijkstra.
+
+## When the answer stays exact
+
+A heuristic is admissible if it never overestimates the true remaining cost. Suppose the goal is popped with cost C. Any cheaper path still has an unexpanded node in the queue, and that node's f is at most the true cost of that path, which is below C. It would have been popped first, so no cheaper path exists. This relies on putting a node back in the queue whenever a cheaper route to it appears, as the demo does.
+
+On a grid with four directions and every step costing at least 1, the Manhattan distance is admissible. With diagonal moves it can overestimate, so use a different one.
+
+## Example
+
+From S you can reach A at cost 1 or B at cost 4. A is 5 from the goal and B is 1 from it. Dijkstra expands A first because it is nearer to the start. With exact estimates, A has f = 6 and B has f = 5, so A* goes to B, reaches the goal at cost 5 and never expands A.
+
+<ConceptWalkthrough
+  title="Order the queue by cost so far plus estimate"
+  nodes={[
+    {id: "s", label: "S", x: 12, y: 50},
+    {id: "a", label: "A", x: 50, y: 20},
+    {id: "b", label: "B", x: 50, y: 80},
+    {id: "g", label: "G", x: 88, y: 50},
+  ]}
+  edges={[
+    {from: "s", to: "a"},
+    {from: "s", to: "b"},
+    {from: "a", to: "g"},
+    {from: "b", to: "g"},
+  ]}
+  frames={[
+    {title: "Expand the start", note: "The edges cost 1 to A and 4 to B. Adding the estimates gives f = 1 + 5 = 6 for A and f = 4 + 1 = 5 for B.", active: ["s"], values: {s: "g 0", a: "f 6", b: "f 5", g: "?"}},
+    {title: "Take B first", note: "B has the smaller total even though A is closer to the start. The edge from B to G costs 1, so G enters the queue with f = 5.", active: ["b"], edges: [{from: "s", to: "b"}], values: {s: "g 0", a: "f 6", b: "f 5", g: "f 5"}},
+    {title: "Pop the goal and skip A", note: "G has the smallest f, so the shortest path costs 5. A still has f = 6, so it cannot lead to anything better.", active: ["g"], edges: [{from: "s", to: "b"}, {from: "b", to: "g"}], values: {s: "g 0", a: "f 6", b: "f 5", g: "g 5"}},
+  ]}
+/>
+
+## Measure the difference
+
+The demo runs three searches on 300 random grids with walls and slow cells: no heuristic, the Manhattan distance, and a deliberately inflated estimate. It checks that the Manhattan version always returns the same cost as Dijkstra, then reports how many cells each one expanded and how often the inflated version returned a longer path.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import heapq
+import random
+
+SIZE = 12
+
+def search(grid, h):
+    start, goal = (0, 0), (SIZE - 1, SIZE - 1)
+    best = {start: 0}
+    queue = [(h(start), 0, start)]
+    expanded = 0
+    while queue:
+        _, g, cell = heapq.heappop(queue)
+        if g > best[cell]:
+            continue
+        if cell == goal:
+            return g, expanded
+        expanded += 1
+        r, c = cell
+        for nr, nc in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
+            if 0 <= nr < SIZE and 0 <= nc < SIZE and grid[nr][nc]:
+                cost = g + grid[nr][nc]
+                if cost < best.get((nr, nc), float("inf")):
+                    best[(nr, nc)] = cost
+                    heapq.heappush(queue, (cost + h((nr, nc)), cost, (nr, nc)))
+    return None, expanded
+
+def zero(cell):
+    return 0
+
+def manhattan(cell):
+    return (SIZE - 1 - cell[0]) + (SIZE - 1 - cell[1])
+
+def greedy_guess(cell):
+    return 6 * manhattan(cell)
+
+random.seed(3)
+totals = {"Dijkstra": 0, "Manhattan": 0, "overestimate": 0}
+solved = 0
+wrong = 0
+for _ in range(300):
+    # 0 is a wall, otherwise the cost of stepping onto the cell
+    grid = [[random.choice([0, 1, 1, 1, 1, 4]) for _ in range(SIZE)] for _ in range(SIZE)]
+    grid[0][0] = grid[SIZE - 1][SIZE - 1] = 1
+    exact, a = search(grid, zero)
+    if exact is None:
+        assert search(grid, manhattan)[0] is None
+        continue
+    cost, b = search(grid, manhattan)
+    assert cost == exact
+    rough, c = search(grid, greedy_guess)
+    assert rough >= exact
+    wrong += rough > exact
+    totals["Dijkstra"] += a
+    totals["Manhattan"] += b
+    totals["overestimate"] += c
+    solved += 1
+
+print("solvable grids:", solved)
+for name, count in totals.items():
+    print(name, "average cells expanded:", count // solved)
+print("grids where the overestimate returned a longer path:", wrong)
+`} />
+
+## Pitfalls
+
+- Using an estimate that can be too high. The search gets faster and quietly returns wrong answers.
+- Marking a node finished when it is first pushed. A cheaper route may still arrive.
+- Expecting a better worst case. A good heuristic skips work on typical inputs, but the bound is the same as Dijkstra's.
+- Using Euclidean distance on a four-direction grid. It is admissible but weaker than Manhattan, so it expands more.
+
+## Practice
+
+1. Allow diagonal moves of cost 1 and change the heuristic so it stays admissible.
+2. Use A* on a sliding 3 by 3 puzzle, where the estimate is the total Manhattan distance of the tiles from their goal squares.
+
+## Quiz
+
+<Quiz id="cp-m21-a-star" tags={["graph", "shortest-path"]} questions={[
+  {type: "mcq", q: "What must a heuristic do for A* to return a shortest path?", options: ["Never overestimate the remaining cost", "Equal the remaining cost exactly", "Increase along every path"], answer: 0, explain: "Underestimates only cost extra work. An overestimate can hide the best path."},
+  {type: "predict", q: "What does A* become when the heuristic is always 0?", options: ["Depth-first search", "Dijkstra", "Greedy best-first search"], answer: 1, explain: "The queue is then ordered by cost from the start alone."},
+]} />
