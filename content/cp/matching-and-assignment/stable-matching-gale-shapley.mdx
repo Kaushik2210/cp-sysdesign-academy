@@ -1,0 +1,161 @@
+---
+title: "Stable Matching with Gale–Shapley"
+track: cp
+module: matching-and-assignment
+order: 6
+difficulty: medium
+estMinutes: 40
+prerequisites: ["cp/matching-and-assignment/bipartite-matching"]
+tags: [matching, stable-matching, gale-shapley, greedy]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Gale–Shapley algorithm"
+    url: https://en.wikipedia.org/wiki/Gale%E2%80%93Shapley_algorithm
+  - title: "Wikipedia: Stable marriage problem"
+    url: https://en.wikipedia.org/wiki/Stable_marriage_problem
+---
+
+## Intuition
+
+Bipartite matching asks how many pairs you can form. Stable matching asks for pairs that nobody wants to break. Three students rank three labs, and each lab ranks the students. A matching is unstable if some student and some lab both prefer each other over what they were given, because they would simply swap. The Gale–Shapley method always finds a matching with no such pair.
+
+## The rule
+
+There are n proposers and n receivers, and everyone ranks the whole other side.
+
+1. Take any unmatched proposer. They propose to the best receiver they have not tried yet.
+2. A free receiver accepts and holds the offer.
+3. A busy receiver keeps whichever of the two they rank higher and frees the other.
+4. Stop when no proposer is unmatched.
+
+Accepting is only tentative. A receiver can trade up later but never trades down.
+
+## Why the result is stable
+
+Suppose proposer p prefers receiver r to their final partner. Then p proposed to r before reaching that partner, and r turned p down, either at once or later. Either way r was holding someone ranked higher, and r only improves after that. So r does not prefer p to its final partner, and the pair cannot break the matching.
+
+The loop ends because nobody proposes to the same receiver twice, so there are at most n squared proposals. Precomputing each receiver's rank table makes every comparison constant time, for O(n²) overall.
+
+## Who benefits
+
+The proposing side gets the best partner that any stable matching could give them, and this does not depend on the order in which free proposers are picked. The receiving side gets the worst. If a problem favours one group, that group should propose.
+
+## Example
+
+Proposers A, B and C rank the receivers: A is X, Y, Z; B is X, Z, Y; C is Y, X, Z. Receivers rank the proposers: X is B, A, C; Y is A, C, B; Z is A, B, C.
+
+A takes X. B proposes to X, which prefers B, so A is freed and moves on to Y. C proposes to Y, which prefers A, then to X, which prefers B, and finally to Z, which accepts.
+
+<ConceptWalkthrough
+  title="Propose, hold and trade up"
+  nodes={[
+    {id: "a", label: "A", x: 24, y: 20},
+    {id: "b", label: "B", x: 24, y: 50},
+    {id: "c", label: "C", x: 24, y: 80},
+    {id: "x", label: "X", x: 76, y: 20},
+    {id: "y", label: "Y", x: 76, y: 50},
+    {id: "z", label: "Z", x: 76, y: 80},
+  ]}
+  edges={[
+    {from: "a", to: "x"},
+    {from: "b", to: "x"},
+    {from: "a", to: "y"},
+    {from: "c", to: "z"},
+  ]}
+  frames={[
+    {title: "A proposes first", note: "X is free, so it holds A for now. The offer is tentative and can still be replaced.", active: ["a", "x"], edges: [{from: "a", to: "x"}]},
+    {title: "X trades up to B", note: "B proposes to X. X ranks B above A, so it takes B and frees A. A moves to the next choice, Y, which is free.", active: ["b", "x", "a", "y"], edges: [{from: "b", to: "x"}, {from: "a", to: "y"}]},
+    {title: "C settles on Z", note: "Y prefers A to C, and X prefers B to C. C reaches Z, which is free. Nobody is unmatched, and no pair wants to swap.", active: ["c", "z"], edges: [{from: "b", to: "x"}, {from: "a", to: "y"}, {from: "c", to: "z"}]},
+  ]}
+/>
+
+## Check it against every matching
+
+The demo solves the example, then generates 600 random instances with up to 5 people per side. For each one it checks that the result is stable, that it used at most n squared proposals, and that no other stable matching gives any proposer a better partner.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from itertools import permutations
+import random
+
+def gale_shapley(proposers, receivers):
+    n = len(proposers)
+    rank = [[0] * n for _ in range(n)]
+    for r, prefs in enumerate(receivers):
+        for position, p in enumerate(prefs):
+            rank[r][p] = position
+    next_choice = [0] * n
+    holds = [None] * n
+    free = list(range(n))
+    proposals = 0
+    while free:
+        p = free.pop()
+        r = proposers[p][next_choice[p]]
+        next_choice[p] += 1
+        proposals += 1
+        current = holds[r]
+        if current is None:
+            holds[r] = p
+        elif rank[r][p] < rank[r][current]:
+            holds[r] = p
+            free.append(current)
+        else:
+            free.append(p)
+    match = [None] * n
+    for r, p in enumerate(holds):
+        match[p] = r
+    return match, proposals
+
+def is_stable(match, proposers, receivers):
+    n = len(match)
+    partner = {r: p for p, r in enumerate(match)}
+    for p in range(n):
+        for r in proposers[p]:
+            if r == match[p]:
+                break
+            if receivers[r].index(p) < receivers[r].index(partner[r]):
+                return False
+    return True
+
+# A, B, C propose to X, Y, Z
+proposers = [[0, 1, 2], [0, 2, 1], [1, 0, 2]]
+receivers = [[1, 0, 2], [0, 2, 1], [0, 1, 2]]
+match, count = gale_shapley(proposers, receivers)
+for p, r in enumerate(match):
+    print("ABC"[p], "is matched with", "XYZ"[r])
+print("proposals:", count)
+
+random.seed(7)
+checked = 0
+for _ in range(600):
+    n = random.randint(1, 5)
+    a = [random.sample(range(n), n) for _ in range(n)]
+    b = [random.sample(range(n), n) for _ in range(n)]
+    match, count = gale_shapley(a, b)
+    assert sorted(match) == list(range(n))
+    assert is_stable(match, a, b)
+    assert count <= n * n
+    for other in permutations(range(n)):
+        if is_stable(list(other), a, b):
+            for p in range(n):
+                assert a[p].index(match[p]) <= a[p].index(other[p])
+    checked += 1
+print("random instances checked against every stable matching:", checked)
+`} />
+
+## Pitfalls
+
+- Searching a receiver's preference list on every comparison. That turns O(n²) into O(n³); build the rank table first.
+- Swapping which side proposes. Both results are stable, but they can be different matchings, and a judge expecting one will reject the other.
+- Restarting a rejected proposer from the top of their list. Keep a pointer to the next choice.
+- Assuming the one-sided version works the same way. When everyone ranks everyone in a single group, as with roommates, a stable matching may not exist.
+
+## Practice
+
+1. Run the example with X, Y and Z proposing, and compare who is better off.
+2. Extend the method so each receiver can hold several proposers up to a capacity, as in college admissions.
+
+## Quiz
+
+<Quiz id="cp-m20-stable-matching" tags={["matching", "greedy"]} questions={[
+  {type: "mcq", q: "What makes a matching unstable?", options: ["Someone did not get their first choice", "Two people who are not paired both prefer each other to their partners", "The pairs were formed in the wrong order"], answer: 1, explain: "Both sides must want to switch. One side wishing for someone else is not enough."},
+  {type: "mcq", q: "Which side gets its best possible stable partners?", options: ["The proposing side", "The receiving side", "Neither, it depends on the processing order"], answer: 0, explain: "Every proposer ends with the best partner available in any stable matching, whatever order they are processed in."},
+]} />
