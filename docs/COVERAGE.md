@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 370 lessons there are 650 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 371 lessons there are 651 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 411 trackable steps and 6 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 412 trackable steps and 6 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -42,7 +42,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 7 Stacks and queues | Complete (6, including noncommutative queue aggregation) | 6 |
 | 8 Hashing | Complete (5) | 5 |
 | 9 Recursion and bitmasks | Complete (5) | 5 |
-| 10 Greedy | Complete (5) | 5 |
+| 10 Greedy | Complete (6, including degree-sequence construction with Havel–Hakimi) | 6 |
 | 11 Graphs: shortest paths and connectivity | Partial (11 lessons: Dijkstra, union-find, minimum spanning tree, topological sort, Bellman-Ford, bipartite graphs, bridges, strongly connected components, 2-SAT, maximum flow, min-cost flow; matching and assignment have their own module) | 11 |
 | 12 Range queries and segment trees | Partial (segment tree, Fenwick tree, sparse table, lazy propagation, persistent segment trees, two-dimensional Fenwick range queries, wavelet trees, segment tree beats, implicit segment trees, disjoint sparse tables, and square-root decomposition with sorted blocks) | 11 |
 | 13 Dynamic programming | Partial (10 lessons: 0/1 knapsack, longest increasing subsequence, coin change, edit distance and LCS, grid paths, bitmask DP, interval DP, digit DP, the convex hull trick, divide and conquer optimisation; see module 19 for Li Chao trees, Knuth optimisation, and the Aliens trick) | 10 |
