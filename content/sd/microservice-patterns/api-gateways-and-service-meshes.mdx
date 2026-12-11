@@ -1,0 +1,141 @@
+---
+title: "API Gateways and Service Meshes"
+track: sd
+module: microservice-patterns
+order: 5
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/microservice-patterns/service-boundaries-and-availability", "sd/microservice-patterns/retry-amplification-and-circuit-breakers"]
+tags: [microservices, api-gateway, service-mesh, proxy, canary]
+type: lesson
+furtherReading:
+  - title: "microservices.io, Pattern: API Gateway"
+    url: https://microservices.io/patterns/apigateway.html
+  - title: "Istio documentation, What is Istio?"
+    url: https://istio.io/latest/docs/concepts/what-is-istio/
+  - title: "Envoy documentation, What is Envoy"
+    url: https://www.envoyproxy.io/docs/envoy/latest/intro/what_is_envoy
+---
+
+## Intuition
+
+Once you have many services, the same chores appear everywhere: checking who is calling, limiting traffic, encrypting connections, retrying, recording metrics. You can write them into every service, or put a proxy in the path and do them once. An **API gateway** does this at the front door, for traffic coming from outside. A **service mesh** does it between services, inside.
+
+## The two places
+
+<Diagram kind="mermaid" code={`flowchart LR
+  C[Clients] --> G[API gateway]
+  subgraph Cluster
+    G --> A[proxy + orders]
+    G --> B[proxy + users]
+    A <--> B
+    A <--> D[proxy + payments]
+  end`} caption="The gateway guards the edge; a mesh places a proxy beside every service" />
+
+| | API gateway | service mesh |
+| --- | --- | --- |
+| traffic | from clients into the system | between services |
+| typical work | authentication, rate limits, routing, request shaping | mutual TLS, retries, timeouts, traffic splitting, metrics |
+| who thinks about it | the team that owns the public API | the platform team |
+| runs as | a few instances at the edge | a proxy next to each service instance |
+
+A mesh has a **data plane**, the proxies that carry requests, and a **control plane** that sends them configuration.
+
+## A gateway in a few lines
+
+The demo is a toy gateway: it rejects unknown keys, limits each caller, and sends a fixed tenth of users to a new version. The same user always gets the same version. The last part estimates what proxy hops add to a request that passes through a chain of services, assuming half a millisecond per proxy.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+
+ROUTES = {"/orders": {"stable": "orders-v1", "canary": "orders-v2", "canary_percent": 10},
+          "/users": {"stable": "users-v1", "canary": None, "canary_percent": 0}}
+KEYS = {"key-alice": "alice", "key-bot": "bot"}
+LIMIT = 5
+used = {}
+
+def bucket(user):
+    # the same user always lands in the same bucket from 0 to 99
+    return int(hashlib.sha256(user.encode()).hexdigest(), 16) % 100
+
+def gateway(path, api_key):
+    user = KEYS.get(api_key)
+    if user is None:
+        return 401, "unknown key"
+    used[user] = used.get(user, 0) + 1
+    if used[user] > LIMIT:
+        return 429, "slow down"
+    route = ROUTES.get(path)
+    if route is None:
+        return 404, "no such route"
+    canary = route["canary"] and bucket(user) < route["canary_percent"]
+    return 200, route["canary"] if canary else route["stable"]
+
+print(gateway("/orders", "key-alice"))
+print(gateway("/orders", "stolen-guess"))
+for i in range(7):
+    status, detail = gateway("/users", "key-bot")
+    print("bot request", i + 1, status, detail)
+
+share = sum(bucket("user" + str(i)) < 10 for i in range(10000)) / 10000
+print("share of users sent to the canary:", share)
+
+# a mesh puts a proxy on both sides of every internal call
+def request_ms(calls_in_chain, service_ms, proxy_ms):
+    return calls_in_chain * (service_ms + 2 * proxy_ms)
+
+for calls in (1, 5, 15):
+    plain = request_ms(calls, 4, 0)
+    meshed = request_ms(calls, 4, 0.5)
+    print(calls, "calls:", plain, "ms without proxies,", meshed, "ms with them")
+`} />
+
+## What it costs
+
+Every proxy adds some latency and uses memory and CPU, and a mesh multiplies that by the number of instances. It is also one more thing that can be misconfigured, and a bad configuration pushed to every proxy at once can take everything down. Roll configuration out gradually, like code.
+
+## Do not put business logic there
+
+A gateway that starts reshaping orders or applying discounts becomes a shared service that every team must change and nobody owns. Keep it to concerns that are the same for all services. Each service must still check that the caller may act on the **specific** record; the gateway only knows who the caller is.
+
+## Trade-offs
+
+<TradeOffs caption="Where to put shared concerns" rows={[
+  { option: "A shared library in each service", pros: "No extra network hop", cons: "One per language, and upgrades need every service to redeploy", chooseWhen: "A few services in one language" },
+  { option: "API gateway only", pros: "One place for public traffic rules", cons: "Internal calls are not covered", chooseWhen: "Most systems to begin with" },
+  { option: "Gateway plus service mesh", pros: "Uniform encryption, retries and metrics everywhere", cons: "Operational weight and added latency", chooseWhen: "Many services, several languages and a team to run the platform" },
+  { option: "One gateway per client type", pros: "Web and mobile get responses shaped for them", cons: "More code to maintain", chooseWhen: "Clients with very different needs" }
+]} />
+
+## Pitfalls
+
+- Retrying in the gateway, the mesh and the client at once, which multiplies load during an outage.
+- Making the gateway a single instance, so it takes down everything with it.
+- Trusting any request that came from inside the network. Authenticate service-to-service calls too.
+- Adopting a mesh for three services. The cost is real and the benefit is small.
+- Timeouts that grow deeper in the chain, so the caller gives up while work continues below.
+
+## What would you choose and why?
+
+A company has 6 services in two languages, public mobile and web clients, and a two-person platform team. They want encryption between services and a way to release to 5 percent of users. What do you add first, and what would make you adopt a mesh later?
+
+<ConceptWalkthrough title="Filter at the edge before routing" nodes={[
+  {"id":"client","label":"Client","x":14,"y":47},
+  {"id":"gate","label":"Gateway","x":50,"y":47},
+  {"id":"service","label":"Service","x":86,"y":47},
+]} edges={[
+  {"from":"client","to":"gate"},
+  {"from":"gate","to":"service"},
+]} frames={[
+  {"title":"Identify the caller","note":"The gateway checks the credential. An unknown caller is turned away and no service does any work.","active":["client","gate"],"values":{"client":"request","gate":"check key","service":"idle"}},
+  {"title":"Apply the limit","note":"A known caller who has used up their allowance gets a 429 response here, so the load never reaches the services.","active":["gate"],"values":{"client":"request","gate":"within limit","service":"idle"}},
+  {"title":"Choose a version and forward","note":"The gateway picks the stable or canary version from a hash of the user, then forwards the request.","active":["gate","service"],"values":{"client":"waiting","gate":"route","service":"v1 or v2"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m13-gateway-mesh" tags={["microservices", "api-gateway"]} questions={[
+  { type: "mcq", q: "Which traffic is a service mesh mainly concerned with?", options: ["Between services inside the system", "Between a browser and a CDN", "Between a service and its disk"], answer: 0, explain: "The gateway handles traffic from outside; the mesh handles service-to-service calls." },
+  { type: "mcq", q: "Why choose the canary version from a hash of the user id?", options: ["It is faster than random numbers", "Each user consistently sees the same version", "It encrypts the request"], answer: 1, explain: "A random choice per request would flip a user between versions." },
+  { type: "predict", q: "A request passes through 10 services and each call crosses two proxies adding 0.5 ms each. How much latency do the proxies add?", options: ["0.5 ms", "5 ms", "10 ms"], answer: 2, explain: "Ten calls times two proxies times half a millisecond." },
+  { type: "multi", q: "Which belong in a gateway?", options: ["Authentication", "Rate limiting", "Calculating order discounts", "Routing"], answer: [0, 1, 3], explain: "Discounts are business logic and belong in the service that owns orders." }
+]} />

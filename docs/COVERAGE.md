@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 385 lessons there are 665 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 390 lessons there are 670 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 426 trackable steps and 3 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 431 trackable steps and 2 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -75,9 +75,9 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 9 Storage | Complete (4) | 4 |
 | 10 Scalability and rate limiting | Complete (5; the rate limiter links to the interactive simulator) | 5 |
 | 11 Distributed systems theory | Complete (4: consistency models and PACELC, logical and vector clocks, failure detection and gossip, two-phase commit and sagas; no consensus lesson yet, see module 12) | 4 |
-| 12 Consensus and coordination | Complete (4: consensus and majorities, Raft leader election, Raft log replication and safety, leases and fencing tokens; Paxos is described, not walked through; no Raft implementation exercise yet) | 4 |
-| 13 Microservice patterns | Complete (4: service boundaries and availability, retry amplification and circuit breakers, CQRS and event sourcing, evolving APIs and events; no service mesh or API gateway lesson beyond module 5) | 4 |
-| 14 Search systems | Complete (4: inverted indexes and text analysis, TF-IDF and BM25 ranking, scatter-gather and tail latency, vector search and ANN; no typeahead or learning-to-rank lesson) | 4 |
+| 12 Consensus and coordination | Complete (5: consensus and majorities, Raft leader election, Raft log replication and safety, leases and fencing tokens, and Paxos with a randomized safety simulation; no Raft implementation exercise yet) | 5 |
+| 13 Microservice patterns | Complete (5: service boundaries and availability, retry amplification and circuit breakers, CQRS and event sourcing, evolving APIs and events, API gateways and service meshes) | 5 |
+| 14 Search systems | Complete (5: inverted indexes and text analysis, TF-IDF and BM25 ranking, scatter-gather and tail latency, vector search and ANN, learning to rank; typeahead is covered by the autocomplete case study in module 18) | 5 |
 | 15 Security | Complete (6: passwords, sessions and MFA; tokens, OAuth 2.0 and JWT; TLS, encryption at rest and key management; web and API attacks; software supply chain security; cloud IAM and least privilege) | 6 |
 | 16 Observability and reliability | Complete (4: logs, metrics and traces; SLOs, error budgets and burn-rate alerts; safe deployments, canaries and feature flags; backups, disaster recovery and chaos engineering. See module 24 for incident telemetry and capacity testing) | 4 |
 | 17 Case studies: core services | Partial (19: URL shortener, distributed key-value store, chat system, notification system, news feed, web crawler, payment system, video streaming, ride-hailing, maps and navigation, social graph and friend recommendations, collaborative editor, email service, web search engine, proximity service, calendar and meeting scheduler, multiplayer game backend, e-learning platform, paste sharing and expiry) | 19 |
@@ -92,7 +92,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 26 ML platform case studies | Partial (point-in-time feature storage, staged model deployment, recommendation serving and experiment evaluation, recoverable distributed training, model decision review queues, and layout-aware document ingestion) | 6 |
 | 27 Object-oriented design and patterns | Complete (3: SOLID principles in practice, creational and structural patterns, behavioural patterns; examples are in Python, so patterns that dissolve into functions there are called out) | 3 |
 | 28 LLD case studies | Partial (parking lot, LRU cache, vending machine, elevator system, rate limiter, library management, expense splitter, logger, in-memory file system invariants, tic-tac-toe state transitions, ticket booking hold and confirmation rules, chess move validation and king safety, bounded task execution, and timing wheels for connection deadlines) | 14 |
-| 29 Designing AI-powered systems | Complete for its planned scope (4: serving large language models with a batching and cost simulation; retrieval-augmented generation with a chunking and hybrid-retrieval experiment; agent reliability with compounding-error, retry and budget simulations; evaluation and monitoring with statistical power, judge-bias and cost-tail simulations. Not covered: fine-tuning, multimodal systems, model training infrastructure) | 4 |
+| 29 Designing AI-powered systems | Complete for its planned scope (6: serving large language models with a batching and cost simulation; retrieval-augmented generation with a chunking and hybrid-retrieval experiment; agent reliability with compounding-error, retry and budget simulations; evaluation and monitoring with statistical power, judge-bias and cost-tail simulations; fine-tuning with a toy low-rank adapter experiment; multimodal pipelines with a resolution and cost model. Training infrastructure is covered by the distributed training case study in module 26) | 6 |
 
 ## Known gaps and caveats
 

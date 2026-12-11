@@ -1,0 +1,181 @@
+---
+title: "Paxos: Agreement Through Overlapping Majorities"
+track: sd
+module: consensus-and-coordination
+order: 5
+difficulty: hard
+estMinutes: 45
+prerequisites: ["sd/consensus-and-coordination/consensus-and-majorities", "sd/consensus-and-coordination/raft-leader-election"]
+tags: [consensus, paxos, quorum, distributed-systems]
+type: lesson
+furtherReading:
+  - title: "Leslie Lamport, Paxos Made Simple"
+    url: https://lamport.azurewebsites.net/pubs/paxos-simple.pdf
+  - title: "Ongaro and Ousterhout, In Search of an Understandable Consensus Algorithm (Raft)"
+    url: https://raft.github.io/raft.pdf
+---
+
+## Intuition
+
+Five servers must agree on one value, say which node holds a lock. Messages get lost, servers pause, and several of them may propose different values at once. Paxos guarantees that **at most one value is ever chosen**, however unlucky the timing. Its whole safety argument rests on one fact: any two majorities of the same group share at least one member.
+
+## The roles
+
+| role | job |
+| --- | --- |
+| proposer | suggests a value and drives the protocol |
+| acceptor | votes, and remembers what it promised and accepted |
+| learner | finds out which value was chosen |
+
+One server usually plays all three.
+
+## The two phases
+
+Each proposal carries a number that no other proposal uses.
+
+**Phase 1, prepare.** The proposer asks acceptors to promise not to accept anything numbered lower than n. An acceptor that agrees also reports the value it has already accepted, if any.
+
+**Phase 2, accept.** With promises from a majority, the proposer asks them to accept a value. **If any promise reported an accepted value, it must propose the one with the highest number, not its own.** The value is chosen once a majority accepts it.
+
+<Diagram kind="mermaid" code={`sequenceDiagram
+  participant P as Proposer
+  participant A as Acceptor A
+  participant B as Acceptor B
+  participant C as Acceptor C
+  P->>A: prepare(2)
+  P->>B: prepare(2)
+  A-->>P: promise, nothing accepted yet
+  B-->>P: promise, I accepted red in proposal 1
+  Note over P: must propose red
+  P->>A: accept(2, red)
+  P->>B: accept(2, red)
+  A-->>P: accepted
+  B-->>P: accepted
+  Note over P,C: majority reached, red is chosen`} caption="A later proposer discovers the earlier value and carries it forward" />
+
+## Why only one value can win
+
+Suppose red was accepted by a majority. A later proposer needs promises from a majority too, and the two groups overlap, so at least one reply mentions red. The adopt rule makes the later proposer push red again. A different value can never gather a majority after that.
+
+## See the rule matter
+
+The demo runs 5000 random schedules with three competing proposers and lost messages, first with the real protocol and then with the adopt rule removed. Compare the number of runs that produced two different decisions.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Acceptor:
+    def __init__(self):
+        self.promised = 0
+        self.accepted = None            # (number, value)
+
+    def prepare(self, number):
+        if number > self.promised:
+            self.promised = number
+            return True, self.accepted
+        return False, None
+
+    def accept(self, number, value):
+        if number >= self.promised:
+            self.promised = number
+            self.accepted = (number, value)
+            return True
+        return False
+
+def proposer(acceptors, number, value, chosen, rng, careful):
+    majority = len(acceptors) // 2 + 1
+    promises = []
+    for a in rng.sample(acceptors, len(acceptors)):
+        yield                                   # other proposers may run here
+        if rng.random() < 0.2:
+            continue                            # message lost
+        ok, previous = a.prepare(number)
+        if ok:
+            promises.append(previous)
+    if len(promises) < majority:
+        return
+    earlier = [p for p in promises if p is not None]
+    if careful and earlier:
+        value = max(earlier)[1]                 # adopt the newest value already accepted
+    votes = 0
+    for a in rng.sample(acceptors, len(acceptors)):
+        yield
+        if rng.random() < 0.2:
+            continue
+        if a.accept(number, value):
+            votes += 1
+            if votes == majority:
+                chosen.append(value)
+
+def run(seed, careful):
+    rng = random.Random(seed)
+    acceptors = [Acceptor() for _ in range(5)]
+    chosen = []
+    active = [proposer(acceptors, n, name, chosen, rng, careful)
+              for n, name in ((1, "red"), (2, "green"), (3, "blue"))]
+    while active:
+        p = rng.choice(active)
+        try:
+            next(p)
+        except StopIteration:
+            active.remove(p)
+    return set(chosen)
+
+for careful in (True, False):
+    results = [run(seed, careful) for seed in range(5000)]
+    decided = sum(1 for r in results if r)
+    broken = sum(1 for r in results if len(r) > 1)
+    label = "Paxos" if careful else "skipping the adopt rule"
+    print(label, "| runs that decided:", decided, "| runs with two different decisions:", broken)
+    if careful:
+        assert broken == 0
+    else:
+        assert broken > 0
+`} />
+
+## Safety is guaranteed, progress is not
+
+Two proposers can keep interrupting each other: each prepare cancels the other's pending accept. Some runs in the demo decide nothing for this reason or because of lost messages. Real systems elect one **leader** to propose, and retry with random delays. That does not affect safety, only how quickly a decision arrives.
+
+## From one value to a log
+
+Running this once decides one value. A replicated database needs a sequence of them. **Multi-Paxos** elects a stable leader that runs phase 1 once and then only phase 2 for each new log entry. Raft is a closely related design that spells out leader election and log handling as part of the protocol.
+
+## Trade-offs
+
+<TradeOffs caption="Ways to get agreement" rows={[
+  { option: "Single-value Paxos", pros: "Small and provably safe", cons: "Two round trips and possible duelling proposers", chooseWhen: "Rare one-off decisions" },
+  { option: "Multi-Paxos", pros: "One round trip per entry with a stable leader", cons: "Many details are left to the implementer", chooseWhen: "You are using a system or library that already provides it" },
+  { option: "Raft", pros: "Specified completely, with many implementations", cons: "All writes go through the leader", chooseWhen: "The usual choice for a new replicated service" },
+  { option: "A hosted coordination service", pros: "Someone else runs and tests the consensus", cons: "A dependency with its own latency and limits", chooseWhen: "Most applications that only need locks or configuration" }
+]} />
+
+## Pitfalls
+
+- Proposing your own value after learning that another was accepted. This is exactly what the broken run does.
+- Reusing proposal numbers. Combine a counter with the server id so they are unique.
+- Keeping the promise only in memory. An acceptor must write it to disk before replying, or a restart can break it.
+- Counting a majority of the servers that are reachable. It must be a majority of the whole configured group.
+- Using an even group size. Four servers tolerate one failure, the same as three.
+
+## What would you choose and why?
+
+You need exactly one scheduler instance to be active across three data centres, and a pause of a few seconds during failover is acceptable. Would you implement consensus, embed a Raft library, or use a coordination service? What else must the scheduler do so that a paused old leader cannot cause damage?
+
+<ConceptWalkthrough title="Carry an accepted value into the next proposal" nodes={[
+  {"id":"a","label":"A","x":20,"y":50},
+  {"id":"b","label":"B","x":50,"y":50},
+  {"id":"c","label":"C","x":80,"y":50},
+]} frames={[
+  {"title":"Proposal 1 reaches a majority","note":"A proposer gets A and B to accept red. Two of three is a majority, so red is chosen even if the proposer crashes now.","active":["a","b"],"values":{"a":"red","b":"red","c":"empty"}},
+  {"title":"Proposal 2 asks for promises","note":"A new proposer wants blue. It hears from B and C. B reports that it already accepted red.","active":["b","c"],"values":{"a":"red","b":"red","c":"promised"}},
+  {"title":"It must propose red","note":"The new proposer drops blue and asks B and C to accept red. The decision does not change.","active":["b","c"],"values":{"a":"red","b":"red","c":"red"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m12-paxos" tags={["consensus", "paxos"]} questions={[
+  { type: "mcq", q: "Why must any two majorities of the same group matter to safety?", options: ["They always include the leader", "They share at least one member, who can report what was accepted", "They make messages arrive faster"], answer: 1, explain: "The shared member carries knowledge of the earlier decision to the later proposer." },
+  { type: "mcq", q: "A proposer wants blue, but a promise reports that red was accepted. What does it propose?", options: ["blue", "red", "nothing, it gives up for ever"], answer: 1, explain: "It must adopt the value with the highest proposal number among those reported." },
+  { type: "mcq", q: "How many failures can a group of five acceptors survive and still make progress?", options: ["1", "2", "4"], answer: 1, explain: "Three of five still form a majority." },
+  { type: "mcq", q: "What can happen when two proposers keep outbidding each other?", options: ["Two values are chosen", "No value is chosen for a while", "Acceptors lose their data"], answer: 1, explain: "Safety holds, but progress needs one proposer to get through, which is why systems elect a leader." }
+]} />

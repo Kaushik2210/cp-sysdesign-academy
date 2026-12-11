@@ -1,0 +1,166 @@
+---
+title: "Fine-Tuning Language Models"
+track: sd
+module: ai-systems
+order: 5
+difficulty: medium
+estMinutes: 40
+prerequisites: ["sd/ai-systems/serving-large-language-models", "sd/ai-systems/retrieval-augmented-generation"]
+tags: [ai, fine-tuning, lora, training, evaluation]
+type: lesson
+furtherReading:
+  - title: "Hu et al., LoRA: Low-Rank Adaptation of Large Language Models"
+    url: https://arxiv.org/abs/2106.09685
+  - title: "Dettmers et al., QLoRA: Efficient Finetuning of Quantized LLMs"
+    url: https://arxiv.org/abs/2305.14314
+---
+
+## Intuition
+
+A general model knows a great deal but does not know how **you** want things done. Fine-tuning continues its training on your examples so that the behaviour you want becomes the default. It is good at teaching a format, a tone or a narrow skill. It is a poor way to teach facts that change.
+
+## Try the cheaper options first
+
+| need | usually best |
+| --- | --- |
+| clearer instructions or a few examples | prompting |
+| current or private facts, with sources | retrieval |
+| a consistent format or style at high volume | fine-tuning |
+| a small cheap model that matches a large one on one task | fine-tuning on the large model's reviewed outputs, where its terms allow |
+
+## Adapters
+
+A large model has billions of weights, and updating all of them needs a lot of memory and produces a full copy per task. **LoRA** freezes the original weights and learns a small low-rank change alongside each of some layers. The adapter is tiny, trains on modest hardware and can be swapped per customer or task. **QLoRA** additionally stores the frozen model in 4-bit form to save memory.
+
+## Why fewer trainable weights can help
+
+The demo is a deliberately tiny model, not a language model. The new task differs from the base by one simple change, and the training set is small and noisy. Updating all 144 weights fits the training data better but does worse on new examples, because it also learns the noise. The 24-weight adapter cannot fit the noise, so it generalises. Real tasks are not guaranteed to be this tidy, so measure both.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+random.seed(12)
+D = 12
+
+def vec():
+    return [random.gauss(0, 1) for _ in range(D)]
+
+def apply(m, x):
+    return [sum(a * b for a, b in zip(row, x)) for row in m]
+
+base = [vec() for _ in range(D)]
+# the new task differs from the base model by one simple (rank 1) change
+u_true, v_true = vec(), vec()
+target = [[base[i][j] + 0.3 * u_true[i] * v_true[j] for j in range(D)] for i in range(D)]
+
+def examples(count, noise):
+    out = []
+    for _ in range(count):
+        x = vec()
+        out.append((x, [y + random.gauss(0, noise) for y in apply(target, x)]))
+    return out
+
+# a small, noisy set to learn from, and clean examples to test on
+train, held_out = examples(30, 1.0), examples(200, 0.0)
+
+def error(predict, data):
+    total = sum((p - y) ** 2 for x, want in data for p, y in zip(predict(x), want))
+    return total / (len(data) * D)
+
+def train_full(steps=6000, rate=0.01):
+    w = [row[:] for row in base]
+    for step in range(steps):
+        x, want = random.choice(train)
+        miss = [p - y for p, y in zip(apply(w, x), want)]
+        r = rate / (1 + step / 1500)
+        for i in range(D):
+            for j in range(D):
+                w[i][j] -= r * miss[i] * x[j]
+    return lambda x: apply(w, x)
+
+def train_low_rank(steps=12000, rate=0.005):
+    u = [random.gauss(0, 0.1) for _ in range(D)]
+    v = [random.gauss(0, 0.1) for _ in range(D)]
+
+    def predict(x):
+        s = sum(a * b for a, b in zip(v, x))
+        return [p + u[i] * s for i, p in enumerate(apply(base, x))]
+
+    for step in range(steps):
+        x, want = random.choice(train)
+        miss = [p - y for p, y in zip(predict(x), want)]
+        s = sum(a * b for a, b in zip(v, x))
+        back = sum(a * b for a, b in zip(miss, u))
+        r = rate / (1 + step / 3000)
+        for i in range(D):
+            u[i] -= r * miss[i] * s
+        for j in range(D):
+            v[j] -= r * back * x[j]
+    return predict
+
+untouched = error(lambda x: apply(base, x), held_out)
+full = train_full()
+low = train_low_rank()
+print("no fine-tuning, error on new examples:", round(untouched, 3))
+print("update all", D * D, "weights:   train", round(error(full, train), 3), " new", round(error(full, held_out), 3))
+print("rank 1 adapter,", 2 * D, "weights: train", round(error(low, train), 3), " new", round(error(low, held_out), 3))
+assert error(low, held_out) < error(full, held_out)
+assert error(full, train) < error(low, train)
+
+size, rank = 4096, 8
+print("one 4096 x 4096 layer:", size * size, "weights; rank 8 adapter:", 2 * size * rank)
+`} />
+
+## The pipeline around training
+
+<Diagram kind="mermaid" code={`flowchart LR
+  D[Collect examples] --> C[Clean, deduplicate, remove private data]
+  C --> S[Split into train and held-out sets]
+  S --> T[Train adapter]
+  T --> E{Beats the baseline on held-out set?}
+  E -->|no| D
+  E -->|yes| R[Roll out to a small share of traffic]`} caption="Most of the work is data and evaluation, not the training run" />
+
+Write the evaluation before training, and record the score of the plain prompted model. Without that baseline you cannot tell whether fine-tuning bought anything.
+
+## Trade-offs
+
+<TradeOffs caption="Ways to change model behaviour" rows={[
+  { option: "Prompting", pros: "Instant to change, no training", cons: "Long prompts cost tokens on every call", chooseWhen: "Always try this first" },
+  { option: "Retrieval", pros: "Facts stay current and can be cited", cons: "Needs an index and good search", chooseWhen: "The answer depends on documents" },
+  { option: "LoRA adapter", pros: "Cheap to train and store; easy to swap", cons: "Needs good examples and retraining when the base changes", chooseWhen: "A stable behaviour you need many times" },
+  { option: "Full fine-tuning", pros: "Largest possible change", cons: "Expensive, and can damage general abilities", chooseWhen: "Rare, with plenty of data and a clear measured need" }
+]} />
+
+## Pitfalls
+
+- Test examples that also appear in training, which makes the score look excellent and mean nothing.
+- Training on data containing personal or secret information. A model can repeat it.
+- Expecting fine-tuning to stop invented facts. It can make wrong answers sound more confident.
+- Never measuring general abilities and safety again after training.
+- Keeping no record of which data and base model produced which adapter.
+
+## What would you choose and why?
+
+A support team wants replies in a strict JSON format, in the company's tone, using product details that change weekly. They have 3000 past tickets. Which parts do you solve by prompting, retrieval and fine-tuning, and how do you know each one worked?
+
+<ConceptWalkthrough title="Learn a small change beside frozen weights" nodes={[
+  {"id":"base","label":"Base","x":24,"y":28},
+  {"id":"adapter","label":"Adapter","x":24,"y":72},
+  {"id":"out","label":"Output","x":76,"y":50},
+]} edges={[
+  {"from":"base","to":"out"},
+  {"from":"adapter","to":"out"},
+]} frames={[
+  {"title":"Start from the frozen model","note":"The original weights produce the usual behaviour. The adapter starts as no change.","active":["base","out"],"values":{"base":"frozen","adapter":"zero","out":"generic"}},
+  {"title":"Train only the adapter","note":"Errors on your examples update the small matrices. The base weights stay exactly as they were.","active":["adapter"],"values":{"base":"frozen","adapter":"learning","out":"improving"}},
+  {"title":"Add the two together","note":"At run time the output combines both paths. Removing the adapter restores the original model.","active":["base","adapter","out"],"values":{"base":"frozen","adapter":"trained","out":"specialised"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m29-fine-tuning" tags={["ai", "fine-tuning"]} questions={[
+  { type: "mcq", q: "Product prices change daily. How should the assistant know them?", options: ["Fine-tune every night", "Retrieve them when answering", "Put them all in the model's name"], answer: 1, explain: "Retrieval reflects changes immediately and can show its source." },
+  { type: "mcq", q: "What does LoRA train?", options: ["Every weight in the model", "A small low-rank change next to frozen weights", "Only the tokenizer"], answer: 1, explain: "The base stays fixed, so the trainable part is small." },
+  { type: "predict", q: "A layer is 1000 by 1000. How many weights does a rank 4 adapter add?", options: ["4000", "8000", "4000000"], answer: 1, explain: "Two matrices of 1000 by 4." },
+  { type: "mcq", q: "What should you have before training?", options: ["A held-out evaluation and a baseline score", "A bigger model", "A new name for the adapter"], answer: 0, explain: "Without them there is no way to tell whether training helped." }
+]} />

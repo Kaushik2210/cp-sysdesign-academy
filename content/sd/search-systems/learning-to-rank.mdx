@@ -1,0 +1,151 @@
+---
+title: "Learning to Rank"
+track: sd
+module: search-systems
+order: 5
+difficulty: medium
+estMinutes: 40
+prerequisites: ["sd/search-systems/ranking-tf-idf-and-bm25"]
+tags: [search, ranking, machine-learning, ndcg, evaluation]
+type: lesson
+furtherReading:
+  - title: "Burges, From RankNet to LambdaRank to LambdaMART: An Overview"
+    url: https://www.microsoft.com/en-us/research/publication/from-ranknet-to-lambdarank-to-lambdamart-an-overview/
+  - title: "Wikipedia: Learning to rank"
+    url: https://en.wikipedia.org/wiki/Learning_to_rank
+  - title: "Wikipedia: Discounted cumulative gain"
+    url: https://en.wikipedia.org/wiki/Discounted_cumulative_gain
+---
+
+## Intuition
+
+BM25 scores how well the words match. But users also care whether a page is fresh, popular and trustworthy. How much should each count? Guessing the weights by hand stops working after three or four signals. **Learning to rank** learns them from examples of which results were better.
+
+## Two stages
+
+Scoring every document with an expensive model is too slow, so search runs in two steps.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  Q[Query] --> R[Retrieve with BM25 or vector search]
+  R -->|a few hundred candidates| F[Compute features]
+  F --> M[Ranking model]
+  M -->|top 10| U[Results]
+  U -.clicks and ratings.-> T[Training data]
+  T -.new model.-> M`} caption="A cheap first stage finds candidates; a better model orders them" />
+
+The first stage decides what **can** appear. The ranker cannot rescue a document that was never retrieved.
+
+## Three ways to frame it
+
+| approach | learns | note |
+| --- | --- | --- |
+| pointwise | a score for each document on its own | simple, but ignores that only the order matters |
+| pairwise | which of two documents should come first | what the demo does |
+| listwise | the quality of the whole ordering | closest to the real goal, more involved |
+
+## Measuring the order
+
+**NDCG** (normalised discounted cumulative gain) gives each result a value based on its relevance grade, discounts it the further down it appears, and divides by the score of the best possible order. A perfect ranking scores 1. NDCG@5 looks only at the first five results.
+
+## Train one
+
+The demo invents queries where true quality depends on keyword match, freshness and past clicks, plus noise. It learns three weights from pairs of documents, then compares NDCG on queries it never saw against ranking by keyword score alone. This is synthetic data, so the size of the gain says nothing about a real search engine.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+import random
+
+random.seed(8)
+
+def make_query():
+    docs = []
+    for _ in range(12):
+        text = random.random()        # keyword match score
+        fresh = random.random()       # how recent
+        clicks = random.random()      # past popularity
+        noise = random.gauss(0, 0.15)
+        quality = 0.8 * text + 0.5 * fresh + 1.4 * clicks + noise
+        grade = 3 if quality > 1.9 else 2 if quality > 1.5 else 1 if quality > 1.1 else 0
+        docs.append(([text, fresh, clicks], grade))
+    return docs
+
+def ndcg(docs, score, k=5):
+    def dcg(items):
+        return sum((2 ** grade - 1) / math.log2(i + 2) for i, (_, grade) in enumerate(items[:k]))
+    ranked = sorted(docs, key=lambda d: score(d[0]), reverse=True)
+    best = dcg(sorted(docs, key=lambda d: d[1], reverse=True))
+    return dcg(ranked) / best if best else 1.0
+
+train = [make_query() for _ in range(200)]
+test = [make_query() for _ in range(200)]
+
+def dot(w, x):
+    return sum(a * b for a, b in zip(w, x))
+
+weights = [0.0, 0.0, 0.0]
+for _ in range(5):
+    for docs in train:
+        for _ in range(20):
+            (a, ga), (b, gb) = random.sample(docs, 2)
+            if ga == gb:
+                continue
+            if ga < gb:
+                a, b = b, a
+            difference = [x - y for x, y in zip(a, b)]
+            wrong = 1 / (1 + math.exp(dot(weights, difference)))   # chance the order is wrong
+            weights = [w + 0.1 * wrong * d for w, d in zip(weights, difference)]
+
+def average(score):
+    return sum(ndcg(docs, score) for docs in test) / len(test)
+
+keyword = average(lambda x: x[0])
+learned = average(lambda x: dot(weights, x))
+print("learned weights (keyword, freshness, clicks):", [round(w, 1) for w in weights])
+print("NDCG@5 using keyword score only:", round(keyword, 3))
+print("NDCG@5 using the learned ranker:", round(learned, 3))
+assert learned > keyword
+`} />
+
+## Where the labels come from
+
+- **Human ratings** are consistent but slow and costly.
+- **Clicks** are plentiful but biased: people click what is shown first, whether or not it is best. Correct for position, for example by occasionally shuffling results and measuring the effect.
+- **Stronger signals** such as a purchase or a long read are rarer but more meaningful.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a ranker" rows={[
+  { option: "BM25 only", pros: "No training data, fast and explainable", cons: "Ignores every signal except words", chooseWhen: "New search with no usage data" },
+  { option: "Hand-tuned boosts", pros: "Quick to add and easy to understand", cons: "Weights interact and drift", chooseWhen: "A few clear signals" },
+  { option: "Gradient-boosted trees", pros: "Strong on mixed features and cheap to serve", cons: "Needs labelled data and a feature pipeline", chooseWhen: "The common choice once you have clicks or ratings" },
+  { option: "Neural re-ranker on the text", pros: "Understands meaning", cons: "Expensive, so only for a short candidate list", chooseWhen: "Quality justifies the latency and cost" }
+]} />
+
+## Pitfalls
+
+- Computing features differently in training and in serving. The model then sees inputs it never learned from.
+- Training on clicks without correcting for position, so the model learns to repeat the old ranking.
+- Splitting training and test data by document instead of by query, which leaks information.
+- Improving the offline score and skipping an online experiment. Users have the last word.
+
+## What would you choose and why?
+
+An online shop ranks products by keyword score. It logs searches, clicks and purchases but has no human ratings. Describe your first training set, the features, how you would handle position bias and how you would decide whether to launch.
+
+<ConceptWalkthrough title="Correct a pair that is in the wrong order" nodes={[
+  {"id":"a","label":"Doc A","x":25,"y":30},
+  {"id":"b","label":"Doc B","x":75,"y":30},
+  {"id":"w","label":"Weights","x":50,"y":76},
+]} frames={[
+  {"title":"The model prefers A","note":"A matches the words better, so with keyword weight alone it scores higher. Users, however, consistently chose B.","active":["a","b"],"values":{"a":"score 0.9","b":"score 0.4","w":"words only"}},
+  {"title":"Measure the mistake","note":"The pair is in the wrong order. Compare the two feature lists: B is much more popular than A.","active":["a","b","w"],"values":{"a":"clicks low","b":"clicks high","w":"adjust"}},
+  {"title":"Shift the weights","note":"Training raises the weight on clicks until B scores above A. Repeating this over many pairs finds a balance.","active":["b","w"],"values":{"a":"lower","b":"higher","w":"words + clicks"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m14-learning-to-rank" tags={["search", "ranking"]} questions={[
+  { type: "mcq", q: "Why use two stages?", options: ["The expensive model only needs to score a few hundred candidates", "BM25 cannot sort", "Two models always disagree"], answer: 0, explain: "Cheap retrieval narrows millions of documents to a set small enough to score carefully." },
+  { type: "mcq", q: "What does a pairwise ranker learn?", options: ["The exact click count of each page", "Which of two documents should rank higher", "The best query wording"], answer: 1, explain: "It trains on pairs, because only relative order matters." },
+  { type: "mcq", q: "Why are raw clicks a biased label?", options: ["Results shown higher get clicked more regardless of quality", "Clicks are always random", "Clicks cannot be stored"], answer: 0, explain: "This is position bias." },
+  { type: "predict", q: "What is the NDCG of a perfectly ordered result list?", options: ["0", "0.5", "1"], answer: 2, explain: "It is divided by the score of the ideal order, which it equals." }
+]} />

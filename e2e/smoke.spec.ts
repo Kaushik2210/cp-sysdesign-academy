@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("385");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("390");
   });
 });
 
@@ -1614,6 +1614,21 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/security/cloud-iam-and-least-privilege/", [
       ["Contain a compromised service", "Stop at the boundary"],
+    ], true],
+    ["/sd/consensus-and-coordination/paxos-and-quorum-overlap/", [
+      ["Carry an accepted value into the next proposal", "It must propose red"],
+    ], true],
+    ["/sd/microservice-patterns/api-gateways-and-service-meshes/", [
+      ["Filter at the edge before routing", "Choose a version and forward"],
+    ], true],
+    ["/sd/search-systems/learning-to-rank/", [
+      ["Correct a pair that is in the wrong order", "Shift the weights"],
+    ], true],
+    ["/sd/ai-systems/fine-tuning-language-models/", [
+      ["Learn a small change beside frozen weights", "Add the two together"],
+    ], true],
+    ["/sd/ai-systems/designing-multimodal-systems/", [
+      ["Shrink until the detail you need is still there", "Fit to the task"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

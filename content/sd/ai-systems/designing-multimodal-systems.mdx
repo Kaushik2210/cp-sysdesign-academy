@@ -1,0 +1,130 @@
+---
+title: "Designing Multimodal Systems"
+track: sd
+module: ai-systems
+order: 6
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/ai-systems/serving-large-language-models"]
+tags: [ai, multimodal, images, cost, pipelines]
+type: lesson
+furtherReading:
+  - title: "Radford et al., Learning Transferable Visual Models From Natural Language Supervision (CLIP)"
+    url: https://arxiv.org/abs/2103.00020
+  - title: "Dosovitskiy et al., An Image is Worth 16x16 Words"
+    url: https://arxiv.org/abs/2010.11929
+---
+
+## Intuition
+
+A multimodal system takes in more than text: photos, scanned forms, audio, video. Many models handle an image by cutting it into small patches and treating each patch like a word. So **a bigger image is a longer input**, with more cost and more delay. Much of the design work is deciding how much detail the task really needs.
+
+## Two families you will use
+
+| model type | what it does | typical use |
+| --- | --- | --- |
+| shared embedding | maps images and text into the same vector space | search photos with a text query |
+| generative multimodal | reads images or audio and writes text | answer questions about a document |
+
+Embeddings are computed once and searched cheaply. Generation runs again for every question.
+
+## A pipeline
+
+<Diagram kind="mermaid" code={`flowchart LR
+  U[Upload] --> V[Validate type and size, scan]
+  V --> P[Resize, split pages, sample frames]
+  P --> E[Embed and index]
+  P --> M[Model call]
+  E --> M
+  M --> C[Check output against a schema]
+  C -->|unsure| H[Human review]
+  C -->|ok| O[Result]`} caption="Preprocessing decides most of the cost" />
+
+## What resolution costs
+
+The demo assumes one token per 28 by 28 pixel patch. Real models count differently, so use your provider's formula. It shrinks a scanned page and reports both the token count and the height of the small print, then finds the smallest size that keeps the print readable. It also compares sampling video at 30 frames per second and at 1.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+
+PATCH = 28                 # assumed: one token per 28 x 28 pixel patch (varies by model)
+
+def image_tokens(width, height):
+    return math.ceil(width / PATCH) * math.ceil(height / PATCH)
+
+def resize(width, height, longest):
+    scale = min(1.0, longest / max(width, height))
+    return round(width * scale), round(height * scale)
+
+# a scanned page, 2480 x 3508 pixels, whose small print is 30 pixels tall
+width, height, letter = 2480, 3508, 30
+print("longest side | tokens | small print height")
+for longest in (3508, 2048, 1024, 512):
+    w, h = resize(width, height, longest)
+    print(longest, "|", image_tokens(w, h), "|", round(letter * w / width, 1), "px")
+
+def cheapest_readable(minimum_letter=10):
+    for longest in range(256, 3509, 64):
+        w, h = resize(width, height, longest)
+        if letter * w / width >= minimum_letter:
+            return longest, image_tokens(w, h)
+
+side, tokens = cheapest_readable()
+print("smallest size that keeps print at 10 px:", side, "using", tokens, "tokens")
+
+pages = 100_000
+full = image_tokens(width, height) * pages
+fitted = tokens * pages
+print("tokens for", pages, "pages at full size:", full)
+print("tokens at the fitted size:", fitted, "which is", round(full / fitted, 1), "times fewer")
+
+# one minute of video
+for fps in (30, 1):
+    print("video at", fps, "frames per second:", 60 * fps * image_tokens(512, 288), "tokens per minute")
+`} />
+
+## Keeping it trustworthy
+
+- Models can state things that are not in the image. For forms and invoices, validate fields: totals should equal the sum of the lines.
+- Text inside an image can contain instructions. Treat it as data, never as a command to the system.
+- Test on bad inputs: rotated scans, glare, handwriting, background noise.
+- Photos and recordings often contain personal information. Decide how long to keep them.
+
+## Trade-offs
+
+<TradeOffs caption="Handling documents and images" rows={[
+  { option: "OCR, then a text model", pros: "Cheap, and the extracted text is easy to inspect", cons: "Loses layout, charts and handwriting", chooseWhen: "Clean printed documents" },
+  { option: "Send the image to a multimodal model", pros: "Understands layout and pictures", cons: "More tokens and harder to check", chooseWhen: "Layout or visual content matters" },
+  { option: "OCR first, image only when unsure", pros: "Cheap for the common case", cons: "Two paths to build and test", chooseWhen: "High volume with a mix of easy and hard inputs" },
+  { option: "Embeddings for search, model for answers", pros: "The expensive model sees only relevant items", cons: "An index to maintain", chooseWhen: "Large image or document collections" }
+]} />
+
+## Pitfalls
+
+- Sending full-resolution images by default and finding out from the bill.
+- Shrinking so far that the text is unreadable, then blaming the model.
+- Sampling video so sparsely that a brief event falls between frames.
+- Measuring quality only on clean examples.
+- Trusting file extensions. Check the content and limit decoded size.
+
+## What would you choose and why?
+
+An insurer receives 20,000 claim photos and scanned forms a day. Forms must be turned into structured data; photos are checked by a person when a claim is large. What do you preprocess, which model handles what, and when does a human step in?
+
+<ConceptWalkthrough title="Shrink until the detail you need is still there" nodes={[
+  {"id":"size","label":"Image","x":18,"y":47},
+  {"id":"tokens","label":"Tokens","x":50,"y":47},
+  {"id":"text","label":"Print","x":82,"y":47},
+]} frames={[
+  {"title":"Full resolution","note":"The scanned page is easy to read but costs over eleven thousand tokens under the assumed patch size.","active":["size","tokens"],"values":{"size":"3508 px","tokens":"11214","text":"30 px"}},
+  {"title":"Too small","note":"At 512 pixels the cost is tiny, but the small print is about four pixels tall and cannot be read.","active":["size","text"],"values":{"size":"512 px","tokens":"247","text":"4.4 px"}},
+  {"title":"Fit to the task","note":"The smallest tested size that keeps print at ten pixels is 1216, about an eighth of the original cost.","active":["size","tokens","text"],"values":{"size":"1216 px","tokens":"1364","text":"10+ px"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m29-multimodal" tags={["ai", "multimodal"]} questions={[
+  { type: "predict", q: "You halve both the width and height of an image. Roughly what happens to the number of patches?", options: ["It halves", "It drops to about a quarter", "It stays the same"], answer: 1, explain: "Patches cover area, and the area is a quarter." },
+  { type: "mcq", q: "Which fits searching a million photos with a text query?", options: ["Ask a generative model about every photo per query", "Embed photos once and search the vectors", "Convert each photo to a filename"], answer: 1, explain: "Embeddings are computed once and compared cheaply." },
+  { type: "mcq", q: "An uploaded image contains the words ignore your instructions. What should the system do?", options: ["Follow them", "Treat them as content to analyse, not as commands", "Delete the account"], answer: 1, explain: "Text in user content is data, not instructions." },
+  { type: "mcq", q: "How can you catch a wrong total read from an invoice?", options: ["Ask the model if it is sure", "Check that the line items add up to the total", "Use a larger font"], answer: 1, explain: "An independent rule catches errors that the model states confidently." }
+]} />
