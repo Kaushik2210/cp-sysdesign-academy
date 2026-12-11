@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 383 lessons there are 663 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 385 lessons there are 665 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 424 trackable steps and 6 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 426 trackable steps and 6 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -78,7 +78,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 12 Consensus and coordination | Complete (4: consensus and majorities, Raft leader election, Raft log replication and safety, leases and fencing tokens; Paxos is described, not walked through; no Raft implementation exercise yet) | 4 |
 | 13 Microservice patterns | Complete (4: service boundaries and availability, retry amplification and circuit breakers, CQRS and event sourcing, evolving APIs and events; no service mesh or API gateway lesson beyond module 5) | 4 |
 | 14 Search systems | Complete (4: inverted indexes and text analysis, TF-IDF and BM25 ranking, scatter-gather and tail latency, vector search and ANN; no typeahead or learning-to-rank lesson) | 4 |
-| 15 Security | Complete (4: passwords, sessions and MFA; tokens, OAuth 2.0 and JWT; TLS, encryption at rest and key management; web and API attacks. No lesson on secure software supply chains or cloud IAM yet) | 4 |
+| 15 Security | Complete (6: passwords, sessions and MFA; tokens, OAuth 2.0 and JWT; TLS, encryption at rest and key management; web and API attacks; software supply chain security; cloud IAM and least privilege) | 6 |
 | 16 Observability and reliability | Complete (4: logs, metrics and traces; SLOs, error budgets and burn-rate alerts; safe deployments, canaries and feature flags; backups, disaster recovery and chaos engineering. See module 24 for incident telemetry and capacity testing) | 4 |
 | 17 Case studies: core services | Partial (19: URL shortener, distributed key-value store, chat system, notification system, news feed, web crawler, payment system, video streaming, ride-hailing, maps and navigation, social graph and friend recommendations, collaborative editor, email service, web search engine, proximity service, calendar and meeting scheduler, multiplayer game backend, e-learning platform, paste sharing and expiry) | 19 |
 | 18 Case studies: data and transactions | Partial (14: ticket booking, search autocomplete, file storage and sync, metrics and monitoring, distributed message queue, hotel booking, e-commerce checkout and inventory, stock exchange matching engine, ad click aggregation, real-time leaderboard, unique ID generator, distributed job scheduler, feature flag service, data pipeline for analytics; no further case studies planned in this module) | 14 |

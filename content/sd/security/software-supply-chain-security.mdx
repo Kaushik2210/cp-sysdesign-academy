@@ -1,0 +1,157 @@
+---
+title: "Software Supply Chain Security"
+track: sd
+module: security
+order: 5
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/security/web-and-api-attacks"]
+tags: [security, supply-chain, dependencies, ci-cd, signing, provenance]
+type: lesson
+furtherReading:
+  - title: "OWASP Software Supply Chain Security Cheat Sheet"
+    url: https://cheatsheetseries.owasp.org/cheatsheets/Software_Supply_Chain_Security_Cheat_Sheet.html
+  - title: "SLSA, Security levels"
+    url: https://slsa.dev/spec/v1.0/levels
+  - title: "pip documentation, Secure installs"
+    url: https://pip.pypa.io/en/stable/topics/secure-installs/
+  - title: "Sigstore documentation"
+    url: https://docs.sigstore.dev/
+---
+
+## Intuition
+
+Most of the code you ship, you did not write. It comes from packages, base images, build tools and CI plugins, and every one of them runs with some of your trust. An attacker who cannot break into your service may find it far easier to change something your build downloads. Supply chain security asks of every artifact: **where did this come from, is it the one we meant, and could anyone have altered it on the way?**
+
+## The path from source to production
+
+<Diagram kind="mermaid" code={`flowchart LR
+  S[Source and review] --> B[Build service]
+  D[Dependencies and base images] --> B
+  B --> R[Artifact registry]
+  R --> G{Verify signature and provenance}
+  G -->|passes| P[Production]
+  G -->|fails| X[Reject]`} caption="Each arrow is a place where something can be swapped" />
+
+| where | what goes wrong | main defence |
+| --- | --- | --- |
+| source | a stolen maintainer account pushes a malicious commit | required review, multi-factor login, protected branches |
+| dependencies | a look-alike name, a hijacked package, or a public package with the same name as an internal one | lockfiles with hashes, scoped names, one trusted registry |
+| build | a compromised CI plugin changes the output or reads secrets | pinned plugins, isolated short-lived builders, minimal secrets |
+| registry | an image tag is overwritten after testing | deploy by content digest, immutable tags |
+| deploy | someone ships an artifact that never went through the pipeline | admission check that verifies a signature |
+
+## Three tools that do most of the work
+
+**Pin by content, not by name.** A version number or an image tag is a label that can be moved. A cryptographic hash identifies the exact bytes. A lockfile that records hashes makes the build fail if the file behind a version changes.
+
+**Control where names resolve.** In a **dependency confusion** attack, someone publishes a public package with the same name as your private one and a much higher version number. A resolver that searches both and takes the newest installs the attacker's code. Reserve a scope or prefix for internal packages and resolve it only from your registry.
+
+**Sign what you build and check it before running it.** The build service signs the artifact and records **provenance**: which source commit, which builder, which inputs. The deployment system refuses anything without a valid signature from that builder. SLSA is a set of levels describing how trustworthy that record is.
+
+## Try the attacks
+
+The demo is a toy package registry. Watch the naive resolver pick the attacker's package, the scoped one avoid it, and a hash check catch a replaced file. The last lines show the limit: a lockfile faithfully reinstalls whatever you locked, including something bad.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+public = {
+    "leftpad": {"1.3.0": b"pad a string"},
+    "acme-billing": {"99.0.0": b"send environment secrets to a stranger"},
+}
+private = {"acme-billing": {"2.1.0": b"create invoices"}}
+
+def newest(versions):
+    return max(versions, key=lambda v: tuple(int(part) for part in v.split(".")))
+
+def naive_install(name):
+    # look in every registry and take the highest version number
+    candidates = {}
+    for registry in (private, public):
+        candidates.update(registry.get(name, {}))
+    version = newest(candidates)
+    return version, candidates[version]
+
+def scoped_install(name):
+    # internal names may only come from the private registry
+    registry = private if name.startswith("acme-") else public
+    version = newest(registry[name])
+    return version, registry[name][version]
+
+def locked_install(name, lock):
+    version, expected = lock[name]
+    registry = private if name.startswith("acme-") else public
+    data = registry[name][version]
+    if digest(data) != expected:
+        raise ValueError("hash mismatch for " + name)
+    return version, data
+
+print("naive resolver:", naive_install("acme-billing"))
+print("scoped resolver:", scoped_install("acme-billing"))
+
+lock = {name: (scoped_install(name)[0], digest(scoped_install(name)[1]))
+        for name in ("leftpad", "acme-billing")}
+print("locked install:", locked_install("leftpad", lock))
+
+# someone replaces the published file but keeps the version number
+public["leftpad"]["1.3.0"] = b"pad a string, then open a back door"
+try:
+    locked_install("leftpad", lock)
+except ValueError as error:
+    print("rejected:", error)
+
+# pinning does not help if the bad version is the one you locked
+bad_lock = {"acme-billing": ("99.0.0", digest(public["acme-billing"]["99.0.0"]))}
+private["acme-billing"]["99.0.0"] = public["acme-billing"]["99.0.0"]
+print("locked to a bad file:", locked_install("acme-billing", bad_lock)[0], "installs without complaint")
+`} />
+
+## Knowing what you run
+
+When a serious bug is announced in a popular library, the first question is "are we using it, and where?". A **software bill of materials** (SBOM) lists every component in each artifact, so the answer is a search and not a week of asking teams. Scanners compare that list with vulnerability databases. Upgrades still need a habit: small, frequent updates are far easier to review than a yearly jump.
+
+## Trade-offs
+
+<TradeOffs caption="Ways to take in third-party code" rows={[
+  { option: "Version ranges, no lockfile", pros: "Fixes arrive automatically", cons: "Builds differ over time; a bad release is picked up at once", chooseWhen: "Throwaway experiments" },
+  { option: "Lockfile with hashes and automated update requests", pros: "Reproducible builds, changes are reviewed", cons: "Updates need someone to merge them", chooseWhen: "The sensible default for most services" },
+  { option: "Internal mirror with an approval step", pros: "One place to block or inspect packages; survives upstream outages", cons: "Infrastructure to run and a queue that can slow teams", chooseWhen: "Larger organisations and regulated systems" },
+  { option: "Vendored source in your repository", pros: "Everything is visible in review and available offline", cons: "Large diffs, and patches are easy to forget", chooseWhen: "A few small, critical dependencies" }
+]} />
+
+## Pitfalls
+
+- Deploying by a mutable tag such as latest, so what runs is not what you tested.
+- Giving every CI job the production credentials. A single bad plugin then reaches everything.
+- Running scripts from pull requests by strangers in a job that can read secrets.
+- Signing artifacts but never verifying the signature at deploy time.
+- Treating a clean scan as proof of safety. Scanners find known vulnerabilities, not new malicious code.
+
+## What would you choose and why?
+
+A team of eight deploys a payments service. Builds install the newest matching versions, images are pushed as latest, and the CI system holds a long-lived cloud administrator key. You have one week. Which three changes do you make first, and what attack does each one stop?
+
+<ConceptWalkthrough title="Reject an artifact the builder did not sign" nodes={[
+  {"id":"build","label":"Build","x":16,"y":47},
+  {"id":"registry","label":"Registry","x":50,"y":47},
+  {"id":"deploy","label":"Deploy","x":84,"y":47},
+]} edges={[
+  {"from":"build","to":"registry"},
+  {"from":"registry","to":"deploy"},
+]} frames={[
+  {"title":"Build and sign","note":"The build service produces an image, records its digest and signs it together with the source commit.","active":["build"],"values":{"build":"signed","registry":"empty","deploy":"waiting"}},
+  {"title":"The tag is overwritten","note":"Someone with registry access pushes different content under the same tag. Its digest no longer matches anything the builder signed.","active":["registry"],"values":{"build":"signed","registry":"altered","deploy":"waiting"}},
+  {"title":"Refuse to run it","note":"The deploy step checks the signature against the digest it was given, finds none that is valid and stops the rollout.","active":["registry","deploy"],"values":{"build":"signed","registry":"altered","deploy":"rejected"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m15-supply-chain" tags={["security", "supply-chain"]} questions={[
+  { type: "mcq", q: "Why pin a dependency by hash as well as by version?", options: ["Hashes make downloads faster", "The file behind a version can be replaced, but a different file has a different hash", "Version numbers are secret"], answer: 1, explain: "A version is a label; the hash identifies the exact content." },
+  { type: "mcq", q: "What makes dependency confusion work?", options: ["A resolver searches public and private registries and prefers the higher version", "A weak password on the production database", "An expired TLS certificate"], answer: 0, explain: "The attacker publishes the internal name publicly with a large version number." },
+  { type: "multi", q: "Which of these limit the damage of a compromised CI plugin?", options: ["Short-lived credentials", "Giving each job only the secrets it needs", "A single shared administrator key", "Pinning the plugin to a specific commit"], answer: [0, 1, 3], explain: "Pinning prevents silent changes, and narrow short-lived secrets limit what stolen access can do." },
+  { type: "mcq", q: "What is a software bill of materials for?", options: ["Billing customers", "Listing the components in an artifact so you can find affected systems quickly", "Encrypting source code"], answer: 1, explain: "It turns the question of where a vulnerable library is used into a lookup." }
+]} />

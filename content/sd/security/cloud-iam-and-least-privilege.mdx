@@ -1,0 +1,155 @@
+---
+title: "Cloud IAM and Least Privilege"
+track: sd
+module: security
+order: 6
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/security/tokens-oauth-and-jwt"]
+tags: [security, iam, authorization, least-privilege, roles, cloud]
+type: lesson
+furtherReading:
+  - title: "AWS IAM, Security best practices"
+    url: https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html
+  - title: "AWS IAM, Policy evaluation logic"
+    url: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html
+  - title: "Google Cloud, Use IAM securely"
+    url: https://cloud.google.com/iam/docs/using-iam-securely
+  - title: "OWASP Authorization Cheat Sheet"
+    url: https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
+---
+
+## Intuition
+
+Sooner or later some part of your system is compromised: a leaked key, a bug that lets an attacker run code, a laptop left unlocked. What happens next depends on what that identity was allowed to do. **Least privilege** means each person and each service gets only the permissions its job needs, so one failure stays one failure. **Identity and access management** (IAM) is how a cloud platform enforces that.
+
+## The pieces
+
+| piece | meaning | example |
+| --- | --- | --- |
+| principal | who is asking | the invoice service |
+| action | what they want to do | read an object |
+| resource | what it is done to | files under invoices |
+| policy | rules that allow or deny actions on resources | read and write invoices only |
+| role | a named set of permissions that a principal can take on temporarily | invoice-writer |
+
+A request is checked against the policies that apply. In the AWS model, and similar ones elsewhere, **everything is denied unless something allows it, and an explicit deny beats any allow**. Real platforms add more layers, such as organisation-wide limits, so read the evaluation rules of the one you use.
+
+## No long-lived keys
+
+A key stored in a config file works for whoever copies it, for as long as it exists. Instead, give the workload an identity the platform can vouch for, and let it exchange that for **temporary credentials**.
+
+<Diagram kind="mermaid" code={`sequenceDiagram
+  participant S as Invoice service
+  participant I as Identity service
+  participant B as Storage
+  S->>I: I am this workload (proof from the platform)
+  I->>I: may it take the role invoice-writer?
+  I-->>S: temporary credentials, expire in 1 hour
+  S->>B: write invoice (with credentials)
+  B->>B: evaluate the role's policy
+  B-->>S: stored`} caption="Nothing secret is stored with the code, and what is issued soon expires" />
+
+The same idea applies to people (single sign-on, then a role for the task) and to CI pipelines (the pipeline's identity is exchanged for a short-lived role, so no cloud key sits in its settings).
+
+## Try it
+
+The demo evaluates two roles against the same requests: one that allows everything, and one that allows reading and writing invoices but explicitly denies the archive. It ends by comparing a stolen temporary token with a stolen key that never expires.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from fnmatch import fnmatchcase
+
+def decide(policies, action, resource):
+    allowed = False
+    for statement in policies:
+        if (any(fnmatchcase(action, a) for a in statement["actions"])
+                and any(fnmatchcase(resource, r) for r in statement["resources"])):
+            if statement["effect"] == "deny":
+                return "deny (explicit)"
+            allowed = True
+    return "allow" if allowed else "deny (nothing allows it)"
+
+broad = [{"effect": "allow", "actions": ["*"], "resources": ["*"]}]
+
+narrow = [
+    {"effect": "allow", "actions": ["storage:Get", "storage:Put"], "resources": ["bucket/invoices/*"]},
+    {"effect": "deny", "actions": ["storage:*"], "resources": ["bucket/invoices/archive/*"]},
+]
+
+requests = [
+    ("storage:Get", "bucket/invoices/2026/041.pdf"),
+    ("storage:Put", "bucket/invoices/2026/042.pdf"),
+    ("storage:Delete", "bucket/invoices/2026/041.pdf"),
+    ("storage:Get", "bucket/invoices/archive/2019.pdf"),
+    ("storage:Get", "bucket/payroll/june.csv"),
+    ("users:Create", "account/new-admin"),
+]
+
+for name, policy in (("broad role", broad), ("narrow role", narrow)):
+    print(name)
+    for action, resource in requests:
+        print("  ", action, resource, "->", decide(policy, action, resource))
+
+# an explicit deny wins whatever order the statements come in
+for action, resource in requests:
+    assert decide(narrow, action, resource) == decide(narrow[::-1], action, resource)
+
+def usable(issued_at, lifetime, now):
+    return issued_at <= now < issued_at + lifetime
+
+hour = 3600
+print("stolen 1 hour token, used a day later:", usable(0, hour, 24 * hour))
+print("stolen key with no expiry, used a year later:", usable(0, float("inf"), 8760 * hour))
+`} />
+
+## Getting to least privilege
+
+Nobody writes a perfect policy on the first attempt. A workable loop:
+
+1. Start from nothing and add the actions the service is known to need.
+2. Run it in a test environment and read the denied requests.
+3. Review access logs periodically and remove permissions that were never used.
+4. Separate environments into different accounts or projects, so a test mistake cannot touch production.
+5. Keep an emergency role with wide access that is rarely used, needs a second factor and raises an alert when used.
+
+## Trade-offs
+
+<TradeOffs caption="Ways to grant access" rows={[
+  { option: "One broad administrator role", pros: "Nothing is ever blocked", cons: "Any leak is a total compromise; the logs cannot tell intent apart", chooseWhen: "Only for a locked-away emergency role" },
+  { option: "A role per service with a narrow policy", pros: "Small blast radius and a readable record of what each service does", cons: "More policies to maintain", chooseWhen: "The default for production" },
+  { option: "Role-based access for people by job", pros: "Easy to onboard and offboard", cons: "Roles pile up and grow over time", chooseWhen: "Teams with stable responsibilities" },
+  { option: "Attribute-based rules using tags", pros: "One rule covers many resources", cons: "A wrong tag silently changes access", chooseWhen: "Large estates with disciplined tagging" }
+]} />
+
+## Pitfalls
+
+- Using a wildcard to make an error go away and never narrowing it again.
+- Committing access keys to a repository. Assume a committed key is stolen and replace it; deleting the commit is not enough.
+- Letting a low-privilege role create or edit roles, which lets it grant itself anything.
+- Sharing one role between several services, so nobody can safely remove a permission.
+- Checking permissions only at the front door. Each service should still check what the caller may do with the specific record.
+
+## What would you choose and why?
+
+A startup runs its web app, a nightly report job and its deployment pipeline with the same administrator key, kept in an environment file. The report job only reads the orders database and writes a PDF to storage. Describe the identities and permissions you would create, and the order in which you would switch over without an outage.
+
+<ConceptWalkthrough title="Contain a compromised service" nodes={[
+  {"id":"svc","label":"Service","x":16,"y":47},
+  {"id":"invoices","label":"Invoices","x":62,"y":22},
+  {"id":"payroll","label":"Payroll","x":62,"y":74},
+]} edges={[
+  {"from":"svc","to":"invoices"},
+  {"from":"svc","to":"payroll"},
+]} frames={[
+  {"title":"Do the normal job","note":"The invoice service holds temporary credentials for a role that can read and write invoices and nothing else.","active":["svc","invoices"],"values":{"svc":"healthy","invoices":"allowed","payroll":"unused"}},
+  {"title":"An attacker takes over","note":"A bug lets someone run code inside the service. They can now use whatever its role allows.","active":["svc"],"values":{"svc":"attacked","invoices":"exposed","payroll":"unused"}},
+  {"title":"Stop at the boundary","note":"The attempt to read payroll is denied because nothing allows it. Invoices are still at risk until the bug is fixed and the credentials expire or are revoked.","active":["svc","payroll"],"values":{"svc":"attacked","invoices":"exposed","payroll":"denied"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m15-cloud-iam" tags={["security", "iam"]} questions={[
+  { type: "mcq", q: "One statement allows reading a file and another explicitly denies it. What happens, in the AWS model?", options: ["Allowed, because the allow came first", "Denied, because an explicit deny wins", "It depends on which statement is newer"], answer: 1, explain: "An explicit deny overrides any allow, whatever the order." },
+  { type: "mcq", q: "Why prefer temporary credentials to a stored access key?", options: ["They are shorter to type", "A stolen copy stops working soon, and nothing long-lived sits with the code", "They skip permission checks"], answer: 1, explain: "Expiry limits how long a leak is useful." },
+  { type: "multi", q: "Which of these reduce the damage of a compromised service?", options: ["A role used only by that service", "Permissions limited to the resources it needs", "Permission to edit IAM roles", "Separate accounts for test and production"], answer: [0, 1, 3], explain: "The ability to edit roles would let the attacker grant themselves more." },
+  { type: "mcq", q: "A request matches no statement at all. What is the result?", options: ["Allowed", "Denied", "The user is asked to confirm"], answer: 1, explain: "Access is denied unless something allows it." }
+]} />

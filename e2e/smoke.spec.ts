@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("383");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("385");
   });
 });
 
@@ -1609,6 +1609,12 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/math-basics/pigeonhole-principle/", [
       ["Stop at the first repeated remainder", "Read 4 and find a repeat"],
     ], true],
+    ["/sd/security/software-supply-chain-security/", [
+      ["Reject an artifact the builder did not sign", "Refuse to run it"],
+    ], true],
+    ["/sd/security/cloud-iam-and-least-privilege/", [
+      ["Contain a compromised service", "Stop at the boundary"],
+    ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
     ], true],
@@ -2157,6 +2163,8 @@ test.describe("security, observability and case-study modules", () => {
     ["/sd/security/tokens-oauth-and-jwt/", "Tokens, OAuth 2.0 and JWT"],
     ["/sd/security/tls-encryption-and-key-management/", "TLS, Encryption at Rest and Key Management"],
     ["/sd/security/web-and-api-attacks/", "Web and API Attacks: Injection, XSS, CSRF and SSRF"],
+    ["/sd/security/software-supply-chain-security/", "Software Supply Chain Security"],
+    ["/sd/security/cloud-iam-and-least-privilege/", "Cloud IAM and Least Privilege"],
     ["/sd/observability/logs-metrics-and-traces/", "Logs, Metrics and Traces"],
     ["/sd/observability/slos-error-budgets-and-alerting/", "SLOs, Error Budgets and Burn-Rate Alerts"],
     ["/sd/observability/safe-deployments-canaries-and-feature-flags/", "Safe Deployments, Canaries and Feature Flags"],
