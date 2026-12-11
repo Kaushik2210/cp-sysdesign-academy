@@ -20,7 +20,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
 | Pattern library | Complete | 38 patterns, each linked to a published lesson |
-| Template library | Partial | 10 templates with test fixtures, including binary lifting for LCA (Python and Java run locally, C++ in CI). Segment tree, Dinic and FFT remain planned. |
+| Template library | Complete | 13 templates with test fixtures, including binary lifting for LCA, a segment tree, Dinic maximum flow and the number theoretic transform (Python and Java run locally, C++ in CI). |
 | Glossary | Complete | 240 cross-linked system design terms (spec: 200+) |
 | Interview playbook | Complete | 5 lessons, 25-question bank across 4 kinds, scoring rubric |
 | Mock interview tool | Complete | Timer, phase prompts, rubric self-scoring and history; no AI grader, scores are self-reported |
