@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("419");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("420");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 217 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 218 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2198,6 +2198,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/ml-platform-case-studies/design-a-model-evaluation-platform/", [
       ["Admit parallel work within quota","Dispatch two calls in parallel"],
       ["Publish from frozen evidence","Commit the report once"],
+    ], true],
+    ["/cp/math-basics/compressed-subarray-gcd/", [
+      ["Extend and merge equal suffix GCDs","Include the singleton suffix"],
+      ["Keep multiplicities when groups collapse","Add this endpoint to the histogram"],
     ], true],
   ];
 
