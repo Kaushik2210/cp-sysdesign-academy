@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("421");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("422");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 218 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 219 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2206,6 +2206,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/realtime-and-cache-case-studies/design-a-regional-event-bridge/", [
       ["Keep mirrored records out of the return path","Filter the reverse bridge"],
       ["Retry after a checkpoint gap","Deduplicate and advance"],
+    ], true],
+    ["/cp/matching-and-assignment/minimum-edge-cover/", [
+      ["Improve a maximal matching on a four-vertex path","Flip all three edges"],
+      ["Cover the unmatched endpoint on a five-vertex path","Keep all three edges"],
     ], true],
   ];
 

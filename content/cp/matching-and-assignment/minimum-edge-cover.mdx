@@ -1,0 +1,167 @@
+---
+title: "Minimum Edge Cover via Maximum Matching"
+track: cp
+module: matching-and-assignment
+order: 7
+difficulty: medium
+estMinutes: 25
+prerequisites: ["cp/matching-and-assignment/bipartite-matching"]
+tags: ["matching","edge-cover","bipartite-matching"]
+type: lesson
+furtherReading:
+  - title: "Norman and Rabin, An Algorithm for a Minimum Cover of a Graph (1959), Section 5"
+    url: https://web.eecs.umich.edu/~pettie/matching/Norman-Rabin-maximum-matching-min-vertex-cover.pdf#page=5
+---
+
+Suppose each available link connects two devices, and each device needs at least one selected link. A matching covers two new devices per edge. Once you have paired as many devices as possible, give each remaining device one incident link.
+
+## Definition and feasibility
+
+In a simple undirected graph, an **edge cover** is a subset of input edges such that every vertex is an endpoint of a selected edge. A **minimum edge cover** uses the fewest edges. Selected edges may share an endpoint. A vertex cover switches the roles and selects vertices to touch every edge.
+
+A vertex of degree zero makes an edge cover impossible. Pass the complete vertex set to your solver, since an edge list alone can hide isolated vertices. A graph with zero vertices has an empty edge cover.
+
+## Start with a maximum matching
+
+Let $n$ be the number of vertices and $k$ the size of a maximum matching. In a graph without isolated vertices, the minimum edge cover has size **$n-k$**.
+
+Consider the path A–B–C–D. Picking B–C first leaves A and D unmatched. The resulting matching is maximal because no edge can be added directly. Replacing B–C with A–B and C–D gives a maximum matching.
+
+<ConceptWalkthrough
+  title="Improve a maximal matching on a four-vertex path"
+  nodes={[{"id":"ab","label":"AB","x":24,"y":25},{"id":"bc","label":"BC","x":50,"y":67},{"id":"cd","label":"CD","x":76,"y":25}]}
+  frames={[
+    {"title":"Pick the middle edge","note":"B–C covers B and C, leaving both ends of the path unmatched.","values":{"ab":"Out","bc":"In","cd":"Out"},"active":["bc"]},
+    {"title":"Find the augmenting path","note":"From A to D the three edges alternate between outside, inside, and outside the matching.","values":{"ab":"Add","bc":"Drop","cd":"Add"},"active":["ab","bc","cd"]},
+    {"title":"Flip all three edges","note":"A–B and C–D are disjoint and already cover all four vertices.","values":{"ab":"In","bc":"Out","cd":"In"},"active":["ab","cd"]},
+  ]}
+/>
+
+## Extend it to an edge cover
+
+Extend the path by adding D–E. The matching A–B and C–D is still maximum, since five vertices allow at most two disjoint pairs. Vertex E is unmatched, so add D–E. Sharing D with C–D is valid in the cover. Adding an isolated vertex F to the input would make a full cover impossible.
+
+<ConceptWalkthrough
+  title="Cover the unmatched endpoint on a five-vertex path"
+  nodes={[{"id":"ab","label":"AB","x":24,"y":25},{"id":"cd","label":"CD","x":50,"y":67},{"id":"de","label":"DE","x":76,"y":25}]}
+  frames={[
+    {"title":"Keep the matching edges","note":"A–B and C–D cover four vertices.","values":{"ab":"In","cd":"In","de":"Out"},"active":["ab","cd"]},
+    {"title":"Find an edge for E","note":"E is unmatched. Its only incident edge is D–E.","values":{"ab":"In","cd":"In","de":"Add"},"active":["de"]},
+    {"title":"Keep all three edges","note":"Every vertex is covered. D is an endpoint of two selected edges.","values":{"ab":"In","cd":"In","de":"In"},"active":["ab","cd","de"]},
+  ]}
+/>
+
+### Why the count is optimal
+
+The matching covers $2k$ vertices. No edge can join two unmatched vertices, since adding that edge would increase the matching. Each of the $n-2k$ unmatched vertices therefore contributes one distinct extra edge to a matched neighbor. The construction uses $k+(n-2k)=n-k$ edges.
+
+For the lower bound, take any edge cover with $s$ edges. In the graph formed by the selected edges, let $c$ be the number of connected components. Each component has an edge, so taking one edge per component gives a matching of size $c$. Thus $c \le k$. Each connected component needs at least one fewer edge than its number of vertices, so $s \ge n-c \ge n-k$.
+
+## Run and verify
+
+The example takes explicit left and right vertex counts. Each edge is a pair of local indices, one per side. It uses DFS augmenting paths on bipartite graphs and returns a list of edges, or `None` when a vertex is isolated.
+
+The oracle uses global vertex indices and tries subsets of the original edges in increasing size. It checks endpoint coverage directly, without calling the matcher or using the $n-k$ identity. The assertions independently check feasibility, edge membership, uniqueness, coverage, and optimal size for every bipartite graph with up to three vertices per side.
+
+<CodeRunner language="python" code={`
+from itertools import combinations, product
+
+
+def minimum_edge_cover(left_size, right_size, edges):
+    left_neighbors = [[] for _ in range(left_size)]
+    right_neighbors = [[] for _ in range(right_size)]
+    for left, right in edges:
+        left_neighbors[left].append(right)
+        right_neighbors[right].append(left)
+    if any(not row for row in left_neighbors + right_neighbors):
+        return None
+
+    right_match = [-1] * right_size
+    seen = [-1] * right_size
+
+    def augment(left, attempt):
+        for right in left_neighbors[left]:
+            if seen[right] == attempt:
+                continue
+            seen[right] = attempt
+            owner = right_match[right]
+            if owner == -1 or augment(owner, attempt):
+                right_match[right] = left
+                return True
+        return False
+
+    for left in range(left_size):
+        augment(left, left)
+
+    cover = []
+    matched_left = [False] * left_size
+    for right, left in enumerate(right_match):
+        if left != -1:
+            cover.append((left, right))
+            matched_left[left] = True
+    for left, matched in enumerate(matched_left):
+        if not matched:
+            cover.append((left, left_neighbors[left][0]))
+    for right, left in enumerate(right_match):
+        if left == -1:
+            cover.append((right_neighbors[right][0], right))
+    return cover
+
+
+def exhaustive_cover_size(vertex_count, edges):
+    vertices = set(range(vertex_count))
+    for size in range(len(edges) + 1):
+        for subset in combinations(edges, size):
+            endpoints = set(vertex for edge in subset for vertex in edge)
+            if endpoints == vertices:
+                return size
+    return None
+
+
+path = [(0, 0), (1, 0), (1, 1), (2, 1)]
+assert len(minimum_edge_cover(3, 2, path)) == 3
+assert minimum_edge_cover(4, 2, path) is None
+assert minimum_edge_cover(3, 3, path) is None
+assert minimum_edge_cover(0, 0, []) == []
+
+checked = 0
+for left_size, right_size in product(range(4), repeat=2):
+    possible = list(product(range(left_size), range(right_size)))
+    for size in range(len(possible) + 1):
+        for edges in combinations(possible, size):
+            cover = minimum_edge_cover(left_size, right_size, edges)
+            global_edges = [(left, left_size + right) for left, right in edges]
+            optimum = exhaustive_cover_size(left_size + right_size, global_edges)
+            assert (cover is None) == (optimum is None)
+            if cover is not None:
+                assert set(cover) <= set(edges)
+                assert len(cover) == len(set(cover))
+                covered = set()
+                for left, right in cover:
+                    covered.update((left, left_size + right))
+                assert covered == set(range(left_size + right_size))
+                assert len(cover) == optimum
+            checked += 1
+print(f"Verified {checked} tiny bipartite graphs against direct edge-subset search.")
+`} />
+
+## Complexity and pitfalls
+
+- With $L$ left vertices, $n$ total vertices, and $m$ edges, the DFS version takes $O(Lm+n+m)$ time and $O(n+m)$ space. For large bipartite inputs, use Hopcroft–Karp, which gives $O(n+m\sqrt n)$ total time including reconstruction. The recursive DFS example is sized for small inputs.
+- On general graphs, use a general maximum matching algorithm such as Edmonds' blossom. The same reconstruction applies, including on odd cycles.
+- The oracle can examine all $2^m$ subsets, so keep it on tiny graphs. Use the matching algorithm for contest-sized inputs.
+- For a weighted edge cover, minimizing edge count and minimizing total cost are different objectives. Arbitrary choices of incident edges can lose cost optimality.
+
+## Practice
+
+1. Find a minimum edge cover of a star with five leaves. Explain why every spoke must be selected.
+2. Add an isolated vertex to a four-cycle. Give the maximum matching size and the edge-cover result, then remove the isolate and give the new result.
+3. Use the direct oracle on a triangle. Draw an optimal cover and identify a maximum matching contained in it.
+
+## Quiz
+
+<Quiz id="cp-minimum-edge-cover" tags={["matching","edge-cover","bipartite-matching"]} questions={[
+  {"type":"mcq","q":"A graph has nine vertices, no isolates, and a maximum matching of size four. How many edges does a minimum edge cover use?","options":["Four","Five","Nine"],"answer":1,"explain":"The four matching edges cover eight vertices. One extra edge covers the remaining vertex."},
+  {"type":"mcq","q":"What happens if exactly one vertex has degree zero?","options":["A singleton edge covers it","The graph has an edge cover of size n","A full edge cover is impossible"],"answer":2,"explain":"No input edge has that vertex as an endpoint."},
+  {"type":"mcq","q":"Why can two unmatched vertices never share an edge after maximum matching?","options":["Adding that edge would increase the matching","An edge cover forbids shared endpoints","Every unmatched vertex has degree one"],"answer":0,"explain":"Both endpoints are free, so adding the edge preserves the matching and increases its size by one."},
+]} />
