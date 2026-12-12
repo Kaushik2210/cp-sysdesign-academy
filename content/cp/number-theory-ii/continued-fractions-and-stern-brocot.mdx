@@ -1,0 +1,165 @@
+---
+title: "Continued Fractions and the Stern-Brocot Tree"
+track: cp
+module: number-theory-ii
+order: 13
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/number-theory-ii/extended-euclid-and-linear-congruences"]
+tags: [continued-fractions, stern-brocot, rational-approximation, euclid, number-theory]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms: Continued fractions"
+    url: https://cp-algorithms.com/algebra/continued-fractions.html
+  - title: "Wikipedia: Stern-Brocot tree"
+    url: https://en.wikipedia.org/wiki/Stern%E2%80%93Brocot_tree
+---
+
+## Intuition
+
+Euclid's algorithm repeatedly divides and keeps the remainder. If you write down the **quotients**, you get a list of numbers that describes the fraction completely. That list is its **continued fraction**. It turns out to be the key to finding the **best rational approximation** of a number with a limited denominator, which shows up in geometry, precision problems and "find the fraction closest to x" tasks.
+
+## Definition
+
+A continued fraction is written [a0; a1, a2, ..., ak], which means
+
+a0 + 1 / (a1 + 1 / (a2 + ... + 1 / ak)).
+
+For a fraction p over q, the terms are the quotients of Euclid's algorithm on (p, q). For 355 over 113 the quotients are 3, 7, 16.
+
+## Convergents
+
+Cutting the list short gives the **convergents**: [3], [3; 7] = 22/7, [3; 7, 16] = 355/113. Each is built from the two before it with the recurrence
+
+h_next = a × h + h_previous, and the same for the denominators k.
+
+Convergents are the best approximations in a strong sense: no fraction with a smaller or equal denominator is closer to the target than a convergent. In between there are **semiconvergents**, which matter when a denominator bound falls between two convergents.
+
+## The Stern-Brocot tree
+
+Start with the two fractions 0/1 and 1/0. The **mediant** of a/b and c/d is (a + c) / (b + d). The tree is built by repeatedly inserting the mediant between neighbours. Every positive fraction in lowest terms appears **exactly once**, and moving left or right corresponds to the terms of its continued fraction: a run of a0 steps in one direction, then a1 in the other, and so on. So the path length to p over q is the sum of the terms minus 1.
+
+To find the best fraction with denominator at most N, walk down the tree towards the target and stop when the next mediant's denominator would exceed N; the answer is the best of the fractions seen and the two boundary fractions.
+
+<ConceptWalkthrough
+  title="Walk the tree"
+  nodes={[
+    {id: "start", label: "root", x: 20, y: 50},
+    {id: "mid", label: "mediant", x: 50, y: 28},
+    {id: "stop", label: "bound", x: 80, y: 50},
+  ]}
+  frames={[
+    {title: "Compare with the mediant", note: "At each step take the mediant of the two bounding fractions. If it is below the target, move the lower bound up to it; otherwise move the upper bound down.", active: ["start", "mid"], values: {start: "0/1 1/0", mid: "1/1", stop: "free"}},
+    {title: "Repeat in runs", note: "Moving in the same direction many times in a row is one continued fraction term. A long run means the target is very close to a simple fraction.", active: ["mid"], values: {start: "bounds", mid: "runs", stop: "free"}},
+    {title: "Stop at the bound", note: "Once the next mediant would have a denominator above N, stop. The best answer is the closest of the fractions seen and the two bounds.", active: ["mid", "stop"], values: {start: "done", mid: "best", stop: "N hit"}},
+  ]}
+/>
+
+## Check it
+
+The demo expands 500 random fractions and rebuilds each exactly. For 300 random targets and denominator bounds up to 60 it compares the Stern-Brocot walk with a brute-force search over **every** denominator, using exact fractions. Finally it confirms that the path length in the tree equals the sum of the terms minus 1 for four fractions.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from fractions import Fraction
+
+def continued_fraction(p, q):
+    # Euclid's algorithm, keeping the quotients
+    terms = []
+    while q:
+        terms.append(p // q)
+        p, q = q, p % q
+    return terms
+
+def value(terms):
+    result = Fraction(terms[-1])
+    for t in reversed(terms[:-1]):
+        result = t + 1 / result
+    return result
+
+def convergents(terms):
+    h0, h1, k0, k1 = 1, terms[0], 0, 1
+    out = [Fraction(h1, k1)]
+    for a in terms[1:]:
+        h0, h1 = h1, a * h1 + h0
+        k0, k1 = k1, a * k1 + k0
+        out.append(Fraction(h1, k1))
+    return out
+
+def best_approximation(target, max_den):
+    # walk down the Stern-Brocot tree, keeping the best fraction with denominator within the bound
+    lo, hi = (target.numerator // target.denominator, 1), (target.numerator // target.denominator + 1, 1)
+    if Fraction(*lo) == target:
+        return Fraction(*lo)
+    best = Fraction(*lo)
+    while True:
+        mid = (lo[0] + hi[0], lo[1] + hi[1])
+        if mid[1] > max_den:
+            break
+        m = Fraction(*mid)
+        if abs(m - target) < abs(best - target):
+            best = m
+        if m == target:
+            return m
+        if m < target:
+            lo = mid
+        else:
+            hi = mid
+    for edge in (Fraction(*lo), Fraction(*hi)):
+        if edge.denominator <= max_den and abs(edge - target) < abs(best - target):
+            best = edge
+    return best
+
+rng = random.Random(14)
+for _ in range(500):
+    p, q = rng.randint(1, 10 ** 6), rng.randint(1, 10 ** 6)
+    terms = continued_fraction(p, q)
+    assert value(terms) == Fraction(p, q)
+print("500 random fractions: expansion rebuilds the exact value")
+print("355/113 =", continued_fraction(355, 113), " convergents:", [str(c) for c in convergents(continued_fraction(355, 113))])
+
+checked = 0
+for _ in range(300):
+    target = Fraction(rng.randint(1, 10 ** 6), rng.randint(1, 10 ** 6))
+    bound = rng.randint(1, 60)
+    found = best_approximation(target, bound)
+    brute = min((Fraction(round(target * d), d) for d in range(1, bound + 1)), key=lambda f: abs(f - target))
+    assert abs(found - target) == abs(brute - target) and found.denominator <= bound
+    checked += 1
+print(checked, "targets: tree walk matches the best fraction found by trying every denominator")
+
+# the path length in the Stern-Brocot tree equals the sum of the continued fraction terms, less one
+for p, q in ((355, 113), (22, 7), (13, 8), (1, 7)):
+    steps, lo, hi = 0, (0, 1), (1, 0)
+    while True:
+        mid = (lo[0] + hi[0], lo[1] + hi[1])
+        if Fraction(mid[0], mid[1]) == Fraction(p, q):
+            break
+        steps += 1
+        lo, hi = (mid, hi) if Fraction(mid[0], mid[1]) < Fraction(p, q) else (lo, mid)
+    print(f"{p}/{q}: tree steps {steps}, sum of terms minus 1 = {sum(continued_fraction(p, q)) - 1}")
+    assert steps == sum(continued_fraction(p, q)) - 1
+`} />
+
+## Pitfalls
+
+- Using floating point for the target. Rounding changes the expansion; keep numerator and denominator as integers.
+- Forgetting that the last term can be written two ways: ending in a, 1 is the same value as ending in a + 1. Pick one form and keep it.
+- Taking only convergents when the denominator bound is tight. The best fraction may be a semiconvergent.
+- Overflow: convergent numerators and denominators grow quickly, so use 64-bit with care or big integers.
+- Walking the Stern-Brocot tree one step at a time for large runs. Jump a whole run with a division or binary search.
+- Mixing up the order of the bounds when the target is below 1.
+
+## Practice
+
+1. Given p over q and N, find the fraction with denominator at most N that is closest to p over q, with ties going to the smaller denominator.
+2. Find the smallest denominator d such that some fraction n over d lies strictly between two given fractions.
+3. Count the fractions in the Stern-Brocot tree on the path to 17 over 12.
+
+## Quiz
+
+<Quiz id="cp-m17-continued-fractions" tags={["continued-fractions", "approximation"]} questions={[
+  {type: "predict", q: "What are the continued fraction terms of 13/8?", options: ["1, 1, 1, 2, 2", "1, 1, 1, 1, 2", "1, 2, 1, 2"], answer: 1, explain: "13 over 8 is 1 remainder 5, 8 over 5 is 1 remainder 3, 5 over 3 is 1 remainder 2, 3 over 2 is 1 remainder 1, and 2 over 1 is 2."},
+  {type: "mcq", q: "What is the mediant of 1/2 and 2/3?", options: ["3/5", "3/6", "2/5"], answer: 0, explain: "Add numerators and denominators: 3 over 5."},
+  {type: "mcq", q: "Why is the Stern-Brocot tree useful?", options: ["Each positive fraction in lowest terms appears exactly once", "It sorts all integers", "It only holds unit fractions"], answer: 0, explain: "A search on it finds any fraction in a number of steps tied to its continued fraction."},
+  {type: "mcq", q: "What can the best fraction with a tight denominator bound be?", options: ["A semiconvergent between two convergents", "Always a convergent", "Always the target rounded"], answer: 0, explain: "Semiconvergents fill the gaps between convergents."}
+]} />

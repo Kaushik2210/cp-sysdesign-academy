@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("430");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("433");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 222 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 225 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1692,6 +1692,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/ai-systems/paged-kv-cache/", [
       ["Grow by blocks","Return on finish"],
+    ], true],
+    ["/cp/number-theory-ii/continued-fractions-and-stern-brocot/", [
+      ["Walk the tree","Stop at the bound"],
+    ], true],
+    ["/cp/number-theory-ii/lucy-prime-counting/", [
+      ["Sieve the counts","Finish at the root"],
+    ], true],
+    ["/cp/range-queries/merge-sort-trees/", [
+      ["Count with sorted lists","Add the parts"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

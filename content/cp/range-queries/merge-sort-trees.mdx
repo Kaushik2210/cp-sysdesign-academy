@@ -1,0 +1,142 @@
+---
+title: "Merge Sort Trees: Counting Values in a Range"
+track: cp
+module: range-queries
+order: 12
+difficulty: medium
+estMinutes: 35
+prerequisites: ["cp/range-queries/segment-trees"]
+tags: [segment-tree, merge-sort-tree, range-counting, kth-smallest, offline]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms: Segment Tree, storing the sorted subarray"
+    url: https://cp-algorithms.com/data_structures/segment_tree.html
+  - title: "USACO Guide: Range queries with segment trees"
+    url: https://usaco.guide/plat/segtree-ext
+---
+
+## Intuition
+
+A segment tree answers sums, minimums and similar questions quickly because each node summarizes a range. Some questions cannot be merged into one number: "how many values in positions l to r are at most x?". The answer for a range is not a simple combination of two small numbers, because it depends on x.
+
+A **merge sort tree** keeps, in every node, the **sorted list** of the values in its range. A query splits the range into O(log n) nodes and uses **binary search** inside each sorted list. Counting costs O(log squared n), and the structure is static.
+
+## Building it
+
+Build the tree like merge sort: a leaf holds one value, and a parent's list is the **merge** of its two children's lists. Each level stores all n values, so the memory is O(n log n) and the build is O(n log n).
+
+## Counting values at most x
+
+Decompose the query range into the standard O(log n) nodes of a segment tree. For each node, `bisect_right(list, x)` gives how many of its values are at most x. Add them up. A count between low and high is the difference of two such counts.
+
+## The k-th smallest in a range
+
+Binary search on the **value** instead of the position. The smallest value v such that the count of values at most v in the range is at least k is the k-th smallest. This costs O(log n log n log V), which is slower than a wavelet tree or a persistent segment tree, but it needs nothing beyond the counting query.
+
+<ConceptWalkthrough
+  title="Count with sorted lists"
+  nodes={[
+    {id: "range", label: "range", x: 20, y: 50},
+    {id: "nodes", label: "nodes", x: 50, y: 28},
+    {id: "count", label: "count", x: 80, y: 50},
+  ]}
+  frames={[
+    {title: "Split the range", note: "The query range becomes a few tree nodes, each covering a block of positions. Their blocks do not overlap and together cover the range.", active: ["range", "nodes"], values: {range: "l to r", nodes: "log n", count: "0"}},
+    {title: "Search each list", note: "Every node holds its block sorted, so a binary search tells how many of its values are at most x without looking at them all.", active: ["nodes", "count"], values: {range: "l to r", nodes: "bisect", count: "part"}},
+    {title: "Add the parts", note: "The total is the sum of the counts from the nodes. Two such totals subtract to give the count inside a value interval.", active: ["count"], values: {range: "done", nodes: "done", count: "sum"}},
+  ]}
+/>
+
+## Check it
+
+The demo builds the tree over 500 random values. For 2000 random queries it compares the range count and the k-th smallest with brute force on a slice, then prints how many values are stored in all.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from bisect import bisect_left, bisect_right
+
+class MergeSortTree:
+    def __init__(self, values):
+        self.n = len(values)
+        self.size = 1
+        while self.size < self.n:
+            self.size *= 2
+        self.tree = [[] for _ in range(2 * self.size)]
+        for i, v in enumerate(values):
+            self.tree[self.size + i] = [v]
+        for node in range(self.size - 1, 0, -1):              # each node keeps its range sorted
+            left, right = self.tree[2 * node], self.tree[2 * node + 1]
+            merged, i, j = [], 0, 0
+            while i < len(left) and j < len(right):
+                if left[i] <= right[j]:
+                    merged.append(left[i]); i += 1
+                else:
+                    merged.append(right[j]); j += 1
+            self.tree[node] = merged + left[i:] + right[j:]
+
+    def count_at_most(self, left, right, x):
+        # how many values in positions left..right-1 are at most x
+        total = 0
+        lo, hi = left + self.size, right + self.size
+        while lo < hi:
+            if lo & 1:
+                total += bisect_right(self.tree[lo], x)
+                lo += 1
+            if hi & 1:
+                hi -= 1
+                total += bisect_right(self.tree[hi], x)
+            lo //= 2
+            hi //= 2
+        return total
+
+    def count_in_range(self, left, right, low, high):
+        return self.count_at_most(left, right, high) - self.count_at_most(left, right, low - 1)
+
+    def kth_smallest(self, left, right, k):
+        # binary search on the answer, using the counting query
+        lo, hi = self.tree[1][0], self.tree[1][-1]
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if self.count_at_most(left, right, mid) >= k:
+                hi = mid
+            else:
+                lo = mid + 1
+        return lo
+
+rng = random.Random(21)
+values = [rng.randint(-1000, 1000) for _ in range(500)]
+tree = MergeSortTree(values)
+for _ in range(2000):
+    l = rng.randint(0, 499)
+    r = rng.randint(l + 1, 500)
+    low = rng.randint(-1000, 1000)
+    high = rng.randint(low, 1000)
+    assert tree.count_in_range(l, r, low, high) == sum(1 for v in values[l:r] if low <= v <= high)
+    k = rng.randint(1, r - l)
+    assert tree.kth_smallest(l, r, k) == sorted(values[l:r])[k - 1]
+print("2000 random range counts and k-th smallest queries match brute force")
+print("memory: each of", tree.size.bit_length(), "levels stores", len(values), "values:", sum(len(t) for t in tree.tree), "values in total")
+`} />
+
+## Pitfalls
+
+- Expecting updates. Changing one value changes a sorted list in every ancestor; use a Fenwick tree of sorted structures or offline methods for updates.
+- Memory: O(n log n) integers can be large. For n = 200,000 that is about 3.6 million values.
+- Using the tree when an offline sort plus a Fenwick tree would answer in O(log n) per query.
+- Binary searching with the wrong side. Use right-biased search for at most x and left-biased for strictly less.
+- Off by one when building from a non-power-of-two size; pad the leaves or use a recursive tree.
+- Counting a range of values with a single query; use two prefix counts and subtract.
+
+## Practice
+
+1. Count the pairs (i, j) in a range with a[i] below a[j] using the tree for each i, and note the cost.
+2. Find the largest value at most x in a range by combining counts with the k-th smallest.
+3. Compare memory and speed with a wavelet tree on the same input.
+
+## Quiz
+
+<Quiz id="cp-m12-merge-sort-trees" tags={["segment-tree", "range-counting"]} questions={[
+  {type: "mcq", q: "What does each node of a merge sort tree store?", options: ["The sorted values of its range", "Only the maximum", "The sum of its range"], answer: 0, explain: "That lets a binary search count values below a threshold."},
+  {type: "mcq", q: "What is the cost of one count query?", options: ["O(log squared n)", "O(1)", "O(n)"], answer: 0, explain: "About log n nodes, with a binary search of log n steps in each."},
+  {type: "predict", q: "A tree is built over 8 values. How many values are stored across all levels?", options: ["8", "24", "32"], answer: 2, explain: "There are 4 levels including the leaves, and each level holds all 8 values."},
+  {type: "mcq", q: "Why is the plain merge sort tree a poor fit for updates?", options: ["Many sorted lists change", "It cannot count", "It needs recursion"], answer: 0, explain: "One changed value alters the sorted list of every ancestor."}
+]} />
