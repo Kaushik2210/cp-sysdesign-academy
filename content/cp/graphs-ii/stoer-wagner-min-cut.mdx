@@ -1,0 +1,141 @@
+---
+title: "Global Minimum Cut with Stoer-Wagner"
+track: cp
+module: graphs-ii
+order: 15
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/graphs/maximum-flow", "cp/graphs/union-find"]
+tags: [graphs, min-cut, stoer-wagner, contraction, connectivity]
+type: lesson
+furtherReading:
+  - title: "Stoer and Wagner, A Simple Min-Cut Algorithm"
+    url: https://dl.acm.org/doi/10.1145/263867.263872
+  - title: "cp-algorithms: Stoer-Wagner algorithm"
+    url: https://cp-algorithms.com/graph/stoer_wagner.html
+  - title: "Wikipedia: Stoer-Wagner algorithm"
+    url: https://en.wikipedia.org/wiki/Stoer%E2%80%93Wagner_algorithm
+---
+
+## Intuition
+
+A maximum-flow computation finds the cheapest cut that separates a **chosen** source from a chosen sink. Sometimes there is no such pair. You want the weakest point of the whole network: the smallest total capacity whose removal **disconnects the graph in any way**. This is the **global minimum cut** of an undirected graph.
+
+You could run a flow between vertex 1 and every other vertex and take the best, which costs n − 1 flow computations. The Stoer-Wagner algorithm gets it with no flow at all, using a clever ordering and merging.
+
+## The algorithm
+
+Repeat until one vertex remains. Each repetition is a **phase**.
+
+1. Start from any vertex. Keep adding the vertex that has the **largest total edge weight to the vertices already added**. This is a maximum adjacency ordering.
+2. Let t be the last vertex added and s the one before it. The total weight from t to everything else, at the moment t is added, is the value of a cut that separates t from all the rest. This is the **cut of the phase**.
+3. The key fact: the cut of the phase is a **minimum cut between s and t**.
+4. Merge s and t into one vertex, adding up their edge weights, and continue.
+
+The answer is the smallest cut of any phase. Why does that work? A global minimum cut either separates s from t, in which case the cut of the phase is at least as small and so is the answer, or it keeps them together, in which case merging them loses nothing and a later phase finds it.
+
+With a simple matrix this takes O(n^3). With a heap it is O(n m + n^2 log n).
+
+## Example
+
+Take two groups of three vertices. Inside each group every pair is joined by weight 5. The groups are linked by two light edges, of weights 1 and 2. Cutting a single vertex off a group costs at least 10, but cutting along the two light edges costs only 3. The algorithm returns 3.
+
+<ConceptWalkthrough
+  title="Order, cut, merge"
+  nodes={[
+    {id: "order", label: "adjacency order", x: 20, y: 50},
+    {id: "phase", label: "cut of the phase", x: 50, y: 22},
+    {id: "merge", label: "merge s and t", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "order", to: "phase"},
+    {from: "phase", to: "merge"},
+  ]}
+  frames={[
+    {title: "Build the ordering", note: "Add the vertex most strongly tied to those already chosen. The last two vertices, s and t, end up on the loosest part of the graph.", active: ["order"], values: {order: "tightest next", phase: "?", merge: "?"}},
+    {title: "Record the phase cut", note: "When t is added, its total weight to the others is a valid cut. Keep the best value seen in any phase.", active: ["order", "phase"], values: {order: "t is last", phase: "weight of t", merge: "?"}},
+    {title: "Merge and repeat", note: "Combine s and t into one vertex with summed edges. After n minus 1 phases a single vertex is left, and the smallest recorded value is the global minimum cut.", active: ["phase", "merge"], values: {order: "n - 1 phases", phase: "min so far", merge: "s + t"}},
+  ]}
+/>
+
+## Check it against every cut
+
+The demo runs the algorithm on the example, which gives 3, and on 300 random weighted graphs with up to 9 vertices. For each it compares the answer with a brute-force search over every way to split the vertices into two sides.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from itertools import product
+
+def stoer_wagner(n, weight):
+    # weight[u][v] is the total capacity between u and v; returns the smallest cut of the whole graph
+    w = [row[:] for row in weight]
+    alive = list(range(n))
+    best = float("inf")
+    while len(alive) > 1:
+        # a maximum adjacency ordering: repeatedly add the vertex most tightly connected to those chosen
+        added = [alive[0]]
+        gain = {v: w[alive[0]][v] for v in alive[1:]}
+        while gain:
+            nxt = max(gain, key=gain.get)
+            last_gain = gain.pop(nxt)
+            added.append(nxt)
+            for v in gain:
+                gain[v] += w[nxt][v]
+        s, t = added[-2], added[-1]
+        best = min(best, last_gain)                  # the cut that separates only t from the rest
+        for v in alive:                              # merge t into s
+            w[s][v] += w[t][v]
+            w[v][s] = w[s][v]
+        w[s][s] = 0
+        alive.remove(t)
+    return best
+
+def brute_force(n, weight):
+    best = float("inf")
+    for mask in range(1, 2 ** (n - 1)):             # vertex n-1 always on the other side
+        side = [mask >> i & 1 for i in range(n - 1)] + [0]
+        cut = sum(weight[u][v] for u in range(n) for v in range(u + 1, n) if side[u] != side[v])
+        best = min(best, cut)
+    return best
+
+# two dense groups joined by two light edges
+n = 6
+weight = [[0] * n for _ in range(n)]
+for u, v, c in [(0, 1, 5), (1, 2, 5), (0, 2, 5), (3, 4, 5), (4, 5, 5), (3, 5, 5), (2, 3, 1), (0, 5, 2)]:
+    weight[u][v] = weight[v][u] = c
+print("two groups joined by capacity 3:", stoer_wagner(n, weight), "(brute force", brute_force(n, weight), ")")
+
+rng = random.Random(9)
+checked = 0
+for _ in range(300):
+    n = rng.randint(2, 9)
+    weight = [[0] * n for _ in range(n)]
+    for u in range(n):
+        for v in range(u + 1, n):
+            if rng.random() < 0.5:
+                weight[u][v] = weight[v][u] = rng.randint(1, 9)
+    assert stoer_wagner(n, weight) == brute_force(n, weight)
+    checked += 1
+print("random weighted graphs matching a search over every cut:", checked)
+`} />
+
+## Pitfalls
+
+- Using it on a directed graph. Stoer-Wagner is for undirected graphs. Directed global cuts need flows.
+- Forgetting to keep the answer from **each** phase. The last phase alone is not enough.
+- Merging incorrectly: the merged vertex must carry the sum of both vertices' edges, and the edge between s and t disappears.
+- Expecting the cut sides. To recover them, track which original vertices were merged into t in the best phase.
+
+## Practice
+
+1. Return the two sides of the minimum cut, not only its weight. Track merged groups.
+2. Compare with running a max-flow from vertex 1 to each other vertex. How many flows are needed?
+3. Find the smallest number of edges to remove to disconnect an unweighted graph, by giving every edge weight 1.
+
+## Quiz
+
+<Quiz id="cp-m21-stoer-wagner" tags={["graphs", "min-cut"]} questions={[
+  {type: "mcq", q: "What does Stoer-Wagner compute?", options: ["The cheapest cut between a given source and sink", "The cheapest cut that disconnects the whole undirected graph", "A maximum flow"], answer: 1, explain: "It finds the global minimum cut."},
+  {type: "mcq", q: "Which vertex does a phase add next?", options: ["The one with the smallest degree", "The one with the largest total weight to vertices already added", "A random one"], answer: 1, explain: "That is the maximum adjacency ordering."},
+  {type: "mcq", q: "After a phase, what happens to the last two vertices s and t?", options: ["They are merged", "They are deleted", "They swap places"], answer: 0, explain: "Merging keeps every cut that does not separate them."},
+  {type: "predict", q: "How many phases are needed for a graph with 10 vertices?", options: ["9", "10", "45"], answer: 0, explain: "Each phase removes one vertex by merging."}
+]} />

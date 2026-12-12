@@ -1,0 +1,166 @@
+---
+title: "Counting Spanning Trees with the Matrix-Tree Theorem"
+track: cp
+module: graphs-ii
+order: 14
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/number-theory-ii/gaussian-elimination-mod-prime", "cp/graphs/minimum-spanning-tree"]
+tags: [graphs, spanning-trees, determinant, linear-algebra, counting]
+type: lesson
+furtherReading:
+  - title: "cp-algorithms: Kirchhoff's theorem"
+    url: https://cp-algorithms.com/graph/kirchhoff-theorem.html
+  - title: "Wikipedia: Kirchhoff's theorem"
+    url: https://en.wikipedia.org/wiki/Kirchhoff%27s_theorem
+  - title: "Wikipedia: Cayley's formula"
+    url: https://en.wikipedia.org/wiki/Cayley%27s_formula
+---
+
+## Intuition
+
+A minimum spanning tree finds the cheapest tree. Here the question is different: **how many** spanning trees does a graph have? There can be an astronomical number, so you cannot list them. The **matrix-tree theorem** turns the count into a determinant, which Gaussian elimination computes in O(n^3).
+
+## The Laplacian
+
+For an undirected graph with n vertices build an n by n matrix L, the **Laplacian**:
+
+- The diagonal entry for vertex v is its degree.
+- The entry for two different vertices u and v is minus the number of edges between them.
+
+Delete any one row and the same-numbered column. The determinant of what remains is the number of spanning trees. It does not matter which row you delete.
+
+Details:
+
+- A **multigraph** works as written: parallel edges count with their multiplicity, which counts trees that use different copies as different.
+- **Self-loops** never appear in a spanning tree, so skip them.
+- A **disconnected** graph has no spanning tree, and the determinant comes out as zero.
+- With **edge weights** on the Laplacian instead of counts, the determinant gives the sum, over all spanning trees, of the product of their edge weights.
+- Counting is usually asked **modulo a prime**, so do the elimination with modular inverses.
+
+## Example
+
+A triangle has three vertices, each of degree 2. The Laplacian rows are (2, −1, −1), (−1, 2, −1) and (−1, −1, 2). Delete the first row and column to get the two by two matrix with rows (2, −1) and (−1, 2). Its determinant is 2 × 2 − (−1) × (−1) = 3. A triangle has three spanning trees, one for each edge you leave out.
+
+<ConceptWalkthrough
+  title="From a triangle to a determinant"
+  nodes={[
+    {id: "graph", label: "graph", x: 18, y: 50},
+    {id: "laplacian", label: "Laplacian", x: 50, y: 50},
+    {id: "count", label: "determinant", x: 82, y: 50},
+  ]}
+  edges={[
+    {from: "graph", to: "laplacian"},
+    {from: "laplacian", to: "count"},
+  ]}
+  frames={[
+    {title: "Write the Laplacian", note: "Every vertex of the triangle has degree 2 and is joined to the other two, so the diagonal is 2 and the off-diagonal entries are minus 1.", active: ["graph", "laplacian"], values: {graph: "triangle", laplacian: "2 -1 -1 / -1 2 -1 / -1 -1 2", count: "?"}},
+    {title: "Delete one row and column", note: "Remove vertex 1. Any vertex gives the same answer. The remaining matrix is two by two.", active: ["laplacian"], values: {graph: "triangle", laplacian: "2 -1 / -1 2", count: "?"}},
+    {title: "Take the determinant", note: "Two times two minus one gives 3, the three ways to drop one edge of the triangle and keep a tree.", active: ["laplacian", "count"], values: {graph: "triangle", laplacian: "2 -1 / -1 2", count: "3"}},
+  ]}
+/>
+
+## Check it against enumeration
+
+The demo counts spanning trees modulo 998244353. It confirms Cayley's formula, that the complete graph on n vertices has n to the power n − 2 trees, for n up to 8. It counts a four-cycle (4 trees) and two triangles joined by a bridge (3 × 3 = 9). Then it compares 132 random multigraphs with a slow search over every set of n − 1 edges.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from itertools import combinations
+
+MOD = 998244353
+
+def determinant_mod(matrix):
+    n = len(matrix)
+    a = [row[:] for row in matrix]
+    det = 1
+    for col in range(n):
+        pivot = next((r for r in range(col, n) if a[r][col] % MOD), None)
+        if pivot is None:
+            return 0
+        if pivot != col:
+            a[col], a[pivot] = a[pivot], a[col]
+            det = -det
+        det = det * a[col][col] % MOD
+        inverse = pow(a[col][col], MOD - 2, MOD)
+        for r in range(col + 1, n):
+            factor = a[r][col] * inverse % MOD
+            if factor:
+                for c in range(col, n):
+                    a[r][c] = (a[r][c] - factor * a[col][c]) % MOD
+    return det % MOD
+
+def count_spanning_trees(n, edges):
+    # Laplacian = degree matrix minus adjacency matrix; delete one row and column, take the determinant
+    lap = [[0] * n for _ in range(n)]
+    for u, v in edges:
+        if u == v:
+            continue
+        lap[u][u] += 1
+        lap[v][v] += 1
+        lap[u][v] -= 1
+        lap[v][u] -= 1
+    minor = [[x % MOD for x in row[1:]] for row in lap[1:]]
+    return determinant_mod(minor)
+
+def brute_force(n, edges):
+    total = 0
+    for chosen in combinations(range(len(edges)), n - 1):
+        parent = list(range(n))
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        joined = 0
+        for i in chosen:
+            u, v = edges[i]
+            ru, rv = find(u), find(v)
+            if ru != rv:
+                parent[ru] = rv
+                joined += 1
+        total += joined == n - 1
+    return total
+
+for n in range(2, 9):
+    complete = [(i, j) for i in range(n) for j in range(i + 1, n)]
+    assert count_spanning_trees(n, complete) == n ** (n - 2)
+print("complete graphs match Cayley's formula n^(n-2) for n up to 8; K8 has", count_spanning_trees(8, [(i, j) for i in range(8) for j in range(i + 1, 8)]))
+
+print("4-cycle:", count_spanning_trees(4, [(0, 1), (1, 2), (2, 3), (3, 0)]))
+print("two triangles joined by one edge:", count_spanning_trees(6, [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (2, 3)]))
+
+rng = random.Random(4)
+checked = 0
+for _ in range(150):
+    n = rng.randint(2, 7)
+    edges = [(rng.randrange(n), rng.randrange(n)) for _ in range(rng.randint(n - 1, 11))]
+    edges = [(u, v) for u, v in edges if u != v]
+    if len(edges) < n - 1:
+        continue
+    assert count_spanning_trees(n, edges) == brute_force(n, edges) % MOD
+    checked += 1
+print("random multigraphs matching enumeration of edge subsets:", checked)
+`} />
+
+## Pitfalls
+
+- Forgetting to delete a row and column. The full Laplacian always has determinant zero.
+- Counting self-loops in the degree. Skip them.
+- Applying the undirected formula to a directed graph. For counting arborescences rooted at a vertex, use the in-degree Laplacian and delete the root.
+- Doing elimination with floating point. Use a modulus, or fractions for small exact answers.
+- Dividing by a zero pivot. Swap in a row with a nonzero entry, and flip the sign of the determinant when you do.
+
+## Practice
+
+1. Count spanning trees of a graph that must include a given set of edges. Contract those edges first, keeping parallel edges.
+2. Count spanning trees of a grid graph with 4 rows and 5 columns.
+3. Sum the products of edge weights over all spanning trees, then check a tiny case by hand.
+
+## Quiz
+
+<Quiz id="cp-m21-matrix-tree-theorem" tags={["graphs", "linear-algebra"]} questions={[
+  {type: "predict", q: "How many spanning trees does a cycle with 5 vertices have?", options: ["1", "5", "25"], answer: 1, explain: "Remove any one of the 5 edges."},
+  {type: "mcq", q: "What does the determinant give for a disconnected graph?", options: ["The number of components", "Zero", "One"], answer: 1, explain: "No spanning tree exists, so the count is zero."},
+  {type: "mcq", q: "Which row and column do you delete from the Laplacian?", options: ["Any one, with the same index", "Only the last", "The one with the largest degree"], answer: 0, explain: "All cofactors of the Laplacian are equal."},
+  {type: "predict", q: "By Cayley's formula, how many spanning trees does the complete graph on 6 vertices have?", options: ["36", "1296", "46656"], answer: 1, explain: "6 to the power 4 is 1296."}
+]} />

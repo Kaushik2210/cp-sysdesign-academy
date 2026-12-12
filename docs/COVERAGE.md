@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 396 lessons there are 676 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 399 lessons there are 679 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 437 trackable steps and 2 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 440 trackable steps and 2 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -40,7 +40,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 5 Arrays, strings, windows | Complete (5) | 5 |
 | 6 Sorting and binary search | Complete (11, including parallel binary search, dominance counting, CDQ time splits, fractional cascading, pair-sum selection, and quickselect) | 11 |
 | 7 Stacks and queues | Complete (6, including noncommutative queue aggregation) | 6 |
-| 8 Hashing | Complete (5) | 5 |
+| 8 Hashing | Complete (6, including Boyer–Moore voting and Misra–Gries heavy hitters) | 6 |
 | 9 Recursion and bitmasks | Complete (6, including Gray codes) | 6 |
 | 10 Greedy | Complete (7, including degree-sequence construction with Havel–Hakimi and parity invariants) | 7 |
 | 11 Graphs: shortest paths and connectivity | Partial (11 lessons: Dijkstra, union-find, minimum spanning tree, topological sort, Bellman-Ford, bipartite graphs, bridges, strongly connected components, 2-SAT, maximum flow, min-cost flow; matching and assignment have their own module) | 11 |
@@ -53,7 +53,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 18 Tries and string automata | Partial (3 lessons: tries and maximum xor queries, the Aho-Corasick automaton, the suffix automaton; see module 23 for palindromic trees, persistent tries, and suffix trees) | 3 |
 | 19 Dynamic programming II | Partial (sum over subsets, broken profile DP for tilings, Knuth's optimisation, the Li Chao tree, the Aliens trick with a concavity proof, SMAWK with leftmost ties, plug DP for frontier connectivity, probability and expectation DP, path counting and optimization on DAGs, and bitset subset sums with witnesses) | 10 |
 | 20 Matching and assignment | Partial (6 lessons with runnable Python, practice prompts and quizzes, including minimum DAG path cover and stable matching. One embedded judge problem for weighted assignment.) | 6 |
-| 21 Graphs II | Partial (13 lessons with runnable Python and animated walkthroughs: Euler paths, Floyd-Warshall with min-plus matrix powers, functional graphs with binary lifting, 0–1 BFS, directed minimum arborescences, dominators, and offline connectivity with rollback DSU, biconnected components, and Johnson’s all-pairs shortest paths, bridge-tree failure queries, difference constraints, A* search, and bidirectional BFS) | 13 |
+| 21 Graphs II | Partial (15 lessons with runnable Python and animated walkthroughs: Euler paths, Floyd-Warshall with min-plus matrix powers, functional graphs with binary lifting, 0–1 BFS, directed minimum arborescences, dominators, and offline connectivity with rollback DSU, biconnected components, and Johnson’s all-pairs shortest paths, bridge-tree failure queries, difference constraints, A* search, bidirectional BFS, spanning-tree counting with the matrix-tree theorem, and Stoer–Wagner global minimum cuts) | 15 |
 | 22 Advanced trees | Complete for its planned scope (10 lessons: small-to-large merging, Mo's algorithm for arrays and trees, virtual trees, tree isomorphism with hashing, link-cut trees, Cartesian trees, Euler tour trees, partially persistent union-find, and additive potentials, with four embedded judge problems; no top trees) | 10 |
 | 23 Advanced strings | Partial (palindromic trees and occurrence propagation, persistent binary tries for range XOR, suffix trees from suffix arrays and LCP, longest common substring with generalized suffix arrays, FM-index backward search, Lyndon factorization, lexicographic substring selection, minimum palindrome partitions with series links, De Bruijn sequences, and minimum cyclic rotation) | 10 |
 | 24 Game theory and counting | Partial (Nim and Sprague–Grundy, inclusion–exclusion, matrix powers and GF(2), FFT and NTT, Burnside’s lemma and necklaces, Berlekamp–Massey recurrence recovery, Kitamasa evaluation, XOR linear bases, ranked subset convolution, retrograde solving for games with cycles, Lagrange interpolation for polynomial sums, and Stirling and partition numbers) | 12 |
