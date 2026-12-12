@@ -1,0 +1,173 @@
+---
+title: "Freivalds' Algorithm: Verify a Matrix Product"
+track: cp
+module: complexity-analysis
+order: 7
+difficulty: medium
+estMinutes: 30
+prerequisites: ["cp/complexity-analysis/big-o-notation"]
+tags: [randomized-algorithms, matrix-multiplication, finite-fields]
+type: lesson
+furtherReading:
+  - title: "Rūsiņš Freivalds, Fast Probabilistic Algorithms (MFCS 1979), section 3"
+    url: https://link.springer.com/chapter/10.1007/3-540-09526-8_5
+---
+
+## Intuition
+
+You have three square matrices `A`, `B`, and `C`, and need to check the claim `AB = C`. Schoolbook multiplication takes Θ(n³) arithmetic operations. Freivalds' algorithm tests a random linear combination of the columns in Θ(n²) operations by comparing `A(Br)` with `Cr` for a random column vector `r`.
+
+A mismatch disproves the claim immediately. A match means the claim survived this probe. An incorrect product can pass when its errors cancel in the chosen linear combination.
+
+## The finite-field guarantee
+
+Work in `F_p` for a prime `p`, so every nonzero residue has a multiplicative inverse. For each trial, draw the `n` coordinates of `r` independently and uniformly from `0` through `p − 1`. Compute `u = Br`, `v = Au`, and `w = Cr` modulo `p`. Reject if `v` and `w` differ. Accept after `k` independent trials all match.
+
+Let `D = AB − C`. The comparison passes exactly when `Dr = 0`. If `D = 0`, every trial passes. Otherwise, choose a nonzero row `d` of `D` and an index `j` with `d[j] ≠ 0`. Fix all coordinates of `r` except `r[j]`. The equation `d·r = 0` has exactly one solution for `r[j]`, because `d[j]` is invertible. The whole comparison can pass only if this row vanishes, so the false-accept probability is at most `1/p` per trial and `1/p^k` across `k` independent trials.
+
+More precisely, if `D` has rank `s`, the kernel has dimension `n − s`. It contains `p^(n − s)` of the `p^n` vectors, giving an exact one-trial pass probability of `1/p^s`. A rank-one discrepancy attains the `1/p` bound. With independent random bits for the coordinates, the same row argument gives a bound of `1/2` per trial, since at most one of the two choices for `r[j]` can solve the equation.
+
+## Walk through a pass and a cancellation
+
+Use `p = 5`, `A = [[1,2],[0,1]]`, and `B = [[2,1],[1,3]]`. The true product is `[[4,2],[1,3]]` modulo 5. Check that product with `r = [1,2]`.
+
+<ConceptWalkthrough
+  title="Check a correct product"
+  nodes={[
+    {id: "u", label: "Br", x: 24, y: 25},
+    {id: "v", label: "A(Br)", x: 50, y: 67},
+    {id: "w", label: "Cr", x: 76, y: 25},
+  ]}
+  edges={[{from: "u", to: "v"}]}
+  frames={[
+    {title: "Project B", note: "Multiply B by the column vector [1,2]. The entries 4 and 7 reduce to [4,2].", active: ["u"], values: {u: "[4,2]", v: "?", w: "?"}},
+    {title: "Apply A", note: "Multiply A by [4,2]. The entries 8 and 2 reduce to [3,2].", active: ["v"], values: {u: "[4,2]", v: "[3,2]", w: "?"}},
+    {title: "Compare", note: "Project C with the same vector. Both sides give [3,2], so this trial passes.", active: ["v", "w"], values: {u: "[4,2]", v: "[3,2]", w: "[3,2]"}},
+  ]}
+/>
+
+Now claim `C = [[3,1],[1,3]]`. The discrepancy `D` has first row `[1,1]` and a zero second row.
+
+<ConceptWalkthrough
+  title="Catch an error after cancellation"
+  nodes={[
+    {id: "r", label: "Probe r", x: 24, y: 25},
+    {id: "d", label: "Dr", x: 50, y: 67},
+    {id: "out", label: "Trial", x: 76, y: 25},
+  ]}
+  edges={[{from: "r", to: "d"}, {from: "d", to: "out"}]}
+  frames={[
+    {title: "Draw a probe", note: "The first trial draws [1,4]. The verifier compares the two projected products, which differ by Dr.", active: ["r"], values: {r: "[1,4]", d: "?", out: "?"}},
+    {title: "Watch the errors cancel", note: "The first discrepancy is 1 + 4, which is zero modulo 5. This incorrect claim survives the trial.", active: ["d", "out"], values: {r: "[1,4]", d: "[0,0]", out: "Pass"}},
+    {title: "Retry with a fresh probe", note: "For [1,2], the first discrepancy is 3 modulo 5. The projected vectors differ and the verifier rejects.", active: ["r", "d", "out"], values: {r: "[1,2]", d: "[3,0]", out: "Reject"}},
+  ]}
+/>
+
+## Python implementation and exact oracle
+
+The verifier assumes equally sized, nonempty square integer matrices and a prime modulus. The oracle computes the full product with exact Python integers, then reduces it modulo `p`. Seeded checks cover correct products and single-entry mutations that change the residue. The demo also enumerates all 25 probes for the rank-one example and confirms that exactly five pass.
+
+<CodeRunner language="python" code={`from itertools import product
+from random import Random
+
+
+def matvec(matrix, vector, p):
+    return [sum(a * x for a, x in zip(row, vector)) % p for row in matrix]
+
+
+def trial(a, b, c, vector, p):
+    return matvec(a, matvec(b, vector, p), p) == matvec(c, vector, p)
+
+
+def freivalds(a, b, c, p, rounds, rng):
+    if rounds < 1:
+        raise ValueError("rounds must be positive")
+    for _ in range(rounds):
+        vector = [rng.randrange(p) for _ in range(len(b))]
+        if not trial(a, b, c, vector, p):
+            return False
+    return True
+
+
+def exact_product(a, b):
+    n = len(a)
+    return [
+        [sum(a[i][k] * b[k][j] for k in range(n)) for j in range(n)]
+        for i in range(n)
+    ]
+
+
+def residues(matrix, p):
+    return [[entry % p for entry in row] for row in matrix]
+
+
+a = [[1, 2], [0, 1]]
+b = [[2, 1], [1, 3]]
+wrong = [[3, 1], [1, 3]]
+p = 5
+assert exact_product(a, b) == [[4, 7], [1, 3]]
+assert trial(a, b, [[4, 2], [1, 3]], [1, 2], p)
+assert trial(a, b, wrong, [1, 4], p)
+assert not trial(a, b, wrong, [1, 2], p)
+assert sum(trial(a, b, wrong, r, p) for r in product(range(p), repeat=2)) == 5
+
+# Distinct integers can represent the same field element.
+assert exact_product([[2]], [[3]]) != [[11]]
+assert freivalds([[2]], [[3]], [[11]], 5, 3, Random(0))
+
+cases = Random(2026)
+probes = Random(2027)
+p = 101
+for _ in range(100):
+    n = cases.randint(1, 6)
+    a = [[cases.randint(-10, 10) for _ in range(n)] for _ in range(n)]
+    b = [[cases.randint(-10, 10) for _ in range(n)] for _ in range(n)]
+    exact = residues(exact_product(a, b), p)
+    wrong = [row[:] for row in exact]
+    i, j = cases.randrange(n), cases.randrange(n)
+    wrong[i][j] = (wrong[i][j] + cases.randrange(1, p)) % p
+    for claim in (exact, wrong):
+        expected = residues(claim, p) == exact
+        assert freivalds(a, b, claim, p, 6, probes) == expected
+
+print("Passed 200 seeded oracle checks and the exhaustive 25-probe example.")
+`} />
+
+## Pitfalls
+
+- Use the same `r` on both sides of a trial and draw a fresh vector for each repetition. A fixed seed makes the demo reproducible. The probability bound assumes independent uniform draws for a claim fixed before the probes are chosen.
+- Modular verification proves a mismatch when it rejects an integer claim. An integer discrepancy divisible by `p` disappears in `F_p` and can pass every trial. For integer verification, choose a prime larger than a known bound on the absolute discrepancy entries, or use exact integer arithmetic with random bits. In fixed-width arithmetic, account for overflow in both products and running sums.
+- The prime-modulus proof uses invertibility. For example, modulo 6 the equation `2x = 0` has two solutions, so the `1/p` reasoning fails for that modulus.
+
+## System design application
+
+A verifier can check a worker's dense matrix product before publishing it. Pin immutable versions of the inputs and candidate so that each round checks the same claim. Quarantine a candidate on any mismatch and send it for exact recomputation or investigation.
+
+<Diagram kind="mermaid" caption="Verification before publication" code={`flowchart LR
+  W[Compute worker] --> S[Immutable A, B, C versions]
+  S --> V[Verifier draws fresh probes]
+  V -->|All trials match| P[Publish candidate]
+  V -->|Any trial differs| Q[Quarantine and recompute]
+`} />
+
+For dense square inputs, each trial uses three matrix-vector multiplies, or `3n²` multiply-accumulate terms, and Θ(n) auxiliary field elements. The worst-case cost is Θ(kn²) field operations. At `n = 4096` with packed 32-bit entries, each matrix occupies 64 MiB. Three rounds use about 151 million terms and scan 576 MiB of matrix data if each round streams all three matrices separately. For `p = 65,537`, the false-accept bound for a fixed wrong field product is about `3.55 × 10⁻¹⁵` after three independent rounds.
+
+| Choice | Trade-off |
+| --- | --- |
+| More rounds | Lower false-accept risk with more arithmetic and, when streaming, more reads. |
+| Batch several probes | Reuse each matrix block across probes. Extra vector storage and delayed early rejection may increase the cost of checking a bad claim. |
+| Exact recomputation | Gives a definitive answer and can locate discrepant entries. Schoolbook recomputation costs Θ(n³) arithmetic operations. |
+
+## Practice
+
+1. Over `F_5`, list the five probes that hide the discrepancy `[1,1]`. Check the list by enumerating the vectors in the demo.
+2. Replace the discrepancy with the 2 × 2 identity matrix. Predict how many of the 25 probes pass, then verify your prediction by enumeration.
+3. Extend the verifier to `A` of size `m × n` and `B` of size `n × q`. Identify the probe length and derive the cost of one trial.
+
+## Quiz
+
+<Quiz id="cp-m04-freivalds" tags={["randomized-algorithms", "finite-fields"]} questions={[
+  {type: "mcq", q: "Why compute A(Br)?", options: ["It uses two matrix-vector products", "It makes every bad claim fail", "It computes all entries of AB"], answer: 0, explain: "Associativity gives the same projection as multiplying AB by r, in quadratic work."},
+  {type: "predict", q: "What is the false-accept bound for three independent uniform probes over F_5?", options: ["1/5", "1/15", "1/125"], answer: 2, explain: "Each trial passes a wrong field claim with probability at most 1/5. Independence multiplies the bounds."},
+  {type: "mcq", q: "Which probes pass when the discrepancy is the 2 × 2 identity matrix?", options: ["Every probe", "Only the zero vector", "Every vector with equal coordinates"], answer: 1, explain: "The discrepancy sends each vector to itself, so only the zero vector is in its kernel."},
+]} />

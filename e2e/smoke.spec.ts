@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("423");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("424");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 219 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 220 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2214,6 +2214,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/media-and-collaboration-case-studies/design-a-cdn-invalidation-service/", [
       ["Publish and purge one alias","Apply the regional purge"],
       ["Recover when a region misses the purge","EU fills from the resolver"],
+    ], true],
+    ["/cp/complexity-analysis/freivalds-algorithm/", [
+      ["Check a correct product","Compare"],
+      ["Catch an error after cancellation","Retry with a fresh probe"],
     ], true],
   ];
 
