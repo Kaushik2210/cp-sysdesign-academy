@@ -1,0 +1,162 @@
+---
+title: "B-Trees and LSM Trees: How Storage Engines Trade Reads for Writes"
+track: sd
+module: databases-2
+order: 6
+difficulty: medium
+estMinutes: 40
+prerequisites: ["sd/databases-1/indexes-and-query-plans"]
+tags: [storage-engine, b-tree, lsm-tree, write-amplification, compaction]
+type: lesson
+furtherReading:
+  - title: "O'Neil et al., The Log-Structured Merge-Tree (LSM-Tree)"
+    url: https://www.cs.umb.edu/~poneil/lsmtree.pdf
+  - title: "Wikipedia: Log-structured merge-tree"
+    url: https://en.wikipedia.org/wiki/Log-structured_merge-tree
+  - title: "Wikipedia: B-tree"
+    url: https://en.wikipedia.org/wiki/B-tree
+---
+
+## Intuition
+
+Every database must put records on disk and find them again. Two designs dominate. A **B-tree** keeps data in sorted pages and **updates the page in place**. An **LSM tree** (log-structured merge tree) never updates in place: it **appends** new data in memory and on disk, and merges files in the background. Both give you fast lookups by key. They differ in what they make cheap and what they make expensive.
+
+## How a B-tree works
+
+Data lives in fixed-size pages, commonly a few kilobytes. Pages form a tree, so a lookup reads one page per level, usually three or four. An update finds the leaf page, changes it and writes it back. A page that fills up splits into two. Because a crash in the middle of a split would corrupt the tree, the engine first writes the change to a **write-ahead log**.
+
+- Reads are predictable: one path from the root to a leaf.
+- A small record change still rewrites a whole page.
+- Space can be wasted in partly empty pages.
+
+## How an LSM tree works
+
+1. A write is added to a write-ahead log for safety and to an in-memory sorted **memtable**.
+2. When the memtable is full it is written to disk as an immutable sorted file, often called an SSTable or a **run**.
+3. A read checks the memtable, then the runs from newest to oldest.
+4. In the background, **compaction** merges runs, throws away overwritten values and drops deleted keys.
+
+Deletes are recorded as **tombstone** markers, because the old value may sit in an older run. The tombstone can only be dropped once it has been merged past every older copy.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  W[Write] --> L[Write-ahead log]
+  W --> M[Memtable in memory]
+  M -->|full| F[New sorted run on disk]
+  F --> C[Compaction merges runs]
+  R[Read] --> M
+  R --> F
+  R --> C`} caption="Writes are sequential appends; reads may have to look in several places" />
+
+## Three kinds of amplification
+
+- **Write amplification:** bytes written to disk for each byte the application wrote.
+- **Read amplification:** places consulted for one lookup.
+- **Space amplification:** bytes stored for each byte of live data.
+
+You cannot minimise all three at once. Compaction policy sets the balance:
+
+- **Size-tiered:** let several similar-sized runs pile up, then merge them. Writes are cheap, reads must check more runs, and space can double while merging.
+- **Leveled:** keep one sorted run per level, each level a fixed multiple of the last. Reads check few runs, but data is rewritten many times as it moves down.
+
+## See the trade-off
+
+The demo is a simple model that counts entries, not a real engine. It runs 200,000 inserts through size-tiered and leveled compaction and prints the write amplification and the number of runs a lookup for a missing key would have to check at the end. It also shows how a Bloom filter per run reduces that second number.
+
+<CodeRunner language="python" timeoutMs={30000} code={`def simulate(policy, ratio, inserts, memtable=100):
+    # a run is a sorted file, stored here as just its number of entries
+    levels = []
+    written = 0                          # entries written to disk, rewrites included
+    for _ in range(inserts // memtable):
+        carry = memtable                 # the memtable is flushed into a new run
+        depth = 0
+        while True:
+            if depth == len(levels):
+                levels.append([])
+            if policy == "tiered":
+                # runs pile up; ratio runs at one level merge into a single run one level down
+                if depth == 0:
+                    written += carry
+                levels[depth].append(carry)
+                if len(levels[depth]) < ratio:
+                    break
+                carry = sum(levels[depth])
+                levels[depth] = []
+                written += carry
+                depth += 1
+            else:
+                # leveled: one run per level; it is merged downwards when it grows too big
+                merged = carry + sum(levels[depth])
+                if merged <= memtable * ratio ** (depth + 1):
+                    levels[depth] = [merged]
+                    written += merged
+                    break
+                levels[depth] = []
+                carry = merged
+                depth += 1
+    runs = sum(len(level) for level in levels)
+    return written / inserts, runs, len(levels)
+
+print("policy  ratio  write amplification  runs to check on a miss  levels")
+for policy in ("tiered", "leveled"):
+    for ratio in (4, 10):
+        amp, runs, depth = simulate(policy, ratio, 200000)
+        print(f"{policy:7} {ratio:5}  {amp:19.1f}  {runs:23}  {depth:6}")
+
+# a B-tree rewrites one whole page for every random insert
+page, record = 4096, 100
+print("B-tree: a", record, "byte record rewrites a", page, "byte page, amplification about", page // record)
+
+# a Bloom filter per run lets most runs be skipped on a lookup that misses
+runs, fp = 12, 0.01
+print("runs checked on a miss without filters:", runs, " with 1% filters:", round(runs * fp, 2))
+
+tiered, leveled = simulate("tiered", 4, 200000), simulate("leveled", 4, 200000)
+assert tiered[0] < leveled[0]            # tiered rewrites less
+assert tiered[1] > leveled[1]            # leveled leaves fewer runs to search
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a storage engine" rows={[
+  { option: "B-tree", pros: "Predictable reads, good range scans, mature and well understood", cons: "Random in-place page writes; a small update rewrites a whole page", chooseWhen: "Read-heavy or mixed workloads, relational data" },
+  { option: "LSM with size-tiered compaction", pros: "Lowest write cost, sequential disk writes", cons: "More runs to check on reads, temporary extra space", chooseWhen: "Write-heavy ingestion such as logs and metrics" },
+  { option: "LSM with leveled compaction", pros: "Fewer runs to read, better space use", cons: "Data is rewritten many times, which wears flash storage", chooseWhen: "Read-heavy workloads that still need fast writes" },
+  { option: "LSM plus Bloom filters", pros: "Most lookups for missing keys touch no disk file", cons: "Memory for the filters; no help for range scans", chooseWhen: "Many point lookups that miss" }
+]} />
+
+## Pitfalls
+
+- Believing LSM trees are always faster. They shift the cost to compaction, which competes with queries for disk and CPU.
+- Ignoring compaction debt. If writes outrun merging, runs pile up and reads slow down until the engine throttles writes.
+- Forgetting tombstones. Deleting a million keys adds a million markers before it frees space.
+- Benchmarking a fresh database. Both designs behave differently after hours of churn.
+- Measuring only throughput. Compaction causes latency spikes, so compare the slowest requests too.
+
+## What would you choose and why?
+
+You are building the storage for a service that records sensor readings at 200,000 writes per second and is queried mostly for the latest hour of one sensor. Which engine would you pick and which compaction style? What would you watch in production to know you were wrong?
+
+<ConceptWalkthrough title="A write travels through an LSM tree" nodes={[
+  {"id":"mem","label":"Memtable","x":18,"y":30},
+  {"id":"run","label":"New run","x":50,"y":30},
+  {"id":"merge","label":"Compaction","x":82,"y":30},
+  {"id":"read","label":"Read","x":50,"y":78},
+]} edges={[
+  {"from":"mem","to":"run"},
+  {"from":"run","to":"merge"},
+  {"from":"read","to":"mem"},
+  {"from":"read","to":"run"},
+]} frames={[
+  {"title":"Accept the write in memory","note":"The record goes to the log and the sorted memtable. No disk file is changed, so the write is fast.","active":["mem"],"values":{"mem":"holds it","run":"-","merge":"-","read":"-"}},
+  {"title":"Flush a sorted run","note":"When the memtable is full, it is written out as one immutable sorted file in a single sequential write.","active":["mem","run"],"values":{"mem":"empty","run":"1 file","merge":"-","read":"-"}},
+  {"title":"Merge in the background","note":"Compaction rewrites runs into larger ones. A later read must check the memtable and the runs, newest first.","active":["run","merge","read"],"values":{"mem":"new data","run":"several","merge":"working","read":"checks both"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m07-btrees-vs-lsm" tags={["storage-engine", "lsm-tree"]} questions={[
+  { type: "mcq", q: "Why does a B-tree need a write-ahead log?", options: ["A crash during a page split could leave the tree inconsistent", "To make reads faster", "To compress pages"], answer: 0, explain: "The log lets the engine finish or undo a half-done change after a crash." },
+  { type: "mcq", q: "How does an LSM tree handle a delete?", options: ["It erases the old record at once", "It writes a tombstone marker", "It blocks until compaction finishes"], answer: 1, explain: "Older runs may still hold the key, so a marker hides it until merging removes both." },
+  { type: "mcq", q: "Which compaction style gives the lowest write amplification?", options: ["Size-tiered", "Leveled", "Neither, they are equal"], answer: 0, explain: "Data is merged less often, but reads must check more runs." },
+  { type: "multi", q: "Which are costs of an LSM tree?", options: ["Compaction uses disk and CPU in the background", "Reads may check several runs", "Every update rewrites a full page in place", "Deletes need tombstones"], answer: [0, 1, 3], explain: "In-place page rewrites are the B-tree cost." }
+]} />

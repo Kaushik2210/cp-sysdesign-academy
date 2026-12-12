@@ -1,0 +1,176 @@
+---
+title: "MVCC, Snapshot Isolation and Write Skew"
+track: sd
+module: databases-2
+order: 7
+difficulty: hard
+estMinutes: 40
+prerequisites: ["sd/databases-1/acid-and-transactions"]
+tags: [transactions, mvcc, snapshot-isolation, write-skew, isolation-levels]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: Transaction isolation"
+    url: https://www.postgresql.org/docs/current/transaction-iso.html
+  - title: "Berenson et al., A Critique of ANSI SQL Isolation Levels"
+    url: https://www.microsoft.com/en-us/research/publication/a-critique-of-ansi-sql-isolation-levels/
+  - title: "Wikipedia: Multiversion concurrency control"
+    url: https://en.wikipedia.org/wiki/Multiversion_concurrency_control
+---
+
+## Intuition
+
+If readers and writers lock each other out, a database spends its time waiting. **Multiversion concurrency control** (MVCC) avoids most of that: a write does not overwrite a value, it creates a **new version**. Each transaction reads from a consistent **snapshot**, as the data stood when the transaction began. Readers never block writers and writers never block readers.
+
+The price is a subtle one. Snapshot isolation is stronger than "read committed" but it is **not serializable**. Some bugs can still get through.
+
+## How versions work
+
+- Every committed write gets a version stamped with a commit timestamp.
+- A transaction records its start time. A read returns the newest version committed at or before that time, plus the transaction's own uncommitted writes.
+- At commit, the database checks for **write-write conflicts**. If another transaction committed a change to a key this transaction also wrote, after this one started, the later one is aborted. This is the **first committer wins** rule, and it prevents lost updates.
+- Old versions that no running transaction can still see are removed by a background process, called vacuum or garbage collection.
+
+<Diagram kind="mermaid" code={`sequenceDiagram
+  participant A as Transaction A
+  participant S as Store
+  participant B as Transaction B
+  A->>S: begin, snapshot at time 5
+  B->>S: begin, snapshot at time 5
+  A->>S: read x gives 10
+  B->>S: read x gives 10
+  A->>S: write x as 11, commit at time 6
+  B->>S: write x as 15, try to commit
+  S-->>B: abort, x changed after your snapshot`} caption="First committer wins: the second writer of the same key is rejected" />
+
+## Write skew: the anomaly that remains
+
+Two doctors are on call. The rule is that at least one must stay on call. Each checks that the other is on call, then marks themselves off duty. Under snapshot isolation both transactions see both doctors on call, and they write **different** rows. There is no write-write conflict, so both commit. Nobody is on call.
+
+Each transaction read something the other one changed, but the database only checks what was written. The same pattern appears in meeting-room booking, unique usernames checked in application code, and "balance must not go below zero" over several accounts.
+
+Ways to prevent it:
+
+- Use **serializable** isolation. Several databases implement it on top of MVCC by also tracking read-write dependencies and aborting a transaction that completes a dangerous cycle.
+- **Lock** the rows that were read, for example with a select for update statement.
+- **Materialise the conflict:** make both transactions write the same row, such as a shared counter, so first committer wins applies.
+- Enforce the rule in the database with a constraint, when it can be expressed as one.
+
+## Simulate it
+
+The demo is a small multiversion store. Two doctor transactions run in random interleavings, 5000 times, once with plain snapshot isolation and once with both writing a shared guard row. It also shows a lost update being stopped.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Store:
+    # multi-version store: each key holds a list of (commit timestamp, value)
+    def __init__(self, initial):
+        self.versions = {k: [(0, v)] for k, v in initial.items()}
+        self.clock = 0
+
+    def begin(self):
+        return {"start": self.clock, "writes": {}}
+
+    def read(self, txn, key):
+        if key in txn["writes"]:
+            return txn["writes"][key]
+        # a snapshot sees the newest version committed at or before its start
+        return [v for ts, v in self.versions[key] if ts <= txn["start"]][-1]
+
+    def write(self, txn, key, value):
+        txn["writes"][key] = value
+
+    def commit(self, txn):
+        # first committer wins: abort if anyone changed a key we wrote after our snapshot
+        for key in txn["writes"]:
+            if self.versions[key][-1][0] > txn["start"]:
+                return False
+        self.clock += 1
+        for key, value in txn["writes"].items():
+            self.versions[key].append((self.clock, value))
+        return True
+
+def doctor(store, me, other, guard):
+    txn = store.begin()
+    yield                                    # another transaction may run here
+    if store.read(txn, me) == 1 and store.read(txn, other) == 1:
+        store.write(txn, me, 0)              # safe to leave: the other one is still on call
+        if guard:
+            store.write(txn, "guard", store.read(txn, "guard") + 1)   # both write the same row
+    yield
+    return store.commit(txn)
+
+def run_once(rng, guard):
+    store = Store({"alice": 1, "bob": 1, "guard": 0})
+    tasks = [doctor(store, "alice", "bob", guard), doctor(store, "bob", "alice", guard)]
+    results = {}
+    live = list(range(2))
+    while live:
+        i = rng.choice(live)
+        try:
+            next(tasks[i])
+        except StopIteration as done:
+            results[i] = done.value
+            live.remove(i)
+    on_call = store.versions["alice"][-1][1] + store.versions["bob"][-1][1]
+    return on_call, sum(results.values())
+
+rng = random.Random(3)
+for guard in (False, True):
+    broken = committed = 0
+    for _ in range(5000):
+        on_call, commits = run_once(rng, guard)
+        broken += on_call == 0
+        committed += commits
+    label = "writing a shared guard row" if guard else "plain snapshot isolation"
+    print(f"{label}: runs with nobody on call = {broken} of 5000, commits = {committed}")
+    assert (broken > 0) == (not guard)
+
+# a lost update is stopped, because both transactions write the same key
+store = Store({"x": 10})
+a, b = store.begin(), store.begin()
+store.write(a, "x", store.read(a, "x") + 1)
+store.write(b, "x", store.read(b, "x") + 5)
+print("first commit:", store.commit(a), " second commit:", store.commit(b), " final x:", store.versions["x"][-1][1])
+`} />
+
+The guard row run commits fewer transactions, because one of the two is now aborted when both reach the end. That is the cost of safety: the application must retry.
+
+## Trade-offs
+
+<TradeOffs caption="Isolation choices" rows={[
+  { option: "Read committed", pros: "Cheap and simple; readers see only committed data", cons: "Two reads in one transaction can disagree", chooseWhen: "Simple operations where each statement stands alone" },
+  { option: "Snapshot isolation", pros: "Consistent reads without blocking; prevents lost updates", cons: "Allows write skew", chooseWhen: "Reporting and most application logic, when invariants span a single row" },
+  { option: "Serializable", pros: "Behaves as if transactions ran one at a time", cons: "More aborts and retries; some overhead", chooseWhen: "Invariants across rows that you cannot express as constraints" },
+  { option: "Explicit locks", pros: "Targeted and easy to reason about", cons: "Blocking and deadlocks; easy to forget", chooseWhen: "A few critical read-then-write paths" }
+]} />
+
+## Pitfalls
+
+- Assuming snapshot isolation is the same as serializable. The names of levels differ between databases, so read your database's documentation.
+- Writing retry-free code. Serializable and snapshot modes abort transactions by design; callers must retry.
+- Long-running transactions. They hold old versions alive, so the store grows and vacuum cannot catch up.
+- Checking an invariant in the application and trusting it. Another transaction can change the data between your check and your write.
+- Testing with one client. Anomalies appear only under concurrency.
+
+## What would you choose and why?
+
+A hospital scheduling service must ensure that every shift has at least two nurses. Requests arrive from many servers. Would you rely on snapshot isolation with an application check, use serializable transactions, lock a shift row, or add a constraint? How would the client behave when the database aborts a transaction?
+
+<ConceptWalkthrough title="Two valid transactions break a rule together" nodes={[
+  {"id":"a","label":"Transaction A","x":20,"y":30},
+  {"id":"b","label":"Transaction B","x":80,"y":30},
+  {"id":"data","label":"Alice, Bob","x":50,"y":76},
+]} frames={[
+  {"title":"Both read the same snapshot","note":"Alice and Bob are both on call. Each transaction sees that and decides it is safe to leave.","active":["a","b","data"],"values":{"a":"sees 2 on call","b":"sees 2 on call","data":"both on call"}},
+  {"title":"They write different rows","note":"A takes Alice off call, B takes Bob off call. The rows are different, so no write-write conflict is detected.","active":["a","b"],"values":{"a":"writes Alice","b":"writes Bob","data":"unchanged so far"}},
+  {"title":"Both commit","note":"Each change was valid on its own snapshot, but together nobody is on call. This is write skew.","active":["data"],"values":{"a":"committed","b":"committed","data":"none on call"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m07-mvcc-snapshot-isolation" tags={["transactions", "mvcc"]} questions={[
+  { type: "mcq", q: "What does a transaction read under MVCC?", options: ["The newest data, even if uncommitted", "A snapshot as of its start, plus its own writes", "Whatever is locked last"], answer: 1, explain: "Reads come from the versions visible at its start time." },
+  { type: "mcq", q: "Two transactions update different rows after reading both. Which anomaly can result under snapshot isolation?", options: ["Lost update", "Write skew", "Dirty read"], answer: 1, explain: "No single row is written twice, so no conflict is found." },
+  { type: "mcq", q: "How does making both transactions write a shared row help?", options: ["It turns the conflict into a write-write conflict", "It makes reads faster", "It removes the need to retry"], answer: 0, explain: "First committer wins then aborts one of them." },
+  { type: "mcq", q: "Why are long-running transactions a problem for MVCC?", options: ["Old versions must be kept until they finish", "They hold read locks", "They disable commits"], answer: 0, explain: "Garbage collection cannot remove versions the transaction might still read." }
+]} />

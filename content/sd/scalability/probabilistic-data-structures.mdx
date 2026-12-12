@@ -1,0 +1,182 @@
+---
+title: "Probabilistic Data Structures: Bloom Filters, HyperLogLog and Count-Min Sketch"
+track: sd
+module: scalability
+order: 6
+difficulty: medium
+estMinutes: 40
+prerequisites: ["sd/scalability/capacity-planning"]
+tags: [bloom-filter, hyperloglog, count-min-sketch, approximate, memory]
+type: lesson
+furtherReading:
+  - title: "Flajolet et al., HyperLogLog: the analysis of a near-optimal cardinality estimation algorithm"
+    url: https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf
+  - title: "Cormode and Muthukrishnan, An Improved Data Stream Summary: The Count-Min Sketch"
+    url: http://dimacs.rutgers.edu/~graham/pubs/papers/cm-full.pdf
+  - title: "Wikipedia: Bloom filter"
+    url: https://en.wikipedia.org/wiki/Bloom_filter
+---
+
+## Intuition
+
+Some questions are cheap to ask but costly to answer exactly at scale. Have we seen this URL before? How many distinct visitors came today? Which items are most popular? An exact answer needs memory proportional to the number of items, which may be billions. A **probabilistic data structure** answers in a small, fixed amount of memory in exchange for a **small, controlled, one-sided or bounded error**.
+
+## Bloom filter: have I seen this?
+
+A Bloom filter is an array of m bits and k hash functions. To add an item, set the k bits its hashes point to. To test an item, check whether all k bits are set.
+
+- If any bit is zero, the item was **definitely not** added.
+- If all are set, it is **probably** there. Other items may have set those bits: a **false positive**.
+- It never gives a false negative, and it cannot remove items.
+
+With n items, a filter of m bits and the best choice of k, the false positive rate is about 0.6185 raised to the power m divided by n. Ten bits per item gives about one percent. Use it as a cheap front check: a storage engine tests a Bloom filter before reading a disk file, and a crawler tests it before fetching a URL again.
+
+## HyperLogLog: how many distinct?
+
+Hash every item to a random-looking bit string. The longest run of leading zeros you have seen tells you roughly how many distinct items there have been: a run of ten zeros happens about once per thousand items. One such register is noisy, so split the items into many registers by the first few bits and combine them with a harmonic mean. With 1024 registers the typical error is about 3 percent, using a kilobyte or so, however large the count. Two sketches can be **merged** by taking the larger value in each register, so counts from different servers combine exactly as if one server had seen everything.
+
+## Count-min sketch: how often?
+
+A grid of counters with a few rows. Each row has its own hash. To record an item, add one to one counter in every row. To ask for its count, take the **minimum** of its counters. Collisions only ever add to a counter, so the estimate is never too low. The error depends on the total number of events, so heavy items are estimated well and rare ones may be overstated.
+
+<Diagram kind="mermaid" code={`flowchart TB
+  I[Item] --> H[Hash several times]
+  H --> B[Bloom filter: set or check k bits]
+  H --> L[HyperLogLog: update one register with the longest zero run]
+  H --> C[Count-min: add to one counter per row]
+  B --> Q1[Seen before? yes with small error]
+  L --> Q2[How many distinct? within a few percent]
+  C --> Q3[How often? never too low]`} caption="One hash of an item feeds three different questions" />
+
+## Measure their errors
+
+The demo builds all three. It adds 5000 items to a 50,000-bit Bloom filter and compares the measured false positive rate with the formula. It estimates 100, 5000 and 40,000 distinct items with 1024 registers, and it feeds 30,000 skewed events to a count-min sketch of 800 counters and compares the estimates with an exact table.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import math
+import random
+
+def h(item, seed):
+    digest = hashlib.sha256((str(seed) + ":" + str(item)).encode()).digest()
+    return int.from_bytes(digest[:8], "big")
+
+class Bloom:
+    def __init__(self, bits, hashes):
+        self.bits, self.hashes = bits, hashes
+        self.array = bytearray(bits)
+
+    def add(self, item):
+        for seed in range(self.hashes):
+            self.array[h(item, seed) % self.bits] = 1
+
+    def might_contain(self, item):
+        return all(self.array[h(item, seed) % self.bits] for seed in range(self.hashes))
+
+n, m, k = 5000, 50000, 7
+bloom = Bloom(m, k)
+for i in range(n):
+    bloom.add("member-" + str(i))
+assert all(bloom.might_contain("member-" + str(i)) for i in range(n))     # never a false negative
+false_hits = sum(bloom.might_contain("other-" + str(i)) for i in range(20000))
+expected = (1 - math.exp(-k * n / m)) ** k
+print("Bloom filter false positive rate: measured", round(false_hits / 20000, 4), " formula", round(expected, 4))
+
+class HyperLogLog:
+    def __init__(self, p=10):
+        self.p, self.m = p, 1 << p
+        self.registers = [0] * self.m
+
+    def add(self, item):
+        x = h(item, 99)
+        index = x >> (64 - self.p)
+        rest = x & ((1 << (64 - self.p)) - 1)
+        rank = (64 - self.p) - rest.bit_length() + 1      # position of the first 1 bit
+        self.registers[index] = max(self.registers[index], rank)
+
+    def estimate(self):
+        alpha = 0.7213 / (1 + 1.079 / self.m)
+        raw = alpha * self.m * self.m / sum(2.0 ** -r for r in self.registers)
+        zeros = self.registers.count(0)
+        if raw <= 2.5 * self.m and zeros:
+            return self.m * math.log(self.m / zeros)
+        return raw
+
+for count in (100, 5000, 40000):
+    hll = HyperLogLog()
+    for i in range(count):
+        hll.add("user-" + str(i))
+    estimate = hll.estimate()
+    print("distinct", count, " estimate", round(estimate), " error", round(abs(estimate - count) / count * 100, 1), "%")
+print("expected typical error with 1024 registers:", round(104 / math.sqrt(1024), 1), "%")
+
+class CountMin:
+    def __init__(self, width, depth):
+        self.width, self.depth = width, depth
+        self.rows = [[0] * width for _ in range(depth)]
+
+    def add(self, item):
+        for r in range(self.depth):
+            self.rows[r][h(item, r) % self.width] += 1
+
+    def count(self, item):
+        return min(self.rows[r][h(item, r) % self.width] for r in range(self.depth))
+
+rng = random.Random(1)
+stream = rng.choices(range(5000), weights=[1 / (i + 1) for i in range(5000)], k=30000)
+sketch = CountMin(200, 4)
+exact = {}
+for item in stream:
+    sketch.add(item)
+    exact[item] = exact.get(item, 0) + 1
+assert all(sketch.count(i) >= c for i, c in exact.items())            # never an undercount
+top = sorted(exact, key=exact.get, reverse=True)[:3]
+worst = max(sketch.count(i) - c for i, c in exact.items())
+for item in top:
+    print("item", item, " true", exact[item], " sketch", sketch.count(item))
+print("largest overcount over all items:", worst)
+print("memory: sketch", 200 * 4, "counters, exact table", len(exact), "entries")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Exact versus approximate" rows={[
+  { option: "Exact set or map", pros: "No error; supports deletes and listing items", cons: "Memory grows with the number of items", chooseWhen: "The count is modest or errors are unacceptable" },
+  { option: "Bloom filter", pros: "Tiny; no false negatives", cons: "False positives; no deletes without a counting variant", chooseWhen: "A cheap pre-check before an expensive lookup" },
+  { option: "HyperLogLog", pros: "Fixed small size; mergeable across servers", cons: "A few percent error; cannot list items or subtract", chooseWhen: "Distinct counts such as daily unique users" },
+  { option: "Count-min sketch", pros: "Fixed memory; never undercounts", cons: "Overcounts rare items", chooseWhen: "Finding heavy hitters and rate limiting by key" }
+]} />
+
+## Pitfalls
+
+- Treating a Bloom filter hit as proof. You must still confirm with the real store.
+- Letting a filter fill beyond the size it was designed for. The false positive rate rises quickly.
+- Using weak or correlated hash functions. The error formulas assume well-spread hashes.
+- Expecting HyperLogLog to be exact for small counts or to support set differences.
+- Reading a count-min estimate for a rare item as precise. It is an upper bound.
+- Forgetting that these structures cannot be audited. If billing depends on a count, use exact counting.
+
+## What would you choose and why?
+
+A news site wants to show the number of unique readers per article per hour, flag the 20 most viewed articles in the last minute, and avoid recommending articles the user already read. Which structure would you use for each requirement, and where would you insist on exact answers?
+
+<ConceptWalkthrough title="Test an item against a Bloom filter" nodes={[
+  {"id":"item","label":"Item","x":16,"y":50},
+  {"id":"bits","label":"Bit array","x":50,"y":50},
+  {"id":"answer","label":"Answer","x":84,"y":50},
+]} edges={[
+  {"from":"item","to":"bits"},
+  {"from":"bits","to":"answer"},
+]} frames={[
+  {"title":"Hash the item","note":"Seven hash functions point to seven positions in the array. These are the only bits that matter for this item.","active":["item","bits"],"values":{"item":"7 hashes","bits":"7 positions","answer":"?"}},
+  {"title":"Find a zero bit","note":"If any of the seven bits is zero, the item was never added, because adding it would have set them all. The answer is a definite no.","active":["bits","answer"],"values":{"item":"7 hashes","bits":"one is 0","answer":"definitely not"}},
+  {"title":"All bits are set","note":"If all seven are set, the item was probably added, but other items may have set those bits. Confirm with the real store.","active":["bits","answer"],"values":{"item":"7 hashes","bits":"all 1","answer":"probably yes"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m10-probabilistic-structures" tags={["bloom-filter", "hyperloglog"]} questions={[
+  { type: "mcq", q: "A Bloom filter says an item is not present. How sure can you be?", options: ["Certain", "About 99 percent", "Not at all"], answer: 0, explain: "Adding an item sets all its bits, so a zero bit proves it was never added." },
+  { type: "mcq", q: "How does a count-min sketch err?", options: ["It can overcount but never undercount", "It can undercount but never overcount", "Both ways equally"], answer: 0, explain: "Collisions only add to a counter, and the minimum picks the least inflated one." },
+  { type: "mcq", q: "Why are HyperLogLog sketches easy to combine across servers?", options: ["Take the larger value in each register", "Add all registers together", "They must be rebuilt from raw data"], answer: 0, explain: "The longest run seen overall is the maximum of the longest runs seen by each server." },
+  { type: "multi", q: "Which need exact counting rather than a sketch?", options: ["Billing customers per request", "Daily unique visitors for a dashboard", "Checking a crawler URL before fetching", "A regulatory report of transactions"], answer: [0, 3], explain: "Money and compliance cannot tolerate estimation error." }
+]} />

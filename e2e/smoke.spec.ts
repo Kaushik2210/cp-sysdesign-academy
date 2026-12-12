@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("393");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("396");
   });
 });
 
@@ -1638,6 +1638,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/computational-geometry/half-plane-intersection/", [
       ["Keep a queue of active boundaries", "Close the loop"],
+    ], true],
+    ["/sd/databases-2/btrees-vs-lsm-trees/", [
+      ["A write travels through an LSM tree", "Merge in the background"],
+    ], true],
+    ["/sd/databases-2/mvcc-and-snapshot-isolation/", [
+      ["Two valid transactions break a rule together", "Both commit"],
+    ], true],
+    ["/sd/scalability/probabilistic-data-structures/", [
+      ["Test an item against a Bloom filter", "All bits are set"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
