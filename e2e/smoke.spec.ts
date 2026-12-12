@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("410");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("411");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 212 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 213 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2162,6 +2162,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/realtime-and-cache-case-studies/design-a-keyspace-watch-service/", [
       ["Join a snapshot and a watch","Replay across the gap"],
       ["Recover when a resume cursor is too old","Replace the client state"],
+    ], true],
+    ["/cp/heaps-and-ordered-sets/k-shortest-walks/", [
+      ["Keep distinct arrivals even when their costs tie","Accept the tied arrival"],
+      ["Prune after k earlier prefixes","Discard the later prefix"],
     ], true],
   ];
 
