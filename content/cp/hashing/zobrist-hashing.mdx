@@ -1,0 +1,98 @@
+---
+title: "Zobrist Hashing for Reversible State Search"
+track: cp
+module: hashing
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/hashing/string-hashing"]
+tags: ["hashing","state-search","xor"]
+type: lesson
+furtherReading:
+  - title: "Albert Zobrist's technical report on game-state hashing"
+    url: "https://research.cs.wisc.edu/techreports/1970/TR88.pdf"
+---
+
+While exploring a board game, many move sequences reach the same position. Rebuilding a serialized representation after every move can be expensive. A Zobrist hash is a compact fingerprint you can update as a small set of features changes.
+
+## Assign keys to distinct features
+
+Assign a random word to each (cell, piece) pair and each possible value of additional rule state. XOR the words for all active features. Include information that affects legal continuations, such as the side to move. If this game depends on additional move history, include the relevant history or restrict where the cache is used.
+
+<ConceptWalkthrough
+  title="Fingerprint the whole rule state"
+  nodes={[{"id":"n0","label":"Cells","x":24,"y":25},{"id":"n1","label":"Turn","x":50,"y":67},{"id":"n2","label":"Hash","x":76,"y":25}]}
+  frames={[
+    {"title":"Assign per-feature keys","note":"A piece has different keys at different cells.","values":{"n0":"Cell keys","n1":"Turn key","n2":"Pending"},"active":["n0","n1"]},
+    {"title":"Combine the active features","note":"XOR the occupied cell keys with the active turn key.","values":{"n0":"Occupied","n1":"White","n2":"Combined"},"active":["n0","n2"]},
+    {"title":"Change the turn","note":"The board can stay the same while legal continuations change.","values":{"n0":"Same board","n1":"Black","n2":"New hash"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Remove and insert by XOR
+
+XORing the same word twice cancels it. When a move changes two cells, XOR out their old features and XOR in their new features. A captured piece is simply another removed feature. Reversing those toggles restores the old hash without scanning the board. Changing d features takes $O(d)$ time.
+
+<ConceptWalkthrough
+  title="Toggle old and new features"
+  nodes={[{"id":"n0","label":"Old keys","x":24,"y":25},{"id":"n1","label":"New keys","x":50,"y":67},{"id":"n2","label":"Hash","x":76,"y":25}]}
+  frames={[
+    {"title":"Before the move","note":"The source piece and captured piece are present.","values":{"n0":"Two","n1":"Pending","n2":"Original"},"active":["n0"]},
+    {"title":"Update only changed cells","note":"XOR out the two old keys and XOR in the destination key.","values":{"n0":"Out","n1":"In","n2":"Updated"},"active":["n0","n1","n2"]},
+    {"title":"Undo by repeating the toggles","note":"The updated fingerprint returns to its original value.","values":{"n0":"Restored","n1":"Removed","n2":"Original"},"active":["n2"]},
+  ]}
+/>
+
+For two fixed distinct feature sets, their hashes agree precisely when the XOR of keys in the symmetric difference is zero. With independent uniform b-bit keys the collision probability for that pair is `1 / 2^b`. For q fixed states a union bound gives at most `q * (q - 1) / 2^(b + 1)` for any colliding pair. This is a probabilistic fingerprint. For an exact cache, compare the canonical state within each hash bucket. A seeded generator makes testing reproducible and does not turn a fingerprint into a security mechanism.
+
+## Practice
+
+1. Trace a capture and the opposite undo operation.
+2. Explain why hashing piece type without location is insufficient.
+3. Build a position cache that stores fingerprints plus a canonical board and checks equality on cache hits.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from random import Random
+
+rng = Random(42)
+keys = [[rng.getrandbits(64) for _ in range(4)] for _ in range(16)]
+turn_keys = [rng.getrandbits(64), rng.getrandbits(64)]
+
+
+def rebuild(board, side):
+    total = turn_keys[side]
+    for i, piece in enumerate(board):
+        total ^= keys[i][piece]
+    return total
+
+
+board = [rng.randrange(4) for _ in range(16)]
+side, history = 0, []
+signature = rebuild(board, side)
+for _ in range(6000):
+    if history and rng.randrange(3) == 0:
+        cells, previous_pieces, old_side = history.pop()
+        for cell, old in zip(cells, previous_pieces):
+            signature ^= keys[cell][board[cell]] ^ keys[cell][old]
+            board[cell] = old
+        signature ^= turn_keys[side] ^ turn_keys[old_side]
+        side = old_side
+    else:
+        cells = rng.sample(range(len(board)), 2)
+        previous_pieces = [board[cell] for cell in cells]
+        history.append((cells, previous_pieces, side))
+        for cell in cells:
+            new = rng.randrange(4)
+            signature ^= keys[cell][board[cell]] ^ keys[cell][new]
+            board[cell] = new
+        signature ^= turn_keys[side] ^ turn_keys[1-side]
+        side = 1-side
+    assert signature == rebuild(board, side)
+print('Checked 6,000 incremental updates and undos against full recomputation.')
+`} />
+
+## Quiz
+
+<Quiz id="cp-zobrist-hashing" tags={["hashing","state-search","xor"]} questions={[{"type":"mcq","q":"Why can XOR undo a feature removal?","options":["Applying the same key twice cancels it","XOR preserves the order of moves","Each cell has only one possible key"],"answer":0,"explain":"A key XORed twice contributes zero to the final value."},{"type":"mcq","q":"Why include the turn in the fingerprint?","options":["It moves a piece automatically","The same board can have different legal moves for different sides","Random keys need an even number of features"],"answer":1,"explain":"A cache must distinguish states with different future behavior."}]} />

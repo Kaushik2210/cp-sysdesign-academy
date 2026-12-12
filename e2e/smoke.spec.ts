@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("414");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("415");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 215 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 216 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2178,6 +2178,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/math-basics/segmented-sieve/", [
       ["Find the first composite to mark","Apply the square boundary"],
       ["Store only the requested range","Read the unmarked prime"],
+    ], true],
+    ["/cp/hashing/zobrist-hashing/", [
+      ["Fingerprint the whole rule state","Change the turn"],
+      ["Toggle old and new features","Undo by repeating the toggles"],
     ], true],
   ];
 
