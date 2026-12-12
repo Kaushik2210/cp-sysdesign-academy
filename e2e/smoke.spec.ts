@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("408");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("409");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 211 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 212 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2154,6 +2154,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/sorting-and-searching/kth-pair-sum/", [
       ["Count a row prefix of eligible pairs","Increase the row value"],
       ["Find the first sufficient rank count","Read an answer in the repeated block"],
+    ], true],
+    ["/cp/heaps-and-ordered-sets/dynamic-mex/", [
+      ["Track which values can become absent","Replace the last zero"],
+      ["Combine missing values in the tree","Remove a smaller value"],
     ], true],
   ];
 
