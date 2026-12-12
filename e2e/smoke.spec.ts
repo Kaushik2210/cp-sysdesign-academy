@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("420");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("421");
   });
 });
 
@@ -2202,6 +2202,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/math-basics/compressed-subarray-gcd/", [
       ["Extend and merge equal suffix GCDs","Include the singleton suffix"],
       ["Keep multiplicities when groups collapse","Add this endpoint to the histogram"],
+    ], true],
+    ["/sd/realtime-and-cache-case-studies/design-a-regional-event-bridge/", [
+      ["Keep mirrored records out of the return path","Filter the reverse bridge"],
+      ["Retry after a checkpoint gap","Deduplicate and advance"],
     ], true],
   ];
 

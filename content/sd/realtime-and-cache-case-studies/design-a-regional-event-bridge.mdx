@@ -1,0 +1,94 @@
+---
+title: "Design a Loop-Free Regional Event Bridge"
+track: sd
+module: realtime-and-cache-case-studies
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/queues-and-streaming/delivery-semantics-and-idempotency"]
+tags: ["message-replication","multi-region","deduplication"]
+type: case-study
+furtherReading:
+  - title: "Apache Kafka KIP-382 on MirrorMaker 2"
+    url: "https://cwiki.apache.org/confluence/display/KAFKA/KIP-382%3A+MirrorMaker+2.0"
+---
+
+An application publishes notifications in two regions, and clients in either region should see the events. Mirroring every log back and forth creates repetition or loops. Define which stream created each event and preserve that identity through retries and failover.
+
+## Separate original and mirrored records
+
+Assign an authoritative origin to every event. An identity can use the origin cluster, stream, partition, epoch, and offset, with epochs fencing stream recreation. Replicate local origin records through explicitly configured routes. Subscribers can read local and imported topics. Mirrored records are not fresh local publications. Add origin and destination filters before scheduling replication.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  A[Region A local] --> AB[A to B bridge]
+  AB --> BM[B import]
+  B[Region B local] --> BA[B to A bridge]
+  BA --> AM[A import]
+`} caption="Each bridge reads local origin streams. Import streams are consumed locally and never fed back by the reverse bridge." />
+
+<ConceptWalkthrough
+  title="Keep mirrored records out of the return path"
+  nodes={[{"id":"n0","label":"Region A","x":24,"y":25},{"id":"n1","label":"Bridge","x":50,"y":67},{"id":"n2","label":"Region B","x":76,"y":25}]}
+  frames={[
+    {"title":"Publish a local event","note":"A creates a record under its own origin.","values":{"n0":"Origin A","n1":"Pending","n2":"Empty"},"active":["n0"]},
+    {"title":"Mirror with original identity","note":"B stores that record in its A import stream.","values":{"n0":"Origin A","n1":"Forward","n2":"A import"},"active":["n1","n2"]},
+    {"title":"Filter the reverse bridge","note":"B's bridge does not mirror the A import back.","values":{"n0":"One copy","n1":"Blocked","n2":"A import"},"active":["n1"]},
+  ]}
+/>
+
+## Commit progress after durable application
+
+The bridge records a source cursor only after the destination stores the event or proves it already stored the same identity. A crash between those steps causes a replay. Deduplicate using durable destination state rather than bridge memory. For batch checkpoints, advance only through a contiguous applied source prefix. The destination may assign unrelated offsets. Use a translation table or an application-level cursor instead of copying source offsets into a destination subscription.
+
+<ConceptWalkthrough
+  title="Retry after a checkpoint gap"
+  nodes={[{"id":"n0","label":"Source","x":24,"y":25},{"id":"n1","label":"Target","x":50,"y":67},{"id":"n2","label":"Cursor","x":76,"y":25}]}
+  frames={[
+    {"title":"Store the event at the destination","note":"The record is durable before the bridge saves progress.","values":{"n0":"Offset 7","n1":"Stored","n2":"Offset 6"},"active":["n0","n1"]},
+    {"title":"Crash before checkpointing","note":"The old cursor causes offset 7 to be sent again.","values":{"n0":"Replay 7","n1":"Existing","n2":"Offset 6"},"active":["n0","n2"]},
+    {"title":"Deduplicate and advance","note":"Once the destination confirms the event, save the new cursor.","values":{"n0":"Done","n1":"One copy","n2":"Offset 7"},"active":["n1","n2"]},
+  ]}
+/>
+
+With 30,000 events/s at 900 bytes, one replication direction carries about 27 MB/s of payload. An hour of backlog is about 97 GB. To clear that within another hour while accepting normal load, plan for about 54 MB/s before protocol overhead. Apply catch-up limits and track the oldest unapplied event per source partition.
+
+<TradeOffs caption="Choose an origin routing strategy" rows={[
+  {option:"Direct origin-to-destination routes",pros:"Simple origin rules and no transit loops",cons:"Connection count grows with regions",chooseWhen:"The fleet is small or fully connected"},
+  {option:"Forward through transit regions",pros:"Fewer direct links",cons:"Needs an explicit acyclic route plan and duplicate handling",chooseWhen:"Regions have constrained network connectivity"}
+]} />
+
+## Interview prompt
+
+Events from region A are delayed while region B continues publishing. A client moves regions with a cursor from region A. Describe what the new region can promise about source order, replay, and a potentially missing tail.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+def transfer(records, source, destination, cursor, received):
+    for origin, seq, payload in records:
+        if origin != source or origin == destination or seq <= cursor:
+            continue
+        identity = (origin, seq)
+        if identity in received:
+            assert received[identity] == payload
+        else:
+            received[identity] = payload
+        cursor = seq
+    return cursor
+
+
+log_a = [('A', 7, 'start'), ('A', 8, 'finish')]
+received_b = {}
+assert transfer(log_a[:1], 'A', 'B', 6, received_b) == 7
+assert transfer(log_a, 'A', 'B', 6, received_b) == 8
+assert len(received_b) == 2
+log_b = [('B', 1, 'hello'), *log_a]
+received_a = {}
+assert transfer(log_b, 'B', 'A', 0, received_a) == 1
+assert received_a == {('B', 1): 'hello'}
+print('Verified idempotent replay and exclusion of mirrored events from the reverse route.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-regional-event-bridge" tags={["message-replication","multi-region","deduplication"]} questions={[{"type":"mcq","q":"What stops an imported event from returning over a reverse bridge?","options":["The bridge reads only records created by its own origin","Each dashboard removes events with matching text","The destination recalculates the source timestamp"],"answer":0,"explain":"The import keeps its original identity and is excluded from local-origin replication."},{"type":"mcq","q":"When can a bridge advance a source checkpoint?","options":["Before destination storage to reduce latency","After the destination confirms the applied source prefix","After generating a new destination offset locally"],"answer":1,"explain":"Saving the cursor before durable application can permanently skip a record."}]} />
