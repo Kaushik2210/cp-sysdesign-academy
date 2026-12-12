@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("409");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("410");
   });
 });
 
@@ -2158,6 +2158,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/heaps-and-ordered-sets/dynamic-mex/", [
       ["Track which values can become absent","Replace the last zero"],
       ["Combine missing values in the tree","Remove a smaller value"],
+    ], true],
+    ["/sd/realtime-and-cache-case-studies/design-a-keyspace-watch-service/", [
+      ["Join a snapshot and a watch","Replay across the gap"],
+      ["Recover when a resume cursor is too old","Replace the client state"],
     ], true],
   ];
 

@@ -1,0 +1,118 @@
+---
+title: "Design a Resumable Keyspace Watch Service"
+track: sd
+module: realtime-and-cache-case-studies
+order: 6
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/consensus-and-coordination/raft-log-replication-and-safety"]
+tags: ["watch-service","revisions","resynchronization"]
+type: case-study
+furtherReading:
+  - title: "etcd API reference on revisioned watches"
+    url: "https://etcd.io/docs/v3.6/learning/api/#watch-api"
+---
+
+A configuration agent needs a current snapshot and then every matching change. A read followed by an unversioned subscription can silently miss updates committed between the two steps. A revisioned service gives both operations one timeline.
+
+## Read a snapshot and resume from its boundary
+
+List the requested prefix at a consistent revision R. If the list spans pages, pin every page to R. Then request a watch beginning at R+1. The service replays retained changes matching the prefix and tails the same ordered log. Do not use the latest head at subscription time as the starting cursor.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  W[Writers] --> L[(Revision log)]
+  L --> S[Snapshot reader]
+  L --> F[Filtered watch]
+  S --> C[Client cache]
+  F --> C
+`} caption="A snapshot and its subsequent stream share a committed revision boundary." />
+
+| Operation | Contract |
+| --- | --- |
+| List | Return a consistent prefix view and its revision. |
+| Watch | Stream matching changes at or after the inclusive start revision. |
+| Progress | Certify that the server has passed a revision without an unreported matching change. |
+| Resync | Return a fresh snapshot if the requested range can no longer be replayed. |
+
+<ConceptWalkthrough
+  title="Join a snapshot and a watch"
+  nodes={[{"id":"n0","label":"Snapshot","x":24,"y":25},{"id":"n1","label":"New write","x":50,"y":67},{"id":"n2","label":"Watch","x":76,"y":25}]}
+  frames={[
+    {"title":"Read at a fixed revision","note":"The listing represents revision 10.","values":{"n0":"Rev 10","n1":"Pending","n2":"Waiting"},"active":["n0"]},
+    {"title":"Commit while the client connects","note":"Revision 11 is retained in the log.","values":{"n0":"Rev 10","n1":"Rev 11","n2":"Starting"},"active":["n1"]},
+    {"title":"Replay across the gap","note":"The client requests from revision 11 and applies the update.","values":{"n0":"Loaded","n1":"Rev 11","n2":"Applied"},"active":["n2"]},
+  ]}
+/>
+
+## Apply whole revisions before acknowledging
+
+A transaction may change several keys at one revision. Apply the batch before advancing the cursor. If the transport fragments batches, acknowledge only once the entire revision is applied or use a finer cursor. Persist the cache and cursor atomically when local state must survive restart. A retry can safely deliver duplicate revision batches. Across a filtered prefix, gaps in revision numbers are expected because unrelated keys also commit.
+
+## Bound the resume window and queue cost
+
+With 20,000 changes/s and 400 bytes per logged change, one hour of replay costs about 28.8 GB per copy before indexes and replication. Put limits on per-client queued bytes. A slow consumer that exceeds them reconnects from its last applied cursor. If that revision precedes retained history, replace the local snapshot and restart. Add jitter and admission control so a network partition does not synchronize all snapshot reads.
+
+<ConceptWalkthrough
+  title="Recover when a resume cursor is too old"
+  nodes={[{"id":"n0","label":"Cursor","x":24,"y":25},{"id":"n1","label":"History","x":50,"y":67},{"id":"n2","label":"Action","x":76,"y":25}]}
+  frames={[
+    {"title":"Reconnect after an outage","note":"The client can only prove it applied through revision 12.","values":{"n0":"Rev 12","n1":"From 20","n2":"Check"},"active":["n0","n1"]},
+    {"title":"Detect the missing range","note":"The server cannot replay revisions 13 through 19.","values":{"n0":"Too old","n1":"Compacted","n2":"Resync"},"active":["n1","n2"]},
+    {"title":"Replace the client state","note":"Start watching after the fresh snapshot revision.","values":{"n0":"Rev 25","n1":"Current","n2":"Watch 26"},"active":["n0","n2"]},
+  ]}
+/>
+
+<TradeOffs caption="Select a recovery strategy" rows={[
+  {option:"Retain a longer log",pros:"More clients resume without snapshots",cons:"Higher storage and replay cost",chooseWhen:"Many clients disconnect briefly"},
+  {option:"Rebuild from a consistent snapshot",pros:"Bounded log retention",cons:"Full-prefix reads and loss of individual expired events",chooseWhen:"Only the latest complete state is required"}
+]} />
+
+## Interview prompt
+
+A client watches a sparse prefix. Its last matching event is revision 20, but the log is now at revision 300. Explain how a progress message can let the client persist a later safe cursor. Then describe what changes if it loses its materialized cache.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Compacted(Exception):
+    pass
+
+
+def after(log, cursor, first_retained):
+    if cursor + 1 < first_retained:
+        raise Compacted
+    return [(r, changes) for r, changes in log if r > cursor]
+
+
+def apply(state, cursor, revision, changes):
+    if revision <= cursor:
+        return state, cursor
+    updated = dict(state)
+    for key, value in changes:
+        if value is None:
+            updated.pop(key, None)
+        else:
+            updated[key] = value
+    return updated, revision
+
+
+state, cursor = {'/app/a': 'old'}, 10
+log = [(11, [('/app/a', 'new'), ('/app/b', 'more')]),
+       (14, [('/app/a', None)])]
+for rev, batch in after(log, cursor, 11):
+    state, cursor = apply(state, cursor, rev, batch)
+assert (state, cursor) == ({'/app/b': 'more'}, 14)
+assert apply(state, cursor, *log[0]) == (state, cursor)
+try:
+    after(log[1:], 10, 14)
+except Compacted:
+    pass
+else:
+    raise AssertionError('expected resnapshot')
+assert after(log[1:], 13, 14) == [log[1]]
+print('Verified the snapshot boundary, duplicate batches, and expired resume cursors.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-keyspace-watch-service" tags={["watch-service","revisions","resynchronization"]} questions={[{"type":"mcq","q":"Where should a watch start after a snapshot taken at revision R?","options":["R + 1","The newest head on connection","R + 2"],"answer":0,"explain":"The snapshot already includes R. The first possible missing update is R+1."},{"type":"mcq","q":"Why can a filtered watch skip revision numbers?","options":["The server lost data at each gap","Other keys can change at those revisions","Sequence numbers are random"],"answer":1,"explain":"The filtered stream only includes relevant log records."}]} />
