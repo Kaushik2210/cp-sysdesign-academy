@@ -1,0 +1,142 @@
+---
+title: "Service Discovery and Health Checking"
+track: sd
+module: microservice-patterns
+order: 6
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/microservice-patterns/service-boundaries-and-availability", "sd/load-balancing/load-balancer-basics"]
+tags: [service-discovery, health-checks, heartbeats, ttl, registry]
+type: lesson
+furtherReading:
+  - title: "microservices.io, Pattern: Service registry"
+    url: https://microservices.io/patterns/service-registry.html
+  - title: "Kubernetes documentation: Liveness, readiness and startup probes"
+    url: https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/
+---
+
+## Intuition
+
+In a cloud system, services do not live at fixed addresses. Instances start, stop, move and scale every few minutes. A caller that wants the orders service needs to know **which addresses are alive right now**. **Service discovery** is how callers find them, and **health checking** is how the system learns that one has stopped working.
+
+## Two ways to find instances
+
+- **Client-side discovery:** the caller asks a **registry** for the list of instances and chooses one itself, usually caching the list.
+- **Server-side discovery:** the caller sends requests to a stable name, such as a load balancer or DNS name, and the infrastructure picks an instance.
+
+Instances get into the registry by **registering** themselves, or by being registered by the platform that started them. They stay in it while they send **heartbeats**. If heartbeats stop for longer than a time to live (TTL), the registry removes them.
+
+## Liveness and readiness
+
+A running process is not always ready for traffic.
+
+- **Liveness:** is the process stuck? If not, restart it.
+- **Readiness:** can it serve requests now? If not, take it out of rotation but do not restart. This covers warming caches, waiting for a dependency, or draining before shutdown.
+
+Keep readiness checks cheap and local. A check that calls a shared database can make **every** instance unready together, and then the whole service disappears at once.
+
+<Diagram kind="mermaid" code={`sequenceDiagram
+  participant I as Instance
+  participant R as Registry
+  participant C as Client
+  I->>R: register
+  loop every few seconds
+    I->>R: heartbeat
+  end
+  C->>R: list instances
+  R-->>C: addresses
+  Note over I,R: instance stops, heartbeats stop
+  R->>R: TTL passes, remove instance
+  C->>R: refresh list
+  R-->>C: addresses without the dead one`} caption="Detection takes at least a TTL; clients may then take longer to notice" />
+
+## How long does a dead instance get traffic?
+
+The delay has three parts: the time until the registry notices (up to TTL plus the check interval), then the time until each client refreshes its cached list, plus any connection reuse. During all of it, a share of requests go to a dead address and fail.
+
+The demo has five instances, 50 requests per second, and one failure at second 100. It shows how many requests hit the dead instance for four settings of TTL, check interval and client refresh, and how many registry lookups each costs. Faster settings send fewer requests to the dead instance but put more load on the registry.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def simulate(ttl, check_every, cache_refresh, rate=50, instances=5, seed=1, horizon=300):
+    # one of the instances dies at time 100. When does traffic stop reaching it?
+    rng = random.Random(seed)
+    alive = {i: True for i in range(instances)}
+    registry = set(range(instances))              # what the registry believes is healthy
+    last_beat = {i: 0 for i in range(instances)}
+    cache = set(registry)
+    cache_age = 0
+    sent_to_dead = total = lookups = 0
+    for t in range(horizon):
+        if t == 100:
+            alive[0] = False
+        for i in alive:
+            if alive[i]:
+                last_beat[i] = t                    # a live instance sends heartbeats
+        if t % check_every == 0:                    # the registry expires silent instances
+            registry = {i for i in range(instances) if t - last_beat[i] <= ttl}
+        cache_age += 1
+        if cache_age >= cache_refresh:
+            cache, cache_age = set(registry), 0
+            lookups += 1
+        for _ in range(rate):
+            target = rng.choice(sorted(cache))
+            total += 1
+            sent_to_dead += not alive[target]
+    return sent_to_dead, total, lookups
+
+print("ttl  check  cache refresh   requests sent to the dead instance   registry lookups")
+for ttl, check, refresh in ((30, 10, 30), (10, 5, 10), (3, 1, 3), (3, 1, 1)):
+    bad, total, lookups = simulate(ttl, check, refresh)
+    print(f"{ttl:3} {check:6} {refresh:13} {bad:20} of {total} {lookups:25}")
+
+slow = simulate(30, 10, 30)[0]
+fast = simulate(3, 1, 3)[0]
+assert fast < slow
+`} />
+
+Shorter timers also make **false alarms** more likely. A busy instance that misses a few heartbeats during a pause looks dead and is removed, which increases load on the rest.
+
+## Trade-offs
+
+<TradeOffs caption="Discovery approaches" rows={[
+  { option: "DNS with short TTLs", pros: "Works with everything; no client library", cons: "Caches ignore TTLs; coarse and slow to change", chooseWhen: "Simple setups and external entry points" },
+  { option: "Load balancer with health checks", pros: "Clients stay simple; detection in one place", cons: "An extra hop and a component to scale", chooseWhen: "Most web services" },
+  { option: "Client-side registry lookup", pros: "No extra hop; the client can choose smartly", cons: "A client library per language; cache staleness", chooseWhen: "Internal calls with strict latency needs" },
+  { option: "Platform-provided (such as a mesh)", pros: "Uniform behaviour and metrics", cons: "Operational weight", chooseWhen: "Many services and a platform team" }
+]} />
+
+## Pitfalls
+
+- Readiness checks that depend on shared downstream services, causing every instance to fail together.
+- Registering before the instance can serve traffic.
+- Removing an instance abruptly on shutdown. Drain first: report not ready, finish in-flight requests, then stop.
+- Clients that cache a list forever or refresh only after errors.
+- Retrying instantly against the same dead address. Pair discovery with timeouts and retries that choose another instance.
+- A registry that is itself a single point of failure. Clients should keep using their cached list when the registry is down.
+
+## What would you choose and why?
+
+A payments service has 12 instances and must keep failed requests below 0.1 percent during a deploy or a crash. How would you set readiness checks, heartbeat timing and client refresh, and what would you do if the registry became unavailable?
+
+<ConceptWalkthrough title="From a crash to the last failed request" nodes={[
+  {"id":"inst","label":"Instance","x":16,"y":50},
+  {"id":"reg","label":"Registry","x":50,"y":50},
+  {"id":"client","label":"Client cache","x":84,"y":50},
+]} edges={[
+  {"from":"inst","to":"reg"},
+  {"from":"reg","to":"client"},
+]} frames={[
+  {"title":"The instance stops","note":"Heartbeats stop but the registry still lists it, and every client still has it in its cache. Some requests already fail.","active":["inst"],"values":{"inst":"dead","reg":"still listed","client":"still listed"}},
+  {"title":"The registry notices","note":"After the TTL the registry removes the instance. Clients still use their old cached list until they refresh.","active":["inst","reg"],"values":{"inst":"dead","reg":"removed","client":"still listed"}},
+  {"title":"Clients refresh","note":"On the next refresh each client drops the dead address. The failing window lasted from the crash until this point.","active":["reg","client"],"values":{"inst":"dead","reg":"removed","client":"removed"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m13-service-discovery" tags={["service-discovery", "health-checks"]} questions={[
+  { type: "mcq", q: "What is the difference between liveness and readiness?", options: ["Liveness asks whether to restart; readiness asks whether to send traffic", "They are the same", "Readiness only runs at startup"], answer: 0, explain: "A not-ready instance should leave rotation but need not be restarted." },
+  { type: "mcq", q: "Why can a readiness check that queries the shared database be dangerous?", options: ["A database problem makes every instance unready at once", "It is too fast", "It cannot be cached"], answer: 0, explain: "The whole service would be pulled out of rotation together." },
+  { type: "mcq", q: "What happens when you shorten TTL and refresh times?", options: ["Fewer requests reach dead instances but registry load and false alarms rise", "Nothing changes", "The registry stops working"], answer: 0, explain: "Faster detection costs more traffic and risks removing healthy but slow instances." },
+  { type: "mcq", q: "How should an instance shut down gracefully?", options: ["Stop immediately", "Report not ready, finish in-flight work, then stop", "Wait for the TTL to expire first"], answer: 1, explain: "Draining stops new traffic while existing requests complete." }
+]} />

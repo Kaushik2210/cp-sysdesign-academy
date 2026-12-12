@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("399");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("402");
   });
 });
 
@@ -1656,6 +1656,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/hashing/heavy-hitters/", [
       ["Cancel unlike pairs", "The majority survives"],
+    ], true],
+    ["/sd/databases-2/zero-downtime-schema-migrations/", [
+      ["Rename a column without breaking anyone", "Contract last"],
+    ], true],
+    ["/sd/scalability/cloud-cost-modelling/", [
+      ["Choose how to buy each slice of load", "Put replaceable work on spot"],
+    ], true],
+    ["/sd/microservice-patterns/service-discovery-and-health-checks/", [
+      ["From a crash to the last failed request", "Clients refresh"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

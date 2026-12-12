@@ -1,0 +1,151 @@
+---
+title: "Cloud Cost Modelling: Reserved, On-Demand and Spot Capacity"
+track: sd
+module: scalability
+order: 7
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/scalability/capacity-planning", "sd/scalability/scaling-stateless-autoscaling"]
+tags: [cost, capacity, autoscaling, reserved-instances, spot-instances]
+type: lesson
+furtherReading:
+  - title: "FinOps Foundation: What is FinOps?"
+    url: https://www.finops.org/introduction/what-is-finops/
+  - title: "AWS Well-Architected: Cost Optimization Pillar"
+    url: https://docs.aws.amazon.com/wellarchitected/latest/cost-optimization-pillar/welcome.html
+---
+
+## Intuition
+
+A system that works but costs ten times what it should is not a good design. Cost is a design constraint like latency. The central fact is that **load varies through the day and cloud capacity is sold in several ways at different prices**. Matching them is mostly arithmetic, and you can do it before you build.
+
+## Three ways to buy a server
+
+- **On-demand:** pay per hour, no commitment, highest price per hour.
+- **Reserved or committed:** promise to pay for a server for one or more years in return for a lower hourly price. You pay for every hour whether or not you use it.
+- **Spot or preemptible:** use spare capacity at a large discount, but the provider may take it back with short notice.
+
+The numbers in this lesson are **invented** to show the method. Use your provider's current prices for real decisions.
+
+## The rule for committing
+
+A committed server costs a fraction of the on-demand price all the time. If the committed price is 60 percent of on-demand, committing wins for any server that would otherwise be running **more than 60 percent of the hours**. A server needed only during the evening peak is cheaper on demand. The always-on baseline is cheaper committed.
+
+So the shape of the load curve decides the strategy:
+
+- Commit to the **baseline** that is needed almost all the time.
+- Cover the **daily rise** with autoscaled on-demand capacity.
+- Run **interruptible, stateless** parts of the burst on spot, keeping some on-demand headroom in case spot capacity is reclaimed.
+
+<Diagram kind="mermaid" code={`flowchart TB
+  L[Hourly load profile] --> N[Servers needed each hour with headroom]
+  N --> B[Baseline: needed almost always]
+  N --> U[Burst: needed only at peaks]
+  B --> R[Commit: reserved price]
+  U --> O[Autoscale on-demand]
+  U --> S[Interruptible work on spot]`} caption="Split the load curve, then buy each part the cheapest suitable way" />
+
+## Compute it
+
+The demo uses a daily load pattern over a 30-day month and a 25 percent safety margin. It prices four plans: a fixed fleet for the peak, autoscaling on demand, a reserved baseline plus on-demand burst, and a reserved baseline plus mostly-spot burst. It then finds how many servers are worth reserving and checks that against the 60 percent rule.
+
+<CodeRunner language="python" timeoutMs={30000} code={`# All prices are invented for the exercise. Use your provider's real price list.
+ON_DEMAND = 0.10       # per server hour
+RESERVED = 0.06        # per server hour, paid for every hour of the month once committed
+SPOT = 0.03            # per server hour, can be reclaimed at any moment
+HOURS = 24 * 30
+CAPACITY = 100         # requests per second one server can handle
+
+def hourly_load(hour):
+    # a daily pattern: quiet at night, busy in the evening
+    profile = [200, 150, 120, 120, 150, 250, 400, 600, 800, 900, 950, 1000,
+               1000, 950, 900, 900, 1000, 1200, 1500, 1800, 1500, 1000, 600, 300]
+    return profile[hour % 24]
+
+def servers_needed(load, headroom=1.25):
+    return -(-int(load * headroom) // CAPACITY)
+
+loads = [hourly_load(h) for h in range(HOURS)]
+needed = [servers_needed(x) for x in loads]
+peak = max(needed)
+average_servers = sum(needed) / HOURS
+requests = sum(x * 3600 for x in loads)
+
+fixed_for_peak = peak * HOURS * ON_DEMAND
+autoscaled = sum(needed) * ON_DEMAND
+baseline = min(needed)
+hybrid = baseline * HOURS * RESERVED + sum(n - baseline for n in needed) * ON_DEMAND
+# stateless work can run on spot, but keep 20 percent of the burst on on-demand for safety
+burst = [n - baseline for n in needed]
+with_spot = (baseline * HOURS * RESERVED
+             + sum(burst) * 0.2 * ON_DEMAND
+             + sum(burst) * 0.8 * SPOT)
+
+print("servers needed: peak", peak, " average", round(average_servers, 1), " baseline", baseline)
+for name, cost in (("fixed fleet sized for peak", fixed_for_peak),
+                   ("autoscaled, on-demand only", autoscaled),
+                   ("reserved baseline + on-demand burst", hybrid),
+                   ("reserved baseline + spot burst", with_spot)):
+    print(f"{name:38} {cost:9.0f} per month   {cost / requests * 1_000_000:6.2f} per million requests")
+
+# how many servers should be reserved? Reserve the ones that are busy more than RESERVED / ON_DEMAND of the time
+def monthly_cost(reserved):
+    return reserved * HOURS * RESERVED + sum(max(0, n - reserved) for n in needed) * ON_DEMAND
+
+best = min(range(peak + 1), key=monthly_cost)
+print("reserve nothing:", round(monthly_cost(0)), " reserve the minimum of", baseline, ":", round(monthly_cost(baseline)),
+      " reserve", best, ":", round(monthly_cost(best)), " reserve the full peak:", round(monthly_cost(peak)))
+busy_enough = sum(1 for k in range(1, peak + 1) if sum(1 for n in needed if n >= k) / HOURS > RESERVED / ON_DEMAND)
+print("a server should be reserved if it is needed more than", round(RESERVED / ON_DEMAND * 100), "percent of hours:", busy_enough, "servers qualify")
+assert busy_enough == best
+`} />
+
+## Costs the server price hides
+
+- **Data transfer:** moving data out of a cloud or between regions is often billed per gigabyte and can exceed compute.
+- **Storage and requests:** object storage charges for capacity, requests and retrieval.
+- **Idle resources:** unattached disks, forgotten test environments, over-provisioned databases.
+- **People and risk:** the cheapest design may cost more engineering time or fail more often.
+
+Make cost visible: tag resources by team and service, and track **cost per unit of work**, such as cost per million requests, so changes can be judged against traffic.
+
+## Trade-offs
+
+<TradeOffs caption="Buying capacity" rows={[
+  { option: "Fixed fleet for peak", pros: "Simple; no scaling delay", cons: "Pays for peak capacity all day", chooseWhen: "A small system, or load that is nearly flat" },
+  { option: "Autoscaled on-demand", pros: "Follows the load; no commitment", cons: "Highest hourly price; scaling lag", chooseWhen: "Unpredictable load or a young product" },
+  { option: "Reserved baseline plus burst", pros: "Lower price for steady load", cons: "Commitment risk if the product shrinks", chooseWhen: "Stable baseline traffic that you can forecast" },
+  { option: "Spot for stateless work", pros: "Largest discount", cons: "Interruptions; needs retries and checkpoints", chooseWhen: "Batch jobs and replaceable web workers" }
+]} />
+
+## Pitfalls
+
+- Reserving for today's peak instead of the baseline.
+- Running a stateful database on spot capacity without a replica elsewhere.
+- Ignoring autoscaling lag: a spike can arrive faster than new servers start.
+- Optimising compute while data transfer is the largest bill.
+- Cutting cost past the point where reliability or latency targets are missed.
+- Using list prices without checking discounts, regions or tiers.
+
+## What would you choose and why?
+
+A video-processing service has steady uploads all day, with a three-hour spike every evening. Jobs can be retried and take 5 to 20 minutes each. Which parts of the fleet would you reserve, which on demand and which on spot? What would you monitor to know the mix is still right in six months?
+
+<ConceptWalkthrough title="Choose how to buy each slice of load" nodes={[
+  {"id":"base","label":"Baseline","x":20,"y":70},
+  {"id":"daily","label":"Daily rise","x":50,"y":45},
+  {"id":"spike","label":"Peak spike","x":80,"y":20},
+]} frames={[
+  {"title":"Commit the baseline","note":"Servers needed in more than 60 percent of hours are cheaper at the committed price, even though you pay for idle hours.","active":["base"],"values":{"base":"reserved","daily":"?","spike":"?"}},
+  {"title":"Autoscale the daily rise","note":"Capacity needed only part of the day is cheaper on demand, because you stop paying when you scale in.","active":["base","daily"],"values":{"base":"reserved","daily":"on-demand","spike":"?"}},
+  {"title":"Put replaceable work on spot","note":"Short, stateless jobs in the peak can use spot capacity, with some on-demand headroom for interruptions.","active":["base","daily","spike"],"values":{"base":"reserved","daily":"on-demand","spike":"mostly spot"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m10-cloud-cost-modelling" tags={["cost", "capacity"]} questions={[
+  { type: "predict", q: "A committed server costs 60 percent of the on-demand price. Roughly how much of the time must it be needed to be worth committing?", options: ["More than 20 percent", "More than 60 percent", "Always 100 percent"], answer: 1, explain: "Below that, paying on demand only for the hours used is cheaper." },
+  { type: "mcq", q: "Which workload suits spot capacity best?", options: ["The primary database", "Retryable batch jobs", "A single leader node"], answer: 1, explain: "Spot can be reclaimed, so work must tolerate interruption." },
+  { type: "mcq", q: "Why track cost per million requests rather than total cost?", options: ["It separates cost changes caused by traffic from changes in efficiency", "Providers require it", "It is always smaller"], answer: 0, explain: "Total cost rises with traffic even when the system gets more efficient." },
+  { type: "mcq", q: "What is a common hidden cost in a multi-region design?", options: ["Data transfer between regions", "DNS records", "TLS certificates"], answer: 0, explain: "Cross-region traffic is often billed per gigabyte." }
+]} />

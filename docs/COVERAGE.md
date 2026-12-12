@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 399 lessons there are 679 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 402 lessons there are 682 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 440 trackable steps and 2 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 443 trackable steps and 2 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -70,13 +70,13 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 4 Databases I | Complete (4) | 4 |
 | 5 Load balancing | Complete (4) | 4 |
 | 6 Caching | Complete (5) | 5 |
-| 7 Databases II | Complete (7; consistent hashing links to the interactive hash-ring sandbox; B-trees against LSM trees, and MVCC with write skew, each have a runnable model) | 7 |
+| 7 Databases II | Complete (8; consistent hashing links to the interactive hash-ring sandbox; B-trees against LSM trees, MVCC with write skew, and zero-downtime schema migrations each have a runnable model) | 8 |
 | 8 Queues and streaming | Complete (5) | 5 |
 | 9 Storage | Complete (4) | 4 |
-| 10 Scalability and rate limiting | Complete (6; the rate limiter links to the interactive simulator; Bloom filters, HyperLogLog and count-min sketches are measured in a runnable demo) | 6 |
+| 10 Scalability and rate limiting | Complete (7; the rate limiter links to the interactive simulator; probabilistic data structures and cloud cost modelling are runnable demos, the cost prices being invented) | 7 |
 | 11 Distributed systems theory | Complete (4: consistency models and PACELC, logical and vector clocks, failure detection and gossip, two-phase commit and sagas; no consensus lesson yet, see module 12) | 4 |
 | 12 Consensus and coordination | Complete (5: consensus and majorities, Raft leader election, Raft log replication and safety, leases and fencing tokens, and Paxos with a randomized safety simulation; a Raft follower implementation exercise is attached to the log replication lesson) | 5 |
-| 13 Microservice patterns | Complete (5: service boundaries and availability, retry amplification and circuit breakers, CQRS and event sourcing, evolving APIs and events, API gateways and service meshes) | 5 |
+| 13 Microservice patterns | Complete (6: service boundaries and availability, retry amplification and circuit breakers, CQRS and event sourcing, evolving APIs and events, API gateways and service meshes, service discovery and health checks) | 6 |
 | 14 Search systems | Complete (5: inverted indexes and text analysis, TF-IDF and BM25 ranking, scatter-gather and tail latency, vector search and ANN, learning to rank; typeahead is covered by the autocomplete case study in module 18) | 5 |
 | 15 Security | Complete (6: passwords, sessions and MFA; tokens, OAuth 2.0 and JWT; TLS, encryption at rest and key management; web and API attacks; software supply chain security; cloud IAM and least privilege) | 6 |
 | 16 Observability and reliability | Complete (4: logs, metrics and traces; SLOs, error budgets and burn-rate alerts; safe deployments, canaries and feature flags; backups, disaster recovery and chaos engineering. See module 24 for incident telemetry and capacity testing) | 4 |

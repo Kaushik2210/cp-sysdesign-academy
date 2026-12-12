@@ -1,0 +1,166 @@
+---
+title: "Zero-Downtime Schema Migrations: Expand and Contract"
+track: sd
+module: databases-2
+order: 8
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/databases-1/normalization-and-schema-design", "sd/microservice-patterns/evolving-apis-and-events"]
+tags: [migrations, schema, expand-contract, deployment, backfill]
+type: lesson
+furtherReading:
+  - title: "Martin Fowler, Parallel Change (expand and contract)"
+    url: https://martinfowler.com/bliki/ParallelChange.html
+  - title: "PostgreSQL documentation: ALTER TABLE"
+    url: https://www.postgresql.org/docs/current/sql-altertable.html
+---
+
+## Intuition
+
+In a real deployment the database and the application do not change at the same instant. A rolling release runs old and new versions of the code **side by side** for minutes or hours. If the new code needs a different schema from the old code, any single step that satisfies only one of them breaks the other.
+
+The fix is to never change what existing code relies on in one step. Instead you change the schema in **compatible stages**. This pattern is called **expand and contract**, or parallel change.
+
+## The stages
+
+Suppose you want to rename the column name to full_name.
+
+1. **Expand.** Add the new column full_name, nullable, and keep the old one. Old code still works. Make sure writes to the old column are copied to the new one, with a trigger or by dual writing in the application.
+2. **Backfill.** Copy existing values from name into full_name, in small batches so you do not lock the table or flood replicas. Verify that the two columns agree.
+3. **Switch.** Deploy code that reads and writes the new column. While the rollout runs, both versions are safe because the data is kept in both places.
+4. **Contract.** Only after **no old code remains running**, and after you have waited long enough to be sure a rollback is unlikely, remove the trigger and drop the old column.
+
+Each stage can be deployed alone, and each can be rolled back without data loss.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  A[Expand: add new column and sync] --> B[Backfill old rows]
+  B --> C[Switch readers and writers]
+  C --> D[Wait and verify]
+  D --> E[Contract: drop the old column]`} caption="Every arrow is a separate release that is safe on its own" />
+
+## Why the order matters
+
+The demo is a model of a rolling deploy with 6000 requests. It compares three strategies. The first renames the column in one step. The second expands but lets the new code start reading before the backfill finished. The third adds a sync trigger and backfills **before** any code reads the new column. Only the third has no failed requests.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Database:
+    def __init__(self, rows):
+        self.columns = {"name"}
+        self.sync_trigger = False                  # copies writes of name into full_name
+        self.rows = [{"id": i, "name": "user" + str(i)} for i in range(rows)]
+
+    def read(self, row_id, column):
+        if column not in self.columns:
+            raise KeyError(column)
+        return self.rows[row_id].get(column)
+
+    def write(self, row_id, column, value):
+        if column not in self.columns:
+            raise KeyError(column)
+        self.rows[row_id][column] = value
+        if column == "name" and self.sync_trigger and "full_name" in self.columns:
+            self.rows[row_id]["full_name"] = value
+
+def serve(db, version, row_id, rng):
+    # version 1 of the app uses the column name, version 2 uses the column full_name
+    column = "name" if version == 1 else "full_name"
+    try:
+        if rng.random() < 0.3:
+            db.write(row_id, column, "edited" + str(row_id))
+            return True
+        return db.read(row_id, column) is not None     # a missing value is a wrong answer
+    except KeyError:
+        return False
+
+def deploy(strategy, seed=1, rows=200, steps=60, per_step=100):
+    rng = random.Random(seed)
+    db = Database(rows)
+    failures = total = 0
+    for step in range(steps):
+        new_share = min(1.0, step / (steps * 0.5))     # instances move to version 2 over half the run
+        if strategy == "rename in one step":
+            if step == 0:
+                db.columns = {"full_name"}
+                for r in db.rows:
+                    r["full_name"] = r.pop("name")
+        elif strategy == "expand but backfill late":
+            if step == 0:
+                db.columns = {"name", "full_name"}
+            if step == int(steps * 0.25):
+                for r in db.rows:
+                    r.setdefault("full_name", r["name"])
+            if step == int(steps * 0.8):
+                db.columns = {"full_name"}
+        else:
+            if step == 0:
+                db.columns = {"name", "full_name"}     # expand: add the new column, keep the old
+                db.sync_trigger = True                  # new writes of the old column are copied
+                for r in db.rows:                       # backfill before any reader uses it
+                    r["full_name"] = r["name"]
+            if step == int(steps * 0.8):
+                db.columns = {"full_name"}              # contract: drop the old column last
+        for _ in range(per_step):
+            version = 2 if rng.random() < new_share else 1
+            ok = serve(db, version, rng.randrange(rows), rng)
+            total += 1
+            failures += not ok
+    return failures, total
+
+for strategy in ("rename in one step", "expand but backfill late", "expand, trigger, backfill, then switch"):
+    failures, total = deploy(strategy)
+    print(f"{strategy:40} failed requests: {failures} of {total}")
+assert deploy("expand, trigger, backfill, then switch")[0] == 0
+assert deploy("rename in one step")[0] > deploy("expand but backfill late")[0] > 0
+`} />
+
+## Other changes with the same shape
+
+- **Adding a column with a default** on a very large table can rewrite the whole table in some databases. Check how yours handles it and add the column without the default first when needed.
+- **Adding an index:** use the online or concurrent variant, which does not block writes.
+- **Splitting a table** or changing a column type: create the new structure, copy and sync, switch readers, then retire the old one.
+- **Adding a NOT NULL or foreign key constraint:** add it unvalidated first, fix existing rows, then validate.
+
+## Trade-offs
+
+<TradeOffs caption="Ways to change a schema" rows={[
+  { option: "Maintenance window with one big change", pros: "Simple to reason about; one step", cons: "Downtime; long lock on large tables", chooseWhen: "Small data, an internal tool, or scheduled downtime is acceptable" },
+  { option: "Expand and contract", pros: "No downtime; each step reversible", cons: "More releases, temporary duplicated data", chooseWhen: "A live service with continuous traffic" },
+  { option: "Online schema change tool", pros: "Copies the table in the background and swaps it in", cons: "Needs spare space and careful monitoring of lag", chooseWhen: "Large tables where plain ALTER would block" },
+  { option: "Versioned views or an API layer", pros: "Old and new schemas offered together", cons: "Another layer to maintain", chooseWhen: "Many consumers that cannot change at the same time" }
+]} />
+
+## Pitfalls
+
+- Dropping the old column as soon as the new code is deployed. A rollback or a slow instance will then fail.
+- Backfilling in one huge transaction. It holds locks, lags replicas and may time out.
+- Forgetting writes that happen during the backfill. Sync first, then backfill, so none are missed.
+- Changing a column type in place. Readers and writers disagree during the change.
+- Testing the migration only on an empty database. Table size changes behaviour.
+- Combining the schema change and the code change in one release. You lose the ability to roll back just one.
+
+## What would you choose and why?
+
+You must split a 400 million row orders table so that shipping addresses move to their own table. The service handles 3000 requests per second and cannot go down. Describe each release, what you check between them, and what you would do if the backfill falls behind.
+
+<ConceptWalkthrough title="Rename a column without breaking anyone" nodes={[
+  {"id":"old","label":"name","x":20,"y":50},
+  {"id":"new","label":"full_name","x":80,"y":50},
+  {"id":"app","label":"Application","x":50,"y":18},
+]} edges={[
+  {"from":"app","to":"old"},
+  {"from":"app","to":"new"},
+]} frames={[
+  {"title":"Expand with a sync","note":"Add the new column and copy every new write of the old one into it. Old code works exactly as before.","active":["old","new"],"values":{"old":"in use","new":"filling","app":"old version"}},
+  {"title":"Backfill, then switch","note":"Copy existing rows over and verify they match. Only then roll out code that reads the new column. Both versions stay correct during the rollout.","active":["new","app"],"values":{"old":"still synced","new":"complete","app":"new version rolling out"}},
+  {"title":"Contract last","note":"When no old code is running and rollback is no longer expected, drop the sync and the old column.","active":["new"],"values":{"old":"dropped","new":"only column","app":"new version"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m07-zero-downtime-migrations" tags={["migrations", "schema"]} questions={[
+  { type: "mcq", q: "Why not rename a column in one step during a rolling deploy?", options: ["Old instances still use the old name and will fail", "Renames are slow on every database", "It breaks indexes permanently"], answer: 0, explain: "Old and new code run at the same time, so both must work against the schema." },
+  { type: "mcq", q: "What should happen before any code reads the new column?", options: ["The old column is dropped", "Writes are synced and existing rows are backfilled", "The table is locked"], answer: 1, explain: "Otherwise readers see missing values." },
+  { type: "mcq", q: "When is it safe to drop the old column?", options: ["Right after deploying", "After no old code is running and rollback is no longer expected", "Before the backfill"], answer: 1, explain: "Contract is the last step because it cannot be undone cheaply." },
+  { type: "multi", q: "Which are good practice for backfills?", options: ["Work in small batches", "Verify old and new values agree", "Run one transaction over the whole table", "Pause if replicas fall behind"], answer: [0, 1, 3], explain: "A single huge transaction holds locks and lags replicas." }
+]} />
