@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("416");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("417");
   });
 });
 
@@ -2186,6 +2186,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/heaps-and-ordered-sets/offline-minimum/", [
       ["Map insertions to extraction slots","Keep the empty slot"],
       ["Fill slots and skip claimed extractions","Key 4 fills slot 3"],
+    ], true],
+    ["/sd/regional-reliability-case-studies/design-a-managed-dns-service/", [
+      ["Follow a cached NXDOMAIN","Resolve after the negative TTL expires"],
+      ["Repair a staged zone release","Republish the good zone at a newer serial"],
     ], true],
   ];
 

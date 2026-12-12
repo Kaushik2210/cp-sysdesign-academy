@@ -1,0 +1,162 @@
+---
+title: "Design a Managed DNS Service"
+track: sd
+module: regional-reliability-case-studies
+order: 10
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/networking-and-apis/dns"]
+tags: ["dns","caching","regional-reliability"]
+type: case-study
+furtherReading:
+  - title: "RFC 1034, Domain Names: Concepts and Facilities"
+    url: https://www.rfc-editor.org/rfc/rfc1034.html
+  - title: "RFC 2308, Negative Caching of DNS Queries"
+    url: https://www.rfc-editor.org/rfc/rfc2308.html
+  - title: "RFC 9520, Negative Caching of DNS Resolution Failures"
+    url: https://www.rfc-editor.org/rfc/rfc9520.html
+---
+
+## Two clocks govern recovery
+
+A team adds `status.example.` during an incident. Every authoritative server now answers with an address, yet some users still see NXDOMAIN. Those users' recursive resolvers cached the earlier absence. The authoritative rollout clock tracks which servers have the new zone. The resolver clock tracks when each cached answer expires.
+
+Build a managed authoritative DNS service for public zones. Keep answering queries through a control-plane outage or the loss of one serving region. Give operators a way to stop a bad rollout, restore a known-good zone, and see which serving instances still need repair. Recursive resolvers are outside the service boundary.
+
+## Serve immutable zone versions
+
+The control plane accepts an authenticated, idempotent edit against an expected zone revision. It validates the resulting zone, writes an immutable snapshot with a checksum, and records the rollout and approvals in a durable store. A conditional update to the rollout state prevents a delayed worker or concurrent editor from overwriting a newer decision.
+
+Each serving instance downloads and verifies the whole snapshot, then atomically swaps its active zone and acknowledges the loaded revision and checksum. Queries use the local snapshot, so a failed control plane leaves the last verified snapshot online. Start across three regions with independent failure domains and test that two can handle peak cache-miss traffic. Monitor the active revision per serving instance and probe DNS responses directly over UDP and TCP.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  E[Zone editor] --> C[Control plane]
+  C --> S[Versioned snapshots]
+  S --> A[Authority A]
+  S --> B[Authority B]
+  S --> D[Authority C]
+  A -->|Loaded revision| C
+  B -->|Loaded revision| C
+  D -->|Loaded revision| C
+  R[Recursive resolver] -->|Cache miss| A
+  R -->|Cache miss| B
+  R -->|Cache miss| D`} />
+
+## Set positive and negative TTLs
+
+A positive answer carries the record set's TTL. A resolver can reuse that answer until the TTL expires. NXDOMAIN means the queried name is absent and is cached by name and class. NODATA means the name exists but lacks the requested record type and is cached by name, type, and class. The negative TTL comes from the smaller of the zone's SOA record TTL and its SOA MINIMUM field. A timeout or SERVFAIL has separate failure-caching rules. [RFC 1034 §3.6](https://www.rfc-editor.org/rfc/rfc1034.html#section-3.6), [RFC 2308 §§3–6](https://www.rfc-editor.org/rfc/rfc2308.html#section-3), [RFC 9520 §3](https://www.rfc-editor.org/rfc/rfc9520.html#section-3)
+
+Suppose a resolver sees NXDOMAIN at second 0 and caches it for 30 seconds. The record is published at second 10. That resolver can return NXDOMAIN at second 29 and fetch the address at second 30. During a staggered rollout, any authority still serving the old zone can supply a fresh negative answer. Measure the last time the old answer could be issued when estimating the cache recovery window.
+
+<ConceptWalkthrough
+  title="Follow a cached NXDOMAIN"
+  nodes={[{"id":"authority","label":"Authority","x":24,"y":25},{"id":"resolver","label":"Resolver","x":50,"y":67},{"id":"client","label":"Client","x":76,"y":25}]}
+  frames={[
+    {"title":"Cache the missing name","note":"At second 0, the authority returns NXDOMAIN with a 30-second negative TTL.","values":{"authority":"NXDOMAIN","resolver":"30 s left","client":"NXDOMAIN"},"active":["authority","resolver"]},
+    {"title":"Publish while the cache is warm","note":"At second 10, the authority has the address. The resolver still has 20 seconds left on its cached answer.","values":{"authority":"Has address","resolver":"20 s left","client":"NXDOMAIN"},"active":["authority","resolver"]},
+    {"title":"Resolve after the negative TTL expires","note":"At second 30, the next query misses the cache and fetches the address.","values":{"authority":"Has address","resolver":"Refetched","client":"Address"},"active":["resolver","client"]},
+  ]}
+/>
+
+## Stage changes and repair a bad release
+
+1. **Prepare.** For a planned move, publish a lower positive TTL first. For a new name, consider lowering the zone's negative TTL. After all authorities serve the reduction, wait out the previous TTL budget. Existing entries keep the expiry they were given. Keep the old endpoint healthy through the move and cache drain.
+2. **Stage and promote.** Load the candidate on an isolated authority and probe expected answers, negative replies, TTLs, and the SOA serial. Promote in regional rings. Gate each ring on loaded-revision acknowledgements and direct DNS probes, then look for changes in response codes and latency from recursive probes. Public rings can give out either version while promotion is in flight, so require both answers to be safe during this interval.
+3. **Repair.** Freeze promotion and fence the failed rollout. Republish the last good contents as a new revision with a newer SOA serial. Reconcile every region against the repair revision and drain lagging instances only when enough healthy capacity remains. Rejoin repaired instances after direct probes confirm the expected serial and answers. Resolvers can still serve cached bad answers, so keep affected endpoints usable where possible until the cache window has passed. [RFC 1034 §4.3.5](https://www.rfc-editor.org/rfc/rfc1034.html#section-4.3.5)
+
+<ConceptWalkthrough
+  title="Repair a staged zone release"
+  nodes={[{"id":"control","label":"Control","x":24,"y":25},{"id":"canary","label":"Canary","x":50,"y":67},{"id":"fleet","label":"Fleet","x":76,"y":25}]}
+  frames={[
+    {"title":"Load a candidate in isolation","note":"The private canary loads revision 42 for direct probes. The serving fleet stays on revision 41.","values":{"control":"Stage 42","canary":"42","fleet":"41"},"active":["control","canary"]},
+    {"title":"Stop at the first public ring","note":"One serving region loads revision 42. A probe fails, so the controller halts promotion before the next ring.","values":{"control":"Halt","canary":"42","fleet":"41 and 42"},"active":["control","fleet"]},
+    {"title":"Republish the good zone at a newer serial","note":"Revision 43 restores the contents of 41. Verify that each region serves 43 and allow cached answers from 42 to expire.","values":{"control":"Repair 43","canary":"43","fleet":"43"},"active":["control","canary","fleet"]},
+  ]}
+/>
+
+## Run and verify
+
+This in-memory simulation uses a clock in seconds, one recursive cache in the Internet class, and two serving regions. It models exact-name lookups with explicit records. The negative TTL is 30 seconds, and positive answers from the candidate have a 20-second TTL.
+
+<CodeRunner language="python" code={`
+from copy import deepcopy
+
+good = {"api.example.": {"A": ("192.0.2.10", 20)}}
+candidate = {
+    "api.example.": {"A": ("192.0.2.20", 20)},
+    "status.example.": {"A": ("192.0.2.30", 20)},
+}
+regions = {region: (41, deepcopy(good)) for region in ("east", "west")}
+negative_ttl = min(60, 30)
+
+
+def activate(region, serial, records):
+    if serial <= regions[region][0]:
+        return False
+    regions[region] = (serial, deepcopy(records))
+    return True
+
+
+def resolve(cache, region, name, record_type, now):
+    name_key = (name, None)
+    type_key = (name, record_type)
+    for key in (name_key, type_key):
+        if key in cache and now < cache[key][1]:
+            return cache[key][0]
+
+    records = regions[region][1]
+    if name not in records:
+        answer, ttl, key = ("NXDOMAIN", None), negative_ttl, name_key
+    elif record_type not in records[name]:
+        answer, ttl, key = ("NODATA", None), negative_ttl, type_key
+    else:
+        address, ttl = records[name][record_type]
+        answer, key = ("OK", address), type_key
+    cache[key] = (answer, now + ttl)
+    return answer
+
+
+cache = {}
+api, status = "api.example.", "status.example."
+assert resolve(cache, "west", status, "A", 0) == ("NXDOMAIN", None)
+assert resolve(cache, "west", api, "AAAA", 0) == ("NODATA", None)
+assert resolve(cache, "west", api, "A", 0) == ("OK", "192.0.2.10")
+
+assert activate("east", 42, candidate)
+assert resolve({}, "east", status, "A", 10) == ("OK", "192.0.2.30")
+assert resolve({}, "west", status, "A", 10) == ("NXDOMAIN", None)
+assert resolve(cache, "east", api, "A", 19) == ("OK", "192.0.2.10")
+assert resolve(cache, "east", api, "A", 20) == ("OK", "192.0.2.20")
+assert resolve(cache, "east", status, "AAAA", 29) == ("NXDOMAIN", None)
+assert resolve(cache, "east", status, "A", 30) == ("OK", "192.0.2.30")
+
+for region in regions:
+    assert activate(region, 43, good)
+    assert not activate(region, 42, candidate)
+
+assert resolve({}, "east", api, "A", 35) == ("OK", "192.0.2.10")
+assert resolve(cache, "west", api, "A", 39) == ("OK", "192.0.2.20")
+assert resolve(cache, "west", api, "A", 40) == ("OK", "192.0.2.10")
+print("Verified positive and negative expiry, staged activation, and repair.")
+`} />
+
+## Trade-offs
+
+| Choice | Benefit | Cost |
+| --- | --- | --- |
+| Short positive TTL | Address changes reach resolvers sooner | More authoritative queries and less cache coverage during an outage |
+| Long negative TTL | Repeated queries for absent records cost less | Newly created records can stay hidden longer |
+| Regional rollout rings | Limit how many authorities serve a bad release before detection | Different resolvers can cache different answers during promotion |
+| Serve the last verified snapshot during a control-plane outage | DNS answers continue through management downtime | Emergency edits wait for management recovery and the served zone can lag intent |
+
+## Practice
+
+At 09:00, all authorities start serving an A-record TTL reduction from 600 to 60 seconds. A zone-wide negative TTL stays at 120 seconds. You plan to change an existing API address and create a status name. Give the earliest planned cutover time after the old positive TTL budget, then calculate how long a resolver that caches NXDOMAIN just before the last region promotes can hide the status name. Sketch the probes, rollback trigger, and endpoint overlap you would use if the first public ring returns the wrong API address.
+
+## Quiz
+
+<Quiz id="sd-design-a-managed-dns-service" tags={["dns","caching","regional-reliability"]} questions={[
+  {"type":"mcq","q":"A resolver cached NODATA for AAAA. What can it still look up at the same name?","options":["An A record","Only another AAAA record","Only the zone's SOA record"],"answer":0,"explain":"NODATA applies to the queried type. An A lookup can succeed at the same name."},
+  {"type":"mcq","q":"A previous positive TTL was 600 seconds. When does an entry cached just before the reduction expire?","options":["When the lower TTL reaches the first region","On its original 600-second schedule","When the rollout controller acknowledges the change"],"answer":1,"explain":"The resolver calculates expiry from the TTL received when it cached the answer."},
+  {"type":"mcq","q":"Revision 42 served a bad address. What should the controller publish to restore revision 41's data?","options":["Revision 41 with its original serial","Revision 42 with a shorter TTL","A new revision with the known-good contents and a newer SOA serial"],"answer":2,"explain":"A forward serial lets authorities accept the repair as a new update. Cached bad answers can persist until expiry."},
+]} />
