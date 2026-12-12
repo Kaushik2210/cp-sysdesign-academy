@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("424");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("425");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 220 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 221 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2218,6 +2218,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/complexity-analysis/freivalds-algorithm/", [
       ["Check a correct product","Compare"],
       ["Catch an error after cancellation","Retry with a fresh probe"],
+    ], true],
+    ["/cp/tries-and-automata/substring-length-distribution/", [
+      ["Recover all lengths represented by a state","Use one string per length"],
+      ["Turn a length interval into two updates","Read the running count"],
     ], true],
   ];
 
