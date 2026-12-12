@@ -75,7 +75,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 9 Storage | Complete (4) | 4 |
 | 10 Scalability and rate limiting | Complete (5; the rate limiter links to the interactive simulator) | 5 |
 | 11 Distributed systems theory | Complete (4: consistency models and PACELC, logical and vector clocks, failure detection and gossip, two-phase commit and sagas; no consensus lesson yet, see module 12) | 4 |
-| 12 Consensus and coordination | Complete (5: consensus and majorities, Raft leader election, Raft log replication and safety, leases and fencing tokens, and Paxos with a randomized safety simulation; no Raft implementation exercise yet) | 5 |
+| 12 Consensus and coordination | Complete (5: consensus and majorities, Raft leader election, Raft log replication and safety, leases and fencing tokens, and Paxos with a randomized safety simulation; a Raft follower implementation exercise is attached to the log replication lesson) | 5 |
 | 13 Microservice patterns | Complete (5: service boundaries and availability, retry amplification and circuit breakers, CQRS and event sourcing, evolving APIs and events, API gateways and service meshes) | 5 |
 | 14 Search systems | Complete (5: inverted indexes and text analysis, TF-IDF and BM25 ranking, scatter-gather and tail latency, vector search and ANN, learning to rank; typeahead is covered by the autocomplete case study in module 18) | 5 |
 | 15 Security | Complete (6: passwords, sessions and MFA; tokens, OAuth 2.0 and JWT; TLS, encryption at rest and key management; web and API attacks; software supply chain security; cloud IAM and least privilege) | 6 |
