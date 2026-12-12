@@ -1,0 +1,207 @@
+---
+title: "Design an Exchange Rate Snapshot Service"
+track: sd
+module: billing-and-data-quality-case-studies
+order: 5
+difficulty: hard
+estMinutes: 35
+prerequisites: []
+tags: ["bitemporal-data", "immutable-snapshots", "auditability"]
+type: case-study
+furtherReading:
+  - title: "W3C PROV Data Model: Revision"
+    url: https://www.w3.org/TR/prov-dm/#term-revision
+---
+
+## Which rate did the report use?
+
+A Day 7 report used a rate of 1.25 BLU per 1 AMB. The next day, the feed corrected the Day 7 rate to 1.20. The original report must still explain how 10 AMB became 12.50 BLU. A restatement can use the correction and show 12.00 BLU under a new report ID. All units and rates in this lesson are fictional.
+
+Build a service that ingests daily rates, resolves a batch of directed pairs for a given day, and publishes an immutable snapshot. Analytics jobs pin the snapshot ID so they can replay both successful conversions and gaps.
+
+## Two clocks, one pinned cutoff
+
+**Effective time** is the UTC day the rate describes. **Ingestion time** is when the normalized version became durably visible to the service. Keep both, even if they fall on the same day. Use an inclusive committed log position as the exact cutoff for what was known. Wall-clock timestamps help explain when a version arrived. A commit position disambiguates timestamp ties and prevents an unfinished write from entering a snapshot.
+
+For each requested pair, filter to the exact effective day and versions visible at or before the cutoff. Select the highest source revision within that set. Source revisions increase per day and directed pair, so a delayed retry of revision 1 cannot override revision 2. A snapshot includes one result for each requested pair under a fixed feed and policy version.
+
+<ConceptWalkthrough
+  title="Replay a rate after a correction"
+  nodes={[{"id":"day","label":"Rate day","x":24,"y":25},{"id":"snap","label":"Snapshot","x":50,"y":67},{"id":"rate","label":"Rate","x":76,"y":25}]}
+  frames={[
+    {"title":"Publish the first report","note":"Day 7 revision 1 is committed at position 1. Snapshot S1 pins that cutoff.","values":{"day":"Day 7","snap":"S1 / pos 1","rate":"1.25 v1"},"active":["day","snap","rate"]},
+    {"title":"Restate the same day","note":"Revision 2 arrives on Day 8 at position 3. Snapshot S2 uses the correction for Day 7.","values":{"day":"Day 7","snap":"S2 / pos 3","rate":"1.20 v2"},"active":["snap","rate"]},
+    {"title":"Replay the original","note":"The report still references S1. Its Day 7 rate remains 1.25.","values":{"day":"Day 7","snap":"S1 / pos 1","rate":"1.25 v1"},"active":["snap","rate"]}
+  ]}
+/>
+
+## Give every gap a meaning
+
+| Status | Meaning at the pinned cutoff | Stored evidence |
+| --- | --- | --- |
+| `FOUND` | A usable revision exists for this day and pair. | Rate and immutable version ID |
+| `PENDING` | No revision is visible and the feed has yet to confirm coverage for this day and scope. | Null rate and the pinned cutoff |
+| `MISSING` | The feed confirmed coverage, but the expected pair has no visible revision. | Null rate and the coverage marker ID |
+| `WITHDRAWN` | The winning revision explicitly withdrew the pair. | Null rate and the withdrawal version ID |
+| `UNSUPPORTED` | The pinned pair catalog excludes this directed pair. | Null rate and the catalog version |
+
+Commit coverage markers only after all accepted rows in the declared scope are visible. A marker confirms the end of the initial delivery and still permits later corrections or backfills. A failed fetch, invalid payload, or uncommitted batch leaves coverage open. Resolve `UNSUPPORTED` before examining the feed. For supported pairs, check for a winning revision before consulting coverage. This policy uses exact-day lookup with no carry-forward, inversion, or triangulation. Aggregates should report conversion coverage and the count in each gap state. Mark totals incomplete when required conversions are unavailable.
+
+<ConceptWalkthrough
+  title="Track a gap across snapshots"
+  nodes={[{"id":"pair","label":"Pair","x":24,"y":25},{"id":"state","label":"Status","x":50,"y":67},{"id":"value","label":"Rate","x":76,"y":25}]}
+  frames={[
+    {"title":"Delivery is still open","note":"At position 1, AMB to COR has no visible row and Day 7 coverage is open.","values":{"pair":"AMB to COR","state":"PENDING","value":"null"},"active":["pair","state"]},
+    {"title":"Coverage closes with a gap","note":"The Day 7 coverage marker commits at position 2 with the pair still absent.","values":{"pair":"AMB to COR","state":"MISSING","value":"null"},"active":["state","value"]},
+    {"title":"A backfill becomes visible","note":"The pair arrives at position 4. A new snapshot returns 2.00 while the earlier snapshots keep their gap states.","values":{"pair":"AMB to COR","state":"FOUND","value":"2.00 v1"},"active":["state","value"]}
+  ]}
+/>
+
+## Architecture and replay contract
+
+<Diagram kind="mermaid" code={`flowchart LR
+  F[Mock rate feed] --> R[(Raw delivery archive)]
+  R --> V[Validate and normalize]
+  V --> L[(Immutable versions and coverage)]
+  L --> B[Snapshot builder]
+  P[Versioned policy and pair catalog] --> B
+  B --> M[(Snapshot entries and manifest)]
+  M --> A[Analytics and audit readers]
+`} />
+
+Store raw payloads with a digest and receipt ID. Each immutable rate row records feed, directed pair, effective day, source revision, rate or withdrawal, receipt ID, ingestion timestamp, and commit position. Link corrections to prior versions when the source provides that lineage. An identical delivery for the same revision key returns the original receipt. Conflicting content under the same revision key is quarantined. Use a unique constraint on the revision key so concurrent retries converge.
+
+`POST /v1/snapshots` accepts a feed, effective day, pair list, policy version, and committed cutoff. If the caller omits the cutoff, capture the committed frontier once and bind it to the idempotency key. A retry returns the original snapshot for the same request. Reusing a key with different inputs returns a conflict. An explicit cutoff beyond the frontier is invalid. To request fresher evidence, use a new key and either supply a later cutoff or let the service capture the current frontier.
+
+Begin with a single ordered commit log. The frontier must represent a contiguous, committed prefix, since a sequence number allocated before commit can leave holes. With partitioned ingestion, pin a vector of committed offsets and publish coverage only after the scoped rows are visible within that vector. Build from a consistent read. Stage the entries and expose the manifest only once all entries are durable. A retry can resume or reuse the completed snapshot by canonical input identity.
+
+`GET /v1/snapshots/:id` returns the stored manifest and entries. The manifest pins the effective day, canonical pair set, feed, cutoff, policy and catalog versions, and a digest of the entries. The report also pins its event dataset and calculation rules, including precision and rounding. Retain the manifest, entries, and referenced evidence for the audit window. If evidence expires, report it as unavailable when requested by ID. A restatement publishes a new snapshot and links back to the original report.
+
+## Run the resolver
+
+The standard-library model uses a single feed, one-day coverage markers for the full catalog, and integer commit positions. Frozen rows and a tuple log model immutable evidence. The assertions rebuild an old snapshot after new commits, check exact-day matching, and exercise every result state.
+
+<CodeRunner language="python" code={`
+from dataclasses import dataclass
+from decimal import Decimal
+
+
+@dataclass(frozen=True)
+class Rate:
+    pair: str
+    day: int
+    revision: int
+    position: int
+    value: Decimal | None
+
+    @property
+    def version_id(self):
+        return (self.pair, self.day, self.revision)
+
+
+@dataclass(frozen=True)
+class Coverage:
+    day: int
+    position: int
+
+
+def snapshot(log, catalog, day, cutoff, pairs):
+    visible = tuple(event for event in log if event.position <= cutoff)
+    marker = next(
+        (event for event in visible
+         if isinstance(event, Coverage) and event.day == day),
+        None,
+    )
+    winners = {}
+    for event in visible:
+        if isinstance(event, Rate) and event.day == day:
+            current = winners.get(event.pair)
+            if current is None or event.revision > current.revision:
+                winners[event.pair] = event
+
+    entries = {}
+    for pair in sorted(set(pairs)):
+        row = winners.get(pair)
+        if pair not in catalog:
+            entries[pair] = ("UNSUPPORTED", None, None)
+        elif row is not None:
+            status = "FOUND" if row.value is not None else "WITHDRAWN"
+            entries[pair] = (status, row.value, row.version_id)
+        elif marker is not None:
+            entries[pair] = ("MISSING", None, marker.position)
+        else:
+            entries[pair] = ("PENDING", None, None)
+    return tuple(entries.items())
+
+
+catalog = frozenset(("AMB/BLU", "AMB/COR"))
+pairs = ("AMB/BLU", "AMB/COR", "BLU/AMB")
+original = (Rate("AMB/BLU", 7, 1, 1, Decimal("1.25")),)
+first = snapshot(original, catalog, 7, 1, pairs)
+log = original + (
+    Coverage(7, 2),
+    Rate("AMB/BLU", 7, 2, 3, Decimal("1.20")),
+    Rate("AMB/COR", 7, 1, 4, Decimal("2.00")),
+    Rate("AMB/BLU", 7, 3, 5, None),
+    Rate("AMB/BLU", 8, 1, 6, Decimal("1.30")),
+)
+assert snapshot(log, catalog, 7, 1, reversed(pairs)) == first
+assert dict(first)["AMB/BLU"] == (
+    "FOUND", Decimal("1.25"), ("AMB/BLU", 7, 1)
+)
+assert dict(first)["AMB/COR"] == ("PENDING", None, None)
+assert dict(first)["BLU/AMB"] == ("UNSUPPORTED", None, None)
+assert dict(snapshot(log, catalog, 7, 2, pairs))["AMB/COR"] == (
+    "MISSING", None, 2
+)
+corrected = dict(snapshot(log, catalog, 7, 3, pairs))
+assert corrected["AMB/BLU"] == (
+    "FOUND", Decimal("1.20"), ("AMB/BLU", 7, 2)
+)
+assert corrected["AMB/COR"] == ("MISSING", None, 2)
+assert dict(snapshot(log, catalog, 7, 4, pairs))["AMB/COR"] == (
+    "FOUND", Decimal("2.00"), ("AMB/COR", 7, 1)
+)
+assert dict(snapshot(log, catalog, 7, 6, pairs))["AMB/BLU"] == (
+    "WITHDRAWN", None, ("AMB/BLU", 7, 3)
+)
+assert dict(snapshot(log, catalog, 8, 5, pairs))["AMB/BLU"] == (
+    "PENDING", None, None
+)
+original_total = 10 * dict(first)["AMB/BLU"][1]
+restated_total = 10 * corrected["AMB/BLU"][1]
+assert str(original_total) == "12.50"
+assert str(restated_total) == "12.00"
+print("Day 7 replay:", original_total, "BLU")
+print("Day 7 restatement:", restated_total, "BLU")
+print("All assertions passed.")
+`} />
+
+## Sizing and trade-offs
+
+Assume 20,000 directed pairs per day, one starting version per pair, and another 2% in corrections. That is 20,400 versions per day. At 200 bytes per row, the version log is about 4.08 MB/day or 1.49 GB/year before indexes, raw payloads, and replicas. An initial delivery compressed into two minutes needs about 167 row writes/s. For 100 distinct snapshots per day averaging 5,000 entries of 80 bytes each, entries add about 40 MB/day or 14.6 GB/year before overhead. Snapshot requests can dominate storage even at modest ingest volume.
+
+Index versions by feed, effective day, and pair. Keep recent partitions indexed for batch lookups and retain older partitions according to the audit window. Materializing entries gives predictable replay latency and preserves the original decisions even if the resolver changes. A manifest-only design saves repeated entries, but replay depends on retained history, the original resolver, and its policy artifacts. A single sequencer simplifies reproducibility. Partitioned offsets increase write capacity and require coordinated coverage markers and more complex reads.
+
+## Failure modes
+
+- A stalled feed leaves new gaps pending. Alert on coverage lateness and track the oldest pending day by feed.
+- A duplicate or out-of-order delivery preserves existing evidence. Monitor conflicting revision IDs and quarantine malformed rows before coverage is published.
+- A builder crash before publication leaves a private staged result. Monitor build age and retry against the original cutoff.
+- A cache keyed by day alone can serve a corrected rate to an old report. Key immutable reads by snapshot ID and check the stored entries digest during audit retrieval.
+
+## Practice
+
+Day 9 has AMB to BLU at 1.10 in revision 1 at position 10. At position 11, coverage closes with AMB to COR absent. A correction to 1.15 commits at position 12 and a late COR rate of 2.00 commits at position 13. List the pair results and evidence at cutoffs 10, 11, and 13. Explain which cutoff a replay of the first report uses and what the restatement must record.
+
+## Quiz
+
+<Quiz id="sd-design-an-exchange-rate-snapshot-service" tags={["bitemporal-data","immutable-snapshots","auditability"]} questions={[
+  {"type":"mcq","q":"A Day 7 correction arrives on Day 8. What does replay of the original snapshot use?","options":["The original visible revision","The highest revision in storage today","The newest rate for Day 8"],"answer":0,"explain":"The original cutoff excludes the later correction even though both revisions describe Day 7."},
+  {"type":"mcq","q":"A supported pair has no row and the feed has confirmed coverage. Which result is recorded?","options":["PENDING","MISSING","FOUND with zero"],"answer":1,"explain":"The coverage marker makes this an explicit gap. The numeric rate stays null."},
+  {"type":"mcq","q":"Why retain the policy and pair catalog versions?","options":["To allow overwriting source revisions","To estimate feed throughput","To explain the selection and gap semantics used by the report"],"answer":2,"explain":"The same feed rows can yield different results under different rules or catalogs."}
+]} />
+
+## Further reading
+
+- The W3C provenance model defines a revision as a derivation from an earlier entity. That relation fits a corrected rate version linked to its predecessor. [W3C PROV Data Model, §5.2.2 Revision](https://www.w3.org/TR/prov-dm/#term-revision)

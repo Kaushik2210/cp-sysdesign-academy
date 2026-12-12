@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("425");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("426");
   });
 });
 
@@ -2222,6 +2222,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/tries-and-automata/substring-length-distribution/", [
       ["Recover all lengths represented by a state","Use one string per length"],
       ["Turn a length interval into two updates","Read the running count"],
+    ], true],
+    ["/sd/billing-and-data-quality-case-studies/design-an-exchange-rate-snapshot-service/", [
+      ["Replay a rate after a correction","Replay the original"],
+      ["Track a gap across snapshots","A backfill becomes visible"],
     ], true],
   ];
 
