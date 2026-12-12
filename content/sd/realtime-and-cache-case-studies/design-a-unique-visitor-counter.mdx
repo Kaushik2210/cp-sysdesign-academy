@@ -1,0 +1,115 @@
+---
+title: "Design a Mergeable Unique Visitor Counter"
+track: sd
+module: realtime-and-cache-case-studies
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/scalability/probabilistic-data-structures"]
+tags: ["analytics","hyperloglog","mergeable-state"]
+type: case-study
+furtherReading:
+  - title: "Google research paper on engineering HyperLogLog"
+    url: "https://research.google.com/pubs/archive/40671.pdf"
+---
+
+A dashboard reports daily unique visitors across zones. One visitor can use three zones, so adding local distinct counts overestimates the total. Moving every visitor ID to one service can cost more than the dashboard is worth. Merge fixed-size sketches for the same time window.
+
+## Use one hash and register layout
+
+Hash the normalized visitor identity. A prefix selects a register. The remaining hash bits encode the number of consecutive zero bits before the first one, plus one. Store the maximum rank seen in that register. Repeating an identity gives the same register and rank.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  E[Regional events] --> S[Regional sketches]
+  S --> M[Register-wise merge]
+  M --> D[Dashboard estimate]
+  E --> V[Versioned raw data]
+`} caption="The dashboard merges sketches. Raw event retention supports corrections when the product requires them." />
+
+<ConceptWalkthrough
+  title="Update one register as events arrive"
+  nodes={[{"id":"n0","label":"Visitor","x":24,"y":25},{"id":"n1","label":"Register","x":50,"y":67},{"id":"n2","label":"Rank","x":76,"y":25}]}
+  frames={[
+    {"title":"Hash an identity","note":"The prefix selects register 3.","values":{"n0":"A","n1":"Slot 3","n2":"Rank 4"},"active":["n0","n1"]},
+    {"title":"Store the maximum","note":"The new observation beats the previous maximum.","values":{"n0":"A","n1":"Slot 3","n2":"Max 4"},"active":["n2"]},
+    {"title":"Replay the same event","note":"The register stays the same.","values":{"n0":"A again","n1":"Slot 3","n2":"Max 4"},"active":["n0","n2"]},
+  ]}
+/>
+
+## Merge state before estimating
+
+Two sketches for different parts of one logical window can be merged by taking each register maximum. The result equals a sketch built from the union, since each register keeps its greatest observation. Union is associative, commutative, and idempotent, so merge order and duplicate delivery do not change the result. Adding the estimated cardinalities does not have that property.
+
+<ConceptWalkthrough
+  title="Merge overlapping regional observations"
+  nodes={[{"id":"n0","label":"Region A","x":24,"y":25},{"id":"n1","label":"Region B","x":50,"y":67},{"id":"n2","label":"Merged","x":76,"y":25}]}
+  frames={[
+    {"title":"Take one register","note":"Both regions wrote slot 3.","values":{"n0":"Max 4","n1":"Max 6","n2":"Compare"},"active":["n0","n1"]},
+    {"title":"Keep the larger value","note":"The merged register holds rank 6.","values":{"n0":"Max 4","n1":"Max 6","n2":"Max 6"},"active":["n2"]},
+    {"title":"Merge a retry","note":"Reapplying A does not change the merged value.","values":{"n0":"Retry A","n1":"Same","n2":"Max 6"},"active":["n0","n2"]},
+  ]}
+/>
+
+With 4096 one-byte registers, a dense sketch costs 4 KiB before metadata and the usual asymptotic relative standard error is about 1.6% under the random-hash model. That is a standard error, not a guaranteed bound for each estimate. At 10,000 tenants, 24 hourly windows, and four regions, dense sketches use about 3.9 GB before replication. Use sparse representations for small groups and plan for late events.
+
+| Record | Fields |
+| --- | --- |
+| Regional sketch | Tenant, hour, region, precision, hash domain version, registers. |
+| Rollup | Tenant, window, compatible sketch, processing watermark, revision. |
+| Correction | Input snapshot, affected window, replacement sketch version. |
+
+## Rebuild after removals
+
+The register maximum cannot reveal the previous maximum after deleting an event. Use expiry at whole-window granularity or rebuild affected windows from authoritative data. During a hash change, compute old and new sketches separately. Do not merge incompatible precision or hash domains without a defined conversion.
+
+<TradeOffs caption="Select the counting representation" rows={[
+  {option:"Exact set",pros:"Exact identities and count",cons:"Memory grows with cardinality",chooseWhen:"You need precise counts or removal"},
+  {option:"HyperLogLog sketch",pros:"Small fixed-size dense representation and mergeable state",cons:"Count error and no individual deletion",chooseWhen:"Monitoring tolerates approximate cardinality"}
+]} />
+
+## Interview prompt
+
+An old regional sketch arrived after a tenant requested an event correction. Explain why register-wise merging can accidentally restore the old high register and how a data revision prevents it.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+from hashlib import blake2b
+from math import log2
+
+
+def sketch(identities, p=10):
+    tail_bits = 64 - p
+    answer = [0] * (1 << p)
+    for identity in identities:
+        word = int.from_bytes(blake2b(str(identity).encode(), digest_size=8).digest(), 'big')
+        key = word >> tail_bits
+        tail = word & ((1 << tail_bits) - 1)
+        rank = tail_bits - tail.bit_length() + 1
+        answer[key] = max(answer[key], rank)
+    return answer
+
+
+def union(a, b):
+    return [max(x, y) for x, y in zip(a, b, strict=True)]
+
+
+def raw_estimate(registers):
+    n = len(registers)
+    return (0.7213 / (1 + 1.079/n)) * n*n / sum(2**-value for value in registers)
+
+
+a, b = list(range(7000)), list(range(3500, 11000))
+ka, kb = sketch(a), sketch(b)
+merged = union(ka, kb)
+assert merged == sketch(set(a) | set(b))
+assert union(merged, ka) == merged
+answer = raw_estimate(merged)
+assert abs(answer - 11000) / 11000 < 0.12
+print(f'Exact union: 11000, raw sketch estimate: {answer:.1f}.')
+print('Verified overlap handling and idempotent merge. This demo omits small-range correction.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-unique-visitor-counter" tags={["analytics","hyperloglog","mergeable-state"]} questions={[{"type":"mcq","q":"How do you combine compatible regional sketches?","options":["Take the maximum for each register before estimating","Add the headline estimates","Average every register"],"answer":0,"explain":"The maximum over two local observations equals the maximum over their union."},{"type":"mcq","q":"Why rebuild when removing an individual event?","options":["Registers use sorted arrays","A maximum register does not remember the next best observation","Each event uses all registers"],"answer":1,"explain":"An old maximum cannot safely be reversed from sketch state alone."}]} />
