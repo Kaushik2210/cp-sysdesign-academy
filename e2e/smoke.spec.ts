@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("412");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("413");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 213 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 214 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2170,6 +2170,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/billing-and-data-quality-case-studies/design-a-prepaid-budget-service/", [
       ["Reserve before sending expensive work","Reject the second job"],
       ["Resolve one terminal result per hold","Replay the same callback"],
+    ], true],
+    ["/cp/greedy/slope-trick-for-monotone-adjustment/", [
+      ["Represent an absolute cost with hinges","Keep the old heap entries"],
+      ["Flatten the increasing tail","Read the unrestricted minimum"],
     ], true],
   ];
 
