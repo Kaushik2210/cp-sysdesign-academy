@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("418");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("419");
   });
 });
 
@@ -2194,6 +2194,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/realtime-and-cache-case-studies/design-a-unique-visitor-counter/", [
       ["Update one register as events arrive","Replay the same event"],
       ["Merge overlapping regional observations","Merge a retry"],
+    ], true],
+    ["/sd/ml-platform-case-studies/design-a-model-evaluation-platform/", [
+      ["Admit parallel work within quota","Dispatch two calls in parallel"],
+      ["Publish from frozen evidence","Commit the report once"],
     ], true],
   ];
 

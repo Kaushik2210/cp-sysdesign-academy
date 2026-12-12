@@ -1,0 +1,222 @@
+---
+title: "Design a Quota-Safe Model Evaluation Platform"
+track: sd
+module: ml-platform-case-studies
+order: 7
+difficulty: hard
+estMinutes: 50
+prerequisites: ["sd/queues-and-streaming/delivery-semantics-and-idempotency"]
+tags: [ml-platform, evaluation, scheduling, rate-limiting, case-study]
+type: case-study
+furtherReading:
+  - title: "Amazon S3 conditional writes"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html
+---
+
+## Requirements
+
+A model team compares a candidate and a baseline on 12,000 offline cases before each release. Many teams share the same provider account and quota. Run independent cases in parallel, preserve each team's share under load, and publish a report that a reviewer can verify months later.
+
+- Pin the suite, models, evaluator, and run configuration at submission. A later edit to a suite creates a new revision.
+- Enforce both provider request and token limits across workers. Count retries and any remote judge calls against the quota scopes they use.
+- Recover from worker loss and queue redelivery. Publish one complete report per run, with explicit errors and coverage. Only reports that meet the configured coverage rules can support a release decision.
+
+With two models, the run needs 24,000 inference calls before retries. In a dedicated scope with 600 requests/minute and 300,000 tokens/minute, a reservation of 1,000 tokens per call limits admission to 300 calls/minute. That gives an 80-minute steady-state estimate before retries, judge calls, or shared traffic. At five seconds mean latency, sustaining that rate needs about 25 calls in flight on average. Add concurrency headroom for variable latency while keeping the quota gate on every dispatch.
+
+## Architecture and data contracts
+
+<Diagram kind="mermaid" code={`flowchart LR
+  API["Run API"] --> SUITES["Immutable suite store"]
+  API --> TASKS["Run and task ledger"]
+  TASKS --> SCHED["Fair scheduler and quota ledger"]
+  SCHED --> WORK["Worker pool"]
+  WORK --> GW["Egress gateway and permit check"]
+  GW --> MODEL["Provider"]
+  WORK --> BLOBS["Content-addressed artifacts"]
+  WORK --> TASKS
+  TASKS --> PUB["Report publisher"]
+  BLOBS --> PUB
+  PUB --> REPORT["Create-only report manifest"]`} caption="The scheduler grants quota before dispatch. The publisher commits a manifest after verifying the terminal task set and its artifacts." />
+
+| Record | Identity and contents |
+| --- | --- |
+| Suite revision | Digest of a canonical manifest with case IDs, input and expected-output digests, dataset split, and scoring configuration. Referenced objects are immutable and verified on read. |
+| Run | Run ID plus a frozen spec containing the suite digest, resolved model revisions, prompt and evaluator digests, environment image, generation parameters, seed policy, and coverage rules. A repeated submission key returns the same run only for the same spec. |
+| Task | Run ID, case ID, model role, and stage. Store the current attempt epoch, lease, terminal status, and accepted artifact digest. The expected task set comes from the frozen spec. |
+| Report | Create-only manifest under the run ID with the spec digest, accepted artifact digests, per-model and paired slice coverage, metric values, and the aggregation version. |
+
+## Admit work within quota
+
+Match the limiter to the provider's accounting window and quota scope, such as account, region, and model family. When several limits apply, atomically reserve request and token capacity in every applicable scope and claim an in-flight slot. Charge a conservative bound, such as exact prompt tokens plus enforced maximum output tokens when that matches provider accounting. Release the slot on known completion. Refund token reservations only when the provider's accounting permits it. If a single reservation exceeds a scope's capacity, reject it with a configuration error.
+
+Choose eligible tasks with weighted deficit round robin across tenant queues, charging the estimated token cost. Give waiting large tasks a bounded opportunity to accumulate enough credit and capacity. Within each tenant, use per-run concurrency caps so one submission cannot occupy every slot. Keep rate charges in a shared durable ledger. A worker can dispatch only through the gateway, which verifies and consumes a short-lived permit once and accounts at dispatch time. If quota state is unavailable, pause new sends for that scope. Track queue age, request and token headroom, provider throttles, and outstanding ambiguous attempts.
+
+<ConceptWalkthrough
+  title="Admit parallel work within quota"
+  nodes={[
+    {id: "queue", label: "Queue", x: 24, y: 25},
+    {id: "quota", label: "Quota", x: 50, y: 67},
+    {id: "workers", label: "Workers", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Pick the next eligible tenant", note: "The scheduler selects a case from a tenant with sufficient credit and an available run slot.", active: ["queue"], values: {queue: "3 tasks"}},
+    {title: "Reserve both budgets", note: "Two calls reserve seven tokens and two request permits in the same scope. The third call waits for quota.", active: ["queue", "quota"], values: {quota: "7 of 7"}, edges: [{from: "queue", to: "quota"}]},
+    {title: "Dispatch two calls in parallel", note: "Both calls start with reserved capacity. Finishing either call frees a slot while its rate charge stays in the window.", active: ["quota", "workers"], values: {workers: "2 active"}, edges: [{from: "quota", to: "workers"}]},
+  ]}
+/>
+
+Queue delivery is at least once. Claim a task with an incrementing attempt epoch, then condition its terminal update on that epoch and a valid lease. A timed-out worker may still have sent a request. Preserve the rate charge and hold the concurrency slot until confirmed completion or a provider-enforced deadline bounds the outstanding call. If neither is available, reconcile before reclaiming the slot. Retry with a fresh quota reservation after bounded exponential backoff with jitter, honoring provider retry hints. If the upstream supports idempotency, reuse a task-scoped key for ambiguous sends. Fencing protects the task ledger from stale writes. Duplicate upstream execution can still occur.
+
+## Publish a report reviewers can reproduce
+
+Store each accepted raw response and score with its provenance and digest. Wait for all expected tasks to become terminal, including exhausted failures and cancellations. Aggregate committed artifacts in stable case-ID and model-role order. Pin the serialization, rounding, metric definitions, and resampling seed. Publish the expected and successful counts per slice and the matched-pair denominator for candidate-baseline deltas. Apply the coverage policy before declaring a run eligible for comparison.
+
+Write and verify all referenced objects before creating the report manifest. Readers discover the report through that single manifest and verify its referenced digests. If a publisher loses its acknowledgment, it can retry the create. If the key already exists, fetch and compare the committed digest. A match is success and a mismatch is an integrity error. For example, Amazon S3 supports create-if-absent with `If-None-Match: *` and returns `412 Precondition Failed` when a current object already exists under the key. Restrict deletes and overwrites for published objects and retain their dependencies for the audit window. [Amazon S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+
+Reaggregating captured outputs can reproduce report bytes. Fresh inference can vary even with identical inputs, parameters, and seeds, particularly on a hosted model or judge. Record the provider's resolved revision and any runtime fingerprint it exposes. Treat a fresh inference run as new evidence with its own run ID.
+
+<ConceptWalkthrough
+  title="Publish from frozen evidence"
+  nodes={[
+    {id: "suite", label: "Suite", x: 24, y: 25},
+    {id: "scores", label: "Scores", x: 50, y: 67},
+    {id: "report", label: "Report", x: 76, y: 25},
+  ]}
+  frames={[
+    {title: "Pin the suite revision", note: "A run freezes its case manifest, model revisions, and scoring configuration before tasks are created.", active: ["suite"], values: {suite: "Pinned"}},
+    {title: "Seal the accepted results", note: "Workers finish out of order. The publisher reads the committed terminal set and sorts accepted scores by stable identity.", active: ["suite", "scores"], values: {scores: "Complete"}, edges: [{from: "suite", to: "scores"}]},
+    {title: "Commit the report once", note: "The manifest becomes visible after its artifacts are durable. A retry checks the existing digest and returns the same report.", active: ["scores", "report"], values: {report: "Published"}, edges: [{from: "scores", to: "report"}]},
+  ]}
+/>
+
+## Python demo
+
+This single-process simulation uses a rolling 60-second window, two in-flight slots, and deterministic toy scores. Different worker durations change completion order. A dictionary models create-only publication and digest checks. The simulation covers one quota scope and successful cases.
+
+<CodeRunner language="python" code={`from collections import deque
+from hashlib import sha256
+from heapq import heappop, heappush
+import json
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def evaluate(suite, durations):
+    if any(tokens > 7 for _, tokens, _, _ in suite):
+        raise ValueError("task exceeds token capacity")
+    pending = deque(suite)
+    charges = deque()
+    in_flight = []
+    starts = []
+    scores = {}
+    now = 0
+
+    while pending or in_flight:
+        while charges and charges[0][0] <= now - 60:
+            charges.popleft()
+        while in_flight and in_flight[0][0] <= now:
+            _, case_id, score = heappop(in_flight)
+            scores[case_id] = score
+
+        while pending and len(in_flight) < 2 and len(charges) < 2:
+            case_id, tokens, expected, prediction = pending[0]
+            if sum(cost for _, cost in charges) + tokens > 7:
+                break
+            pending.popleft()
+            charges.append((now, tokens))
+            starts.append((case_id, now))
+            heappush(in_flight, (now + durations[case_id], case_id,
+                                 int(expected == prediction)))
+
+        events = [in_flight[0][0]] if in_flight else []
+        if pending and charges:
+            events.append(charges[0][0] + 60)
+        if events:
+            now = min(events)
+
+    return starts, scores
+
+
+def publish(store, run_id, suite, scores):
+    expected_ids = {case_id for case_id, *_ in suite}
+    if scores.keys() != expected_ids:
+        raise ValueError("incomplete result set")
+    report = encode({
+        "suite": digest(encode(suite)),
+        "model": "toy-model-v1",
+        "scorer": "exact-match-v1",
+        "scores": scores,
+        "correct": sum(scores.values()),
+        "total": len(suite),
+    })
+    committed = store.setdefault(run_id, report)
+    if committed != report:
+        raise ValueError("conflicting publication")
+    return digest(committed)
+
+
+suite = (("a", 4, "yes", "yes"), ("b", 3, "no", "yes"),
+         ("c", 4, "no", "no"))
+starts, scores = evaluate(suite, {"a": 5, "b": 2, "c": 1})
+other_starts, other_scores = evaluate(suite, {"a": 2, "b": 5, "c": 1})
+assert starts == other_starts == [("a", 0), ("b", 0), ("c", 60)]
+assert list(scores) == ["b", "a", "c"]
+assert list(other_scores) == ["a", "b", "c"]
+assert scores == {"a": 1, "b": 0, "c": 1}
+
+fast = {"a": 1, "b": 1, "c": 1}
+token_limited = (suite[0], ("b", 4, "no", "yes"), suite[2])
+assert evaluate(token_limited, fast)[0] == [("a", 0), ("b", 60), ("c", 120)]
+request_limited = tuple((case, 1, expected, prediction)
+                        for case, _, expected, prediction in suite)
+assert evaluate(request_limited, fast)[0] == starts
+assert evaluate(suite, {"a": 70, "b": 80, "c": 1})[0][-1] == ("c", 70)
+
+store = {}
+try:
+    publish(store, "run-1", suite, {"a": 1})
+except ValueError as error:
+    assert str(error) == "incomplete result set"
+else:
+    raise AssertionError("partial report accepted")
+assert not store
+
+report_digest = publish(store, "run-1", suite, scores)
+assert publish(store, "run-1", suite, other_scores) == report_digest
+try:
+    publish(store, "run-1", suite, dict(scores, b=1))
+except ValueError as error:
+    assert str(error) == "conflicting publication"
+else:
+    raise AssertionError("report overwritten")
+assert digest(store["run-1"]) == report_digest
+print("Quota, completion order, and publication checks passed.")`} />
+
+## Trade-offs and pitfalls
+
+| Decision | Benefit | Cost or failure mode |
+| --- | --- | --- |
+| One authoritative ledger per provider scope | Admission remains correct across workers and retries | A hot scope can bottleneck. Shard by independent scope or explicitly allocate bounded sub-budgets. |
+| Reserve the maximum billable tokens before dispatch | Each authorized call fits the known budget | Overestimates leave capacity idle. Improve token bounds or use smaller enforced output caps. |
+| Fine-grained case tasks | Cheap retries and better tail latency | More queue and ledger traffic. Batch queue operations while charging for each actual provider request. |
+| Retain raw results and immutable dependencies | Reviewers can audit scoring and reaggregate the report | More storage and stricter controls for sensitive inputs and outputs. Set retention and access policy before admitting a suite. |
+
+Monitor age of the oldest runnable task separately from quota wait. A growing runnable backlog with idle permits points to scheduler or worker capacity. Persistent throttling with apparent headroom calls for checking external traffic, limiter scope, and the provider's accounting model.
+
+## Practice prompt
+
+Two tenants share 600 requests/minute and 300,000 tokens/minute. Tenant A has 900-token requests and tenant B has 3,000-token requests. They should each receive half the token capacity when both are backlogged. Estimate their sustained call rates and describe the admission transaction. Then trace an A task whose first worker times out after sending, a retry that records a score, and a publisher that loses its acknowledgment after committing. Specify which identifiers, reservations, and artifacts survive each failure.
+
+## Quiz
+
+<Quiz id="sd-m26-model-evaluation-platform" tags={["evaluation", "rate-limiting"]} questions={[
+  {type: "mcq", q: "A worker finishes while its request charge is still inside the rate window. What can the scheduler reclaim?", options: ["Only the in-flight slot", "The in-flight slot and the request charge", "All quota reserved for the run"], answer: 0, explain: "Concurrency measures outstanding work. The request still counts in its rate window."},
+  {type: "mcq", q: "A worker reports a result after a newer attempt has claimed its task. Which check protects the accepted result?", options: ["Compare completion timestamps", "Condition the result update on the current attempt epoch", "Trust queue delivery order"], answer: 1, explain: "The older worker's epoch fails the condition even if its response arrives first."},
+  {type: "mcq", q: "Which inputs allow a reviewer to reproduce the published metric bytes?", options: ["The suite name and latest model", "The run ID and a seed alone", "The committed score artifacts and pinned aggregation rules"], answer: 2, explain: "Stable ordering and serialization over captured artifacts make report replay independent of fresh inference."},
+]} />
