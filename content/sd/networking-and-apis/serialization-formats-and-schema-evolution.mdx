@@ -1,0 +1,186 @@
+---
+title: "Serialization Formats: JSON, Protocol Buffers and Schema Evolution"
+track: sd
+module: networking-and-apis
+order: 7
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/networking-and-apis/api-styles-rest-graphql-grpc"]
+tags: [serialization, protobuf, json, schema-evolution, varint]
+type: lesson
+furtherReading:
+  - title: "Protocol Buffers documentation: Encoding"
+    url: https://protobuf.dev/programming-guides/encoding/
+  - title: "Apache Avro specification"
+    url: https://avro.apache.org/docs/current/specification/
+---
+
+## Intuition
+
+Two programs can only exchange data as bytes. **Serialization** turns an in-memory record into bytes, and deserialization turns it back. The choice of format affects four things: how big the messages are, how fast they are to produce and read, whether people can read them, and how safely the format can change over time.
+
+## Text formats and binary formats
+
+- **JSON:** text, self-describing, readable in a terminal, supported everywhere. Every message repeats its field names, and numbers are written as digits.
+- **Protocol Buffers and similar binary formats:** a schema lists the fields, each with a **number**. A message stores the number, not the name, and packs integers into as few bytes as it can. Messages are small and quick to parse, but unreadable without the schema.
+- **Avro:** the schema travels with the file or is looked up from a registry, so records carry no field tags at all.
+
+## How a binary encoding works
+
+A protocol buffer message is a sequence of fields. Each field is a **tag** followed by a value.
+
+- The tag holds the field number and a **wire type**, such as "a variable-length integer" or "length-prefixed bytes".
+- A **varint** uses seven bits of each byte for data and the top bit to say whether more bytes follow. The number 300 takes two bytes, and any number below 128 takes one.
+- Negative numbers would need ten bytes in two's complement. **Zigzag encoding** maps small negative and positive numbers to small unsigned ones: 0, −1, 1, −2 become 0, 1, 2, 3.
+- Strings are written as a length, then the bytes.
+
+## Evolving a schema
+
+Services are deployed one at a time, so old and new versions exchange messages. Binary formats with field numbers make this safe if you follow rules:
+
+- **Adding a field** with a new number is safe. Old readers meet an unknown tag, use its wire type to skip over the value, and carry on.
+- **Removing a field:** stop using it, and never reuse its number for something else.
+- **Changing a type** or reusing a number breaks readers silently, so avoid it.
+- Give new fields a sensible default for old writers who leave them out.
+
+With JSON the same rules apply by name: adding an optional field is safe, renaming or retyping one is not.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  A[Record in memory] --> B[Encode with schema v2]
+  B --> C[Bytes on the wire]
+  C --> D[Old reader on schema v1]
+  D --> E[Known fields kept, unknown tag skipped]`} caption="An unknown field number is skipped, not rejected" />
+
+## Build one
+
+The demo writes a small binary encoder with varints, zigzag, and length-prefixed strings. It round-trips 1000 random records, compares sizes with compact JSON, and shows an old reader decoding a message from a newer writer that added a field, and the reverse.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import json
+import random
+
+def varint(n):
+    out = bytearray()
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+def read_varint(data, pos):
+    shift = result = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return result, pos
+        shift += 7
+
+def zigzag(n):
+    return (n << 1) ^ (n >> 63)
+
+def unzigzag(n):
+    return (n >> 1) ^ -(n & 1)
+
+# a field is a tag (field number and wire type) followed by its value; wire type 0 is a varint, 2 is length-prefixed bytes
+def encode(record, fields):
+    out = bytearray()
+    for number, name, kind in fields:
+        if name not in record:
+            continue
+        value = record[name]
+        if kind == "int":
+            out += varint(number << 3 | 0) + varint(zigzag(value))
+        elif kind == "bool":
+            out += varint(number << 3 | 0) + varint(int(value))
+        else:
+            raw = value.encode()
+            out += varint(number << 3 | 2) + varint(len(raw)) + raw
+    return bytes(out)
+
+def decode(data, fields):
+    known = {number: (name, kind) for number, name, kind in fields}
+    record, pos = {}, 0
+    while pos < len(data):
+        tag, pos = read_varint(data, pos)
+        number, wire = tag >> 3, tag & 7
+        if wire == 0:
+            value, pos = read_varint(data, pos)
+        else:
+            size, pos = read_varint(data, pos)
+            value, pos = data[pos:pos + size], pos + size
+        if number not in known:
+            continue                               # an unknown field is skipped, not an error
+        name, kind = known[number]
+        record[name] = unzigzag(value) if kind == "int" else bool(value) if kind == "bool" else value.decode()
+    return record
+
+V1 = [(1, "id", "int"), (2, "score", "int"), (3, "active", "bool"), (4, "name", "str")]
+V2 = V1 + [(5, "country", "str")]                    # a later version adds a field
+
+rng = random.Random(2)
+for _ in range(1000):
+    record = {"id": rng.randint(-10 ** 9, 10 ** 9), "score": rng.randint(0, 500), "active": rng.random() < 0.5, "name": "user" + str(rng.randint(0, 999))}
+    assert decode(encode(record, V1), V1) == record
+
+sample = {"id": 42, "score": 17, "active": True, "name": "ada"}
+as_json = json.dumps(sample, separators=(",", ":")).encode()
+as_binary = encode(sample, V1)
+print("JSON:", len(as_json), "bytes   binary:", len(as_binary), "bytes", as_binary.hex())
+
+big = {"id": 3_000_000_000, "score": 500, "active": False, "name": "ada"}
+print("larger numbers: JSON", len(json.dumps(big, separators=(",", ":"))), "bytes  binary", len(encode(big, V1)), "bytes")
+
+# a new writer adds a field; an old reader still works
+newer = encode({**sample, "country": "UK"}, V2)
+print("old reader on new data:", decode(newer, V1))
+print("new reader on old data:", decode(as_binary, V2))
+assert decode(newer, V1) == sample
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a wire format" rows={[
+  { option: "JSON", pros: "Readable, universal, easy to debug", cons: "Larger and slower; no built-in schema", chooseWhen: "Public web APIs and low-volume integrations" },
+  { option: "Protocol Buffers", pros: "Compact, fast, clear evolution rules", cons: "Needs generated code and the schema file", chooseWhen: "Internal service calls and mobile clients" },
+  { option: "Avro with a schema registry", pros: "Very compact files; strong compatibility checks", cons: "Needs a registry and the writer schema at read time", chooseWhen: "Event streams and data pipelines" },
+  { option: "Columnar files such as Parquet", pros: "Great compression and fast column scans", cons: "Not for single-record messages", chooseWhen: "Analytical storage" }
+]} />
+
+## Pitfalls
+
+- Reusing or renumbering field numbers.
+- Treating a missing number as zero when zero means something. Distinguish absent from default where it matters.
+- Using floating point for money in any format. Use integers of the smallest unit or a decimal type.
+- Logging only binary messages. Provide a way to print them in readable form.
+- Trusting sizes read from the input. Limit the maximum message and string length.
+- Comparing formats on tiny messages only. Compression and batching change the picture.
+
+## What would you choose and why?
+
+A mobile app on slow networks talks to a backend, and the same events are also stored for analytics. Which format would you use for the app calls, for the event stream and for the stored files, and how will you roll out a new field without breaking old app versions?
+
+<ConceptWalkthrough title="Read a field from its tag" nodes={[
+  {"id":"rec","label":"Record","x":20,"y":50},
+  {"id":"bytes","label":"Bytes","x":50,"y":50},
+  {"id":"reader","label":"Reader","x":80,"y":50},
+]} edges={[
+  {"from":"rec","to":"bytes"},
+  {"from":"bytes","to":"reader"},
+]} frames={[
+  {"title":"Write a tag and a value","note":"The id field is number 1 with a varint value. The tag byte is 08, and 42 zigzags to 84, which is hex 54.","active":["rec","bytes"],"values":{"rec":"id 42","bytes":"08 54","reader":"-"}},
+  {"title":"Pack small numbers tightly","note":"A value below 128 takes one byte, so the whole record of four fields is eleven bytes instead of forty-seven in JSON.","active":["bytes"],"values":{"rec":"4 fields","bytes":"11 bytes","reader":"-"}},
+  {"title":"Skip an unknown field","note":"A newer writer adds field 5. The old reader sees the tag, uses the wire type to jump over the value and keeps everything it knows.","active":["bytes","reader"],"values":{"rec":"field 5","bytes":"tag 5","reader":"skips"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m02-serialization-formats" tags={["serialization", "protobuf"]} questions={[
+  { type: "mcq", q: "How does an old reader handle a field number it does not know?", options: ["It skips the value using the wire type", "It rejects the message", "It guesses the type"], answer: 0, explain: "The wire type tells the reader how many bytes to skip." },
+  { type: "predict", q: "How many bytes does a varint need for the number 300?", options: ["1", "2", "4"], answer: 1, explain: "Seven bits per byte, and 300 needs nine bits." },
+  { type: "mcq", q: "Why use zigzag encoding?", options: ["Small negative numbers become small unsigned numbers", "It encrypts the value", "It sorts the fields"], answer: 0, explain: "Without it, negative numbers take the maximum number of bytes." },
+  { type: "mcq", q: "Which change is unsafe in a binary schema?", options: ["Adding a field with a new number", "Reusing a removed field number with a new meaning", "Stopping using a field"], answer: 1, explain: "Old data would then be read as the wrong thing." }
+]} />

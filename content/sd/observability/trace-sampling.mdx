@@ -1,0 +1,129 @@
+---
+title: "Trace Sampling: Head-Based and Tail-Based"
+track: sd
+module: observability
+order: 5
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/observability/logs-metrics-and-traces"]
+tags: [tracing, sampling, observability, cost, tail-latency]
+type: lesson
+furtherReading:
+  - title: "OpenTelemetry documentation: Sampling"
+    url: https://opentelemetry.io/docs/concepts/sampling/
+  - title: "Google Dapper: a large-scale distributed systems tracing infrastructure"
+    url: https://research.google/pubs/dapper-a-large-scale-distributed-systems-tracing-infrastructure/
+---
+
+## Intuition
+
+A trace records the path of one request through many services. At a busy company that is millions of traces per minute, far too many to store. So you **sample**: keep some and throw the rest away. The hard part is that the traces you most want are rare: the failures and the slowest requests. A careless sampling rule keeps the boring ones and loses the ones you need.
+
+## Head-based sampling
+
+The decision is made **at the start** of the request, usually by a random draw, and passed along to every service so that all of them keep or drop the same trace.
+
+- It is cheap and simple: no buffering, and the decision is made once.
+- It is blind. At that moment nobody knows whether the request will fail or be slow. Keeping one percent of traces captures about one percent of the errors.
+
+## Tail-based sampling
+
+The decision is made **after the trace is complete**. A collector gathers all the spans of a trace, then applies rules: keep every trace with an error, keep every trace slower than a threshold, and keep a small random share of the rest as a baseline.
+
+- It keeps what is interesting: nearly every error and slow request.
+- It costs more. Spans must be held in memory until the trace ends, all the spans of one trace must reach the same collector, and a trace that never ends needs a timeout.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  S[Services emit spans] --> G[Collector groups spans by trace id]
+  G --> W[Wait until the trace is complete or times out]
+  W --> R{Error or slow?}
+  R -->|yes| K[Keep]
+  R -->|no| B[Keep a small random share]
+  B --> K
+  R -.->|rest| D[Drop]`} caption="Tail sampling decides after it has seen the whole trace" />
+
+## Measure what each keeps
+
+The demo creates 100,000 traces, one percent with errors and about two percent slow. It compares head sampling at 1 and at 10 percent with a tail rule that keeps all errors, all slow traces and one percent of the others. It also estimates the memory held while waiting.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+rng = random.Random(11)
+TRACES = 100000
+traces = []
+for i in range(TRACES):
+    failed = rng.random() < 0.01
+    slow = (not failed) and rng.random() < 0.02
+    traces.append({"id": i, "error": failed, "slow": slow})
+
+def head_sampling(rate):
+    # the decision is made when the request starts, before anyone knows how it will end
+    return [t for t in traces if rng.random() < rate]
+
+def tail_sampling(rate):
+    # buffer the whole trace, then keep it if it was interesting, plus a small share of the rest
+    return [t for t in traces if t["error"] or t["slow"] or rng.random() < rate]
+
+errors = sum(t["error"] for t in traces)
+slow = sum(t["slow"] for t in traces)
+print("traces:", TRACES, " with errors:", errors, " slow:", slow)
+print("strategy            kept   errors captured   slow captured")
+for name, kept in (("head 1 percent", head_sampling(0.01)),
+                   ("head 10 percent", head_sampling(0.10)),
+                   ("tail, 1 percent plus all interesting", tail_sampling(0.01))):
+    e = sum(t["error"] for t in kept)
+    s = sum(t["slow"] for t in kept)
+    print(f"{name:38} {len(kept):6} {e:6} of {errors}   {s:5} of {slow}")
+
+# the price of tail sampling: every span must be held until the trace ends
+spans_per_trace, seconds_to_finish, rate = 40, 30, 2000
+print("spans buffered while waiting for traces to finish:", spans_per_trace * seconds_to_finish * rate)
+`} />
+
+## Keeping the numbers honest
+
+Sampled traces are **not** a fair picture of traffic. If you keep every error but only one percent of the rest, you cannot compute the error rate from traces. Use **metrics** for rates, which count every request, and use traces to explain individual cases. If you need to estimate totals from samples, record the sampling rate on each kept trace and weight by it.
+
+## Trade-offs
+
+<TradeOffs caption="Sampling strategies" rows={[
+  { option: "Keep everything", pros: "Complete; nothing to explain away", cons: "Storage and processing cost grows with traffic", chooseWhen: "Low traffic or a short retention window" },
+  { option: "Head-based random", pros: "Cheap; consistent across services", cons: "Misses rare errors and slow requests", chooseWhen: "A first setup, or very high volume with metrics covering errors" },
+  { option: "Tail-based rules", pros: "Keeps the failures and the slow ones", cons: "Needs buffering and routing by trace id", chooseWhen: "Debugging rare problems matters more than the extra infrastructure" },
+  { option: "Per-endpoint rates", pros: "Rare endpoints keep more detail", cons: "More configuration to maintain", chooseWhen: "A few critical, low-volume paths among noisy ones" }
+]} />
+
+## Pitfalls
+
+- Sampling decisions that differ between services, giving traces with missing pieces.
+- Computing error rates from sampled traces.
+- Tail sampling with collectors that do not see all the spans of a trace. Route by trace id.
+- No limit on buffered spans. A traffic spike or a stuck trace can exhaust memory; set timeouts and caps.
+- Dropping traces before they are linked to logs and metrics, so an alert cannot lead you to an example.
+- Putting personal data in span attributes. Samples are stored for longer than you expect.
+
+## What would you choose and why?
+
+A checkout service handles 20,000 requests per second. Errors are 0.05 percent, and you must be able to find an example of any error from the last week. Would you use head or tail sampling, how much memory would the collector need for traces that take up to 30 seconds, and what would you rely on for error rates?
+
+<ConceptWalkthrough title="Decide at the start or at the end" nodes={[
+  {"id":"req","label":"Request","x":20,"y":50},
+  {"id":"decide","label":"Decide","x":50,"y":50},
+  {"id":"store","label":"Store","x":80,"y":50},
+]} edges={[
+  {"from":"req","to":"decide"},
+  {"from":"decide","to":"store"},
+]} frames={[
+  {"title":"Head: choose up front","note":"A coin flip at the start keeps one request in a hundred. The request has not run yet, so it might later turn out to fail, and that is not known.","active":["req","decide"],"values":{"req":"unknown","decide":"coin flip","store":"1 in 100"}},
+  {"title":"Tail: wait for the result","note":"The collector holds every span until the trace is complete. Memory is the price, and it grows with traffic and trace duration.","active":["req","decide"],"values":{"req":"finished","decide":"waiting","store":"empty"}},
+  {"title":"Keep the interesting ones","note":"Errors and slow traces are all kept, plus a small random share of normal ones. The stored set is small but nearly every failure is in it.","active":["decide","store"],"values":{"req":"finished","decide":"rules","store":"all errors"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m16-trace-sampling" tags={["tracing", "sampling"]} questions={[
+  { type: "mcq", q: "Why does head-based sampling at 1 percent miss most errors?", options: ["It chooses before the outcome is known", "It drops all errors", "It only samples successful requests"], answer: 0, explain: "The random choice is independent of whether the request will fail." },
+  { type: "mcq", q: "What is the main cost of tail-based sampling?", options: ["Spans must be buffered until the trace ends", "Traces are shorter", "It cannot keep errors"], answer: 0, explain: "The collector must hold and group spans before deciding." },
+  { type: "mcq", q: "Where should you read the error rate from?", options: ["Metrics that count every request", "The kept error traces", "A random page of traces"], answer: 0, explain: "Sampling skews traces toward errors, so ratios computed from them are wrong." },
+  { type: "mcq", q: "How should a tail-sampling collector receive spans?", options: ["All spans of one trace go to the same collector", "Each span goes to a random collector", "Only the first span is sent"], answer: 0, explain: "A collector can decide only if it sees the whole trace." }
+]} />

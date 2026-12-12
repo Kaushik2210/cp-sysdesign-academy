@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("402");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("405");
   });
 });
 
@@ -1665,6 +1665,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/microservice-patterns/service-discovery-and-health-checks/", [
       ["From a crash to the last failed request", "Clients refresh"],
+    ], true],
+    ["/sd/networking-and-apis/pagination-offset-vs-keyset/", [
+      ["Compare offset and keyset when a post arrives","Read the second page"],
+    ], true],
+    ["/sd/networking-and-apis/serialization-formats-and-schema-evolution/", [
+      ["Read a field from its tag","Skip an unknown field"],
+    ], true],
+    ["/sd/observability/trace-sampling/", [
+      ["Decide at the start or at the end","Keep the interesting ones"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

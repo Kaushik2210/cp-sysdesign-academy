@@ -1,0 +1,147 @@
+---
+title: "Pagination: Offset Against Keyset Cursors"
+track: sd
+module: networking-and-apis
+order: 6
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/networking-and-apis/cdn-and-api-design"]
+tags: [api-design, pagination, cursor, keyset, databases]
+type: lesson
+furtherReading:
+  - title: "Use The Index, Luke: Fetching the next page"
+    url: https://use-the-index-luke.com/sql/partial-results/fetch-next-page
+  - title: "Slack API documentation: Pagination"
+    url: https://api.slack.com/docs/pagination
+---
+
+## Intuition
+
+A list endpoint cannot return a million rows at once, so it returns a **page** and a way to ask for the next one. There are two common ways to say "next".
+
+- **Offset pagination:** the client asks for page 3, or offset 40 and limit 20. Simple and easy to jump around in.
+- **Keyset pagination**, also called cursor pagination: the client sends the key of the **last item it saw**, and the server returns the items after it.
+
+They behave very differently when the data changes, and when the list is long.
+
+## Two problems with offset
+
+**Drift.** Offset counts rows from the top. If a new item is added at the top between two requests, every item moves down one place. The last item of page 1 appears again at the start of page 2. If an item is deleted, one is skipped instead. A feed with constant new posts shows this all the time.
+
+**Cost.** To return rows 200,000 to 200,020 the database still has to walk past the first 200,000. The work grows with the offset, so deep pages get slower and slower, and they can be used to overload the service.
+
+## How keyset works
+
+Order by a column that is unique and indexed, such as an id or a timestamp with a tie-breaker. The query becomes "where the key is below the last key seen, order by key, limit 20". With an index, the database jumps straight to the right place, so every page costs the same. Because the cursor names an item rather than a position, new items at the top change nothing.
+
+The cursor is usually returned as an **opaque token**, so the server may change what is inside it. If you sort by several columns, the cursor must carry all of them.
+
+<Diagram kind="mermaid" code={`sequenceDiagram
+  participant C as Client
+  participant S as Server
+  C->>S: list, limit 10
+  S-->>C: 10 items and cursor for the last one
+  Note over S: new items arrive at the top
+  C->>S: list, limit 10, after the cursor
+  S-->>C: the next 10 older items, no repeats`} caption="The cursor names an item, so the list can change underneath it" />
+
+## See the drift
+
+The demo reads a feed in six pages of ten, while one to four new posts arrive between requests. It counts repeated items for both styles, then prints how many rows the database reads for deep pages.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Feed:
+    # items are kept newest first; ids only ever increase
+    def __init__(self, count):
+        self.next_id = count
+        self.items = list(range(count - 1, -1, -1))
+        self.rows_read = 0
+
+    def add_new(self, how_many):
+        for _ in range(how_many):
+            self.items.insert(0, self.next_id)
+            self.next_id += 1
+
+    def page_by_offset(self, offset, limit):
+        self.rows_read += offset + limit            # the database must walk past the skipped rows
+        return self.items[offset:offset + limit]
+
+    def page_by_keyset(self, before_id, limit):
+        # an index on id lets the database jump straight to the first id below the cursor
+        rows = [i for i in self.items if before_id is None or i < before_id][:limit]
+        self.rows_read += len(rows)
+        return rows
+
+def read_everything(style, seed):
+    rng = random.Random(seed)
+    feed = Feed(60)
+    start_ids = set(feed.items)                     # what existed when the reader opened the feed
+    seen, order = [], []
+    offset, cursor = 0, None
+    for _ in range(6):
+        page = feed.page_by_offset(offset, 10) if style == "offset" else feed.page_by_keyset(cursor, 10)
+        order += page
+        seen += page
+        offset += 10
+        cursor = page[-1] if page else cursor
+        feed.add_new(rng.randint(1, 4))             # new posts arrive while the reader is scrolling
+    duplicates = len(order) - len(set(order))
+    return duplicates, len(order), feed.rows_read
+
+for style in ("offset", "keyset"):
+    duplicates, shown, read = read_everything(style, 3)
+    print(f"{style:7} items shown: {shown}  repeated items: {duplicates}")
+
+# cost of going deep into a table of one million rows
+for page_number in (1, 100, 10000):
+    offset_rows = (page_number - 1) * 20 + 20
+    print("page", page_number, "rows read: offset", offset_rows, " keyset 20")
+
+assert read_everything("offset", 3)[0] > 0
+assert read_everything("keyset", 3)[0] == 0
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a pagination style" rows={[
+  { option: "Offset and limit", pros: "Simple; jump to any page; shows a total page count", cons: "Repeats or skips items when data changes; slow for deep pages", chooseWhen: "Small, stable tables and admin screens" },
+  { option: "Keyset cursor", pros: "Stable under inserts; constant cost per page", cons: "No jump to page N; needs a unique indexed order", chooseWhen: "Feeds, logs, large collections and public APIs" },
+  { option: "Snapshot token", pros: "A consistent view of one moment", cons: "The server must keep the snapshot alive", chooseWhen: "Exports and reports that must not change mid-read" },
+  { option: "Time-bound window", pros: "Easy to cache and to explain", cons: "Uneven page sizes", chooseWhen: "Event streams and activity logs" }
+]} />
+
+## Pitfalls
+
+- Sorting by a column that is not unique, such as a creation time. Items with the same value are skipped or repeated at a page boundary. Add the id as a tie-breaker.
+- Putting a count of all rows in every response. Counting a huge table can cost more than the page.
+- Letting clients choose any page size. Cap it.
+- Changing the sort order while a client holds a cursor. Reject mismatched cursors.
+- Exposing raw database ids or internal details in the cursor. Make it opaque and, if needed, signed.
+- Using offset for an API that deep-scrapers can call, such as a public list of every record.
+
+## What would you choose and why?
+
+A support tool lists tickets, newest first, and agents keep it open all day while new tickets arrive. It also needs a screen that lets managers jump to page 50 of closed tickets. Which style would you use for each screen, and how would you handle a cursor pointing to a deleted ticket?
+
+<ConceptWalkthrough title="Compare offset and keyset when a post arrives" nodes={[
+  {"id":"reader","label":"Reader","x":22,"y":50},
+  {"id":"offset","label":"Offset","x":62,"y":22},
+  {"id":"key","label":"Keyset","x":62,"y":78},
+]} edges={[
+  {"from":"reader","to":"offset"},
+  {"from":"reader","to":"key"},
+]} frames={[
+  {"title":"Read the first page","note":"The reader sees items 1 to 10. Offset remembers position 10. Keyset remembers the id of the tenth item.","active":["reader","offset","key"],"values":{"reader":"page 1","offset":"at 10","key":"id 51"}},
+  {"title":"A new post arrives","note":"One new item appears at the top. Every old item moves down one position, but no item changes its id.","active":["offset","key"],"values":{"reader":"page 1","offset":"shifted","key":"same id"}},
+  {"title":"Read the second page","note":"Offset asks for position 11 and gets the old tenth item again. Keyset asks for items older than id 51 and gets the right next ten.","active":["reader","offset","key"],"values":{"reader":"page 2","offset":"repeat","key":"correct"}},
+]} />
+
+## Quiz
+
+<Quiz id="sd-m02-pagination" tags={["api-design", "pagination"]} questions={[
+  { type: "mcq", q: "A new item is added at the top between page 1 and page 2. What happens with offset pagination?", options: ["An item is shown twice", "Nothing changes", "The request fails"], answer: 0, explain: "Positions shift down by one, so the last item of page 1 becomes the first of page 2." },
+  { type: "mcq", q: "Why is deep offset pagination slow?", options: ["The database must pass over every skipped row", "Pages are larger", "It cannot use caching"], answer: 0, explain: "Cost grows with the offset." },
+  { type: "mcq", q: "Which column makes a safe keyset sort on its own?", options: ["A unique indexed id", "A creation time that can repeat", "A status field"], answer: 0, explain: "The ordering must be unique, or tied items need a tie-breaker." },
+  { type: "mcq", q: "What can a keyset API not easily do?", options: ["Jump straight to page 50", "Stay stable under inserts", "Run in constant time per page"], answer: 0, explain: "A cursor names an item, not a page number." }
+]} />
