@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("390");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("393");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 202 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 205 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1629,6 +1629,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/ai-systems/designing-multimodal-systems/", [
       ["Shrink until the detail you need is still there", "Fit to the task"],
+    ], true],
+    ["/cp/game-theory-and-counting/lagrange-interpolation/", [
+      ["Rebuild the value at 4 from three samples", "Add the contributions"],
+    ], true],
+    ["/cp/game-theory-and-counting/stirling-and-partition-numbers/", [
+      ["Place the last item", "It joins a group"],
+    ], true],
+    ["/cp/computational-geometry/half-plane-intersection/", [
+      ["Keep a queue of active boundaries", "Close the loop"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

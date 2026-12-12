@@ -1,0 +1,194 @@
+---
+title: "Half-Plane Intersection"
+track: cp
+module: computational-geometry
+order: 11
+difficulty: hard
+estMinutes: 45
+prerequisites: ["cp/computational-geometry/orientation-and-segments", "cp/computational-geometry/monotone-chain-convex-hull"]
+tags: [geometry, half-plane, convex-polygon, deque, sorting-by-angle]
+type: lesson
+furtherReading:
+  - title: "cp-algorithms: Half-plane intersection, S and I Algorithm in O(N log N)"
+    url: https://cp-algorithms.com/geometry/halfplane-intersection.html
+  - title: "Wikipedia: Half-space (geometry)"
+    url: https://en.wikipedia.org/wiki/Half-space_(geometry)
+---
+
+## Intuition
+
+A line cuts the plane into two sides. A **half-plane** is one side of the line. Each inequality `a*x + b*y <= c` describes one. If you have many such inequalities, the points that satisfy all of them form a **convex region**, the intersection of the half-planes. It may be a polygon, unbounded, a single point, or empty.
+
+Typical uses: is there any point that satisfies all these linear constraints, what is the area of the feasible region, which cut-offs matter, and where can a guard stand so that it sees a wall on the correct side.
+
+## The algorithm
+
+Cutting a polygon by each half-plane in turn works, but costs O(n²). The faster method sorts and keeps a double-ended queue.
+
+1. Add four half-planes for a large bounding box. This makes the answer bounded and the algorithm simpler.
+2. **Sort** the half-planes by the angle of their boundary direction. When two have the same direction, keep only the tighter one.
+3. Walk through them in order, keeping a **deque** of half-planes whose boundary lines form the current region, plus the intersection points of neighbours.
+4. Before adding a new half-plane, pop from the **back** while the last intersection point is outside the new half-plane. Then pop from the **front** while the first intersection point is outside it.
+5. Push the new one. If it is parallel to the one before it but points the opposite way and nothing remains between them, the intersection is empty.
+6. At the end, pop from the back while the last point is outside the front half-plane. If fewer than three half-planes remain, the region is empty or degenerate.
+
+Each half-plane is pushed once and popped at most once, so after sorting the work is linear. The total is O(n log n).
+
+## Exact arithmetic
+
+Boundary lines are given by integers. The intersection of two lines has rational coordinates. Floating point can misjudge a point that lies exactly on a line, which is the very case that decides between a degenerate and a non-empty region. The demo uses Python fractions. In C++ use long double with a small tolerance, or keep the points as exact fractions when the inputs are small.
+
+## Example
+
+Take x at least 0, y at least 0 and x + y at most 4. Add a bounding box. The result is the triangle with corners (0, 0), (4, 0) and (0, 4), with area 8. Adding x + y at least 5 makes the constraints impossible, and the algorithm returns an empty region.
+
+<ConceptWalkthrough
+  title="Keep a queue of active boundaries"
+  nodes={[
+    {id: "sorted", label: "sorted by angle", x: 20, y: 28},
+    {id: "deque", label: "deque", x: 52, y: 62},
+    {id: "region", label: "region", x: 82, y: 28},
+  ]}
+  edges={[
+    {from: "sorted", to: "deque"},
+    {from: "deque", to: "region"},
+  ]}
+  frames={[
+    {title: "Sort the half-planes", note: "Order by the direction of each boundary line. Parallel ones are merged by keeping the tighter limit.", active: ["sorted"], values: {sorted: "by angle", deque: "empty", region: "?"}},
+    {title: "Add one at a time", note: "A new half-plane may cut off the newest corner at the back or the oldest at the front. Pop those boundaries first, then push the new one.", active: ["sorted", "deque"], values: {sorted: "next", deque: "pop, push", region: "growing"}},
+    {title: "Close the loop", note: "After the last one, clean the back against the front boundary. Three or more boundaries remaining give a polygon.", active: ["deque", "region"], values: {sorted: "done", deque: ">= 3 left", region: "polygon"}},
+  ]}
+/>
+
+## Check it against polygon clipping
+
+The demo implements the sorted-deque algorithm and, separately, the slower method of cutting a big square by each half-plane in turn. For 400 random sets of up to eight half-planes, it compares the areas exactly. About three quarters of those regions are non-empty, so both empty and non-empty results are tested.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from fractions import Fraction as F
+import math
+import random
+
+# a half-plane is (a, b, c) meaning a*x + b*y <= c  (a, b integers, not both zero)
+
+def intersect(h1, h2):
+    a1, b1, c1 = h1
+    a2, b2, c2 = h2
+    det = a1 * b2 - a2 * b1
+    return (F(c1 * b2 - c2 * b1, det), F(a1 * c2 - a2 * c1, det))
+
+def cross(ax, ay, bx, by):
+    return ax * by - ay * bx
+
+def outside(h, point):
+    a, b, c = h
+    return a * point[0] + b * point[1] > c
+
+def half_plane_intersection(planes):
+    planes = sorted(planes, key=lambda h: math.atan2(-h[0], h[1]))
+    cleaned = []
+    for h in planes:
+        if cleaned:
+            a, b, c = cleaned[-1]
+            # same direction: keep the tighter one
+            if cross(b, -a, h[1], -h[0]) == 0 and b * h[1] + a * h[0] > 0:
+                if h[2] * (abs(a) + abs(b)) < c * (abs(h[0]) + abs(h[1])):
+                    cleaned[-1] = h
+                continue
+        cleaned.append(h)
+    dq = []
+    pts = []
+    for h in cleaned:
+        while len(pts) > 0 and outside(h, pts[-1]):
+            dq.pop()
+            pts.pop()
+        while len(pts) > 0 and len(dq) > 1 and outside(h, pts[0]):
+            dq.pop(0)
+            pts.pop(0)
+        if dq:
+            a, b, _ = dq[-1]
+            if cross(b, -a, h[1], -h[0]) <= 0:
+                return []
+            pts.append(intersect(dq[-1], h))
+        dq.append(h)
+    while len(pts) > 0 and outside(dq[0], pts[-1]):
+        dq.pop()
+        pts.pop()
+    if len(dq) < 3:
+        return []
+    pts.append(intersect(dq[-1], dq[0]))
+    return pts
+
+def area(poly):
+    total = F(0)
+    for i in range(len(poly)):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % len(poly)]
+        total += x1 * y2 - x2 * y1
+    return abs(total) / 2
+
+def clip(poly, h):
+    # Sutherland-Hodgman: cut a convex polygon by one half-plane
+    a, b, c = h
+    out = []
+    for i in range(len(poly)):
+        p, q = poly[i], poly[(i + 1) % len(poly)]
+        sp = a * p[0] + b * p[1] - c
+        sq = a * q[0] + b * q[1] - c
+        if sp <= 0:
+            out.append(p)
+        if (sp < 0 and sq > 0) or (sp > 0 and sq < 0):
+            t = sp / (sp - sq)
+            out.append((p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])))
+    return out
+
+BOX = [(1, 0, 100), (-1, 0, 100), (0, 1, 100), (0, -1, 100)]
+
+def by_clipping(planes):
+    poly = [(F(-100), F(-100)), (F(100), F(-100)), (F(100), F(100)), (F(-100), F(100))]
+    for h in planes:
+        poly = clip(poly, h)
+        if len(poly) < 3:
+            return F(0)
+    return area(poly)
+
+triangle = [(-1, 0, 0), (0, -1, 0), (1, 1, 4)] + BOX
+print("triangle area:", area(half_plane_intersection(triangle)))
+print("empty case:", half_plane_intersection([(1, 0, 0), (-1, 0, -1)] + BOX))
+
+random.seed(5)
+checked = nonempty = 0
+for _ in range(400):
+    planes = [(random.randint(-6, 6), random.randint(-6, 6), random.randint(-30, 60)) for _ in range(random.randint(1, 8))]
+    planes = [h for h in planes if h[0] or h[1]] + BOX
+    poly = half_plane_intersection(planes)
+    got = area(poly) if poly else F(0)
+    want = by_clipping(planes)
+    assert got == want, (planes, got, want)
+    checked += 1
+    nonempty += want > 0
+print("random cases matching polygon clipping:", checked, "with a non-empty region:", nonempty)
+`} />
+
+## Pitfalls
+
+- Skipping the bounding box. Unbounded regions break the pop conditions.
+- Sorting by an approximate angle. Use atan2 only with exact data you can tolerate, or compare directions with cross products.
+- Not merging parallel half-planes with the same direction.
+- Confusing the allowed side. Decide once whether the allowed side is on the left of the direction, and keep to it.
+- Treating a region with zero area as non-empty when your problem needs positive area.
+- Checking only the final count. A parallel opposite pair can leave a strip, so test emptiness carefully.
+
+## Practice
+
+1. Decide whether a system of linear inequalities in two variables has a solution.
+2. Maximise `3x + 2y` over the region by testing its corners. Why is checking corners enough?
+3. Find the largest circle inside a convex polygon by binary searching on the radius and shrinking every half-plane inward.
+
+## Quiz
+
+<Quiz id="cp-geometry-half-plane-intersection" tags={["geometry", "half-plane"]} questions={[
+  {type: "mcq", q: "What is the running time of the sorted deque algorithm for n half-planes?", options: ["O(n)", "O(n log n)", "O(n squared)"], answer: 1, explain: "Sorting dominates; the sweep itself is linear."},
+  {type: "mcq", q: "Why add a bounding box first?", options: ["It makes the region bounded so the pop rules stay valid", "It speeds up sorting", "It removes parallel lines"], answer: 0, explain: "Without it the region can be unbounded and a polygon cannot be closed."},
+  {type: "mcq", q: "Two half-planes have the same direction. What should you keep?", options: ["Both", "The one that cuts away more", "The one listed first"], answer: 1, explain: "The tighter one already implies the looser one."},
+  {type: "mcq", q: "What does fewer than three remaining boundaries mean?", options: ["A triangle", "An empty or degenerate region", "An unbounded region"], answer: 1, explain: "A polygon needs at least three sides."}
+]} />
