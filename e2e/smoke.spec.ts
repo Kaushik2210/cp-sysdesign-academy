@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("426");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("427");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 221 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 222 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2226,6 +2226,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/sd/billing-and-data-quality-case-studies/design-an-exchange-rate-snapshot-service/", [
       ["Replay a rate after a correction","Replay the original"],
       ["Track a gap across snapshots","A backfill becomes visible"],
+    ], true],
+    ["/cp/string-matching/borders-and-periods/", [
+      ["Borders and periods of abababa","Empty"],
+      ["When a period tiles the string","Partial"],
     ], true],
   ];
 
