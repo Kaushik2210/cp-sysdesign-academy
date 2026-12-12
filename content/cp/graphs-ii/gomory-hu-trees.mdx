@@ -1,0 +1,178 @@
+---
+title: "Gomory-Hu Trees: All-Pairs Min Cut with n - 1 Flows"
+track: cp
+module: graphs-ii
+order: 16
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/graphs/maximum-flow"]
+tags: [flow, min-cut, gomory-hu, gusfield, undirected-graphs]
+type: lesson
+furtherReading:
+  - title: "Gusfield, Very simple methods for all pairs network flow analysis"
+    url: https://epubs.siam.org/doi/10.1137/0219009
+  - title: "Wikipedia: Gomory-Hu tree"
+    url: https://en.wikipedia.org/wiki/Gomory%E2%80%93Hu_tree
+---
+
+## Intuition
+
+In an undirected graph with edge capacities, the **min cut** between two vertices u and v equals the max flow between them. If a problem asks for this value for **many pairs**, running a flow for each pair is too slow: there are about n squared over two pairs.
+
+The **Gomory-Hu tree** is a surprising shortcut. It is a tree on the same vertices with weights on its edges, and **the min cut between any two vertices equals the smallest edge on the tree path between them**. It needs only **n - 1** max flow computations to build, and afterwards each query is a path minimum.
+
+## What the tree promises
+
+Build a tree with n vertices and n - 1 weighted edges, such that for every pair u, v:
+
+- min cut(u, v) = the minimum edge weight on the path from u to v in the tree.
+
+This works because min cuts in undirected graphs are very structured. If a cut separates u from w, it must separate u from v or v from w, so min cut(u, w) is at least the smaller of min cut(u, v) and min cut(v, w). That triangle rule is what lets a tree summarize all the pairs.
+
+## Gusfield's construction
+
+You do not need to contract the graph. Keep an array `parent`, starting with every vertex pointing to vertex 0.
+
+For each vertex i from 1 to n - 1:
+
+1. Compute the max flow between i and parent[i]. Let its value be the weight of the tree edge (i, parent[i]). Let S be the side of the min cut that contains i, which is the set of vertices still reachable from i in the residual graph.
+2. For every vertex j after i that lies in S and has the same parent as i, set parent[j] to i.
+
+After the loop, the edges (i, parent[i]) with their weights form the tree. It takes exactly n - 1 flow computations.
+
+## Answering a query
+
+For two vertices u and v, walk both up to their common ancestor and take the smallest weight on the way. With n small this is a simple loop; with a large n use binary lifting to get O(log n) per query.
+
+<ConceptWalkthrough
+  title="Grow the cut tree"
+  nodes={[
+    {id: "flow", label: "flow", x: 22, y: 50},
+    {id: "side", label: "side", x: 50, y: 50},
+    {id: "tree", label: "tree", x: 78, y: 50},
+  ]}
+  frames={[
+    {title: "One flow per vertex", note: "For vertex 1 with parent 0, run a max flow. Its value is the weight of the tree edge from 1 to 0.", active: ["flow", "tree"], values: {flow: "1 to 0", side: "-", tree: "1 edge"}},
+    {title: "Reattach the nearby", note: "Vertices on the same side of that cut as vertex 1, and with the same parent, now hang below vertex 1. The cut already separates them from the rest.", active: ["side", "tree"], values: {flow: "done", side: "S set", tree: "moved"}},
+    {title: "n - 1 flows in all", note: "After vertex n - 1, the tree has n - 1 edges. Any pair query is the smallest edge on its path, with no new flow.", active: ["tree"], values: {flow: "n - 1", side: "-", tree: "ready"}},
+  ]}
+/>
+
+## Verify it against max flow
+
+The demo uses a simple BFS max flow on an adjacency matrix. For 60 random graphs it builds the tree and compares the path minimum with a direct max flow for **every pair**, 935 pairs in total. Then it prints one tree and the number of flows used against the all-pairs count.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from collections import deque
+
+def max_flow(cap, s, t):
+    n = len(cap)
+    residual = [row[:] for row in cap]
+    flow = 0
+    while True:
+        parent = [-1] * n
+        parent[s] = s
+        queue = deque([s])
+        while queue and parent[t] == -1:
+            u = queue.popleft()
+            for v in range(n):
+                if parent[v] == -1 and residual[u][v] > 0:
+                    parent[v] = u
+                    queue.append(v)
+        if parent[t] == -1:
+            side = [parent[v] != -1 for v in range(n)]      # vertices still reachable from s
+            return flow, side
+        push, v = float("inf"), t
+        while v != s:
+            push = min(push, residual[parent[v]][v])
+            v = parent[v]
+        v = t
+        while v != s:
+            residual[parent[v]][v] -= push
+            residual[v][parent[v]] += push
+            v = parent[v]
+        flow += push
+
+def gomory_hu(cap):
+    # Gusfield: only n - 1 flow computations
+    n = len(cap)
+    parent = [0] * n
+    weight = [0] * n
+    flows = 0
+    for i in range(1, n):
+        value, side = max_flow(cap, i, parent[i])
+        flows += 1
+        weight[i] = value
+        for j in range(i + 1, n):
+            if side[j] and parent[j] == parent[i]:
+                parent[j] = i
+    return parent, weight, flows
+
+def tree_query(parent, weight, u, v):
+    # smallest edge on the tree path between u and v
+    def chain(x):
+        out = [x]
+        while x != 0:
+            x = parent[x]
+            out.append(x)
+        return out
+    a, b = chain(u), chain(v)
+    common = next(x for x in a if x in b)
+    best = float("inf")
+    for path in (a, b):
+        for x in path:
+            if x == common:
+                break
+            best = min(best, weight[x])
+    return best
+
+rng = random.Random(5)
+checked = 0
+for _ in range(60):
+    n = rng.randint(3, 8)
+    cap = [[0] * n for _ in range(n)]
+    for u in range(n):
+        for v in range(u + 1, n):
+            if rng.random() < 0.55:
+                cap[u][v] = cap[v][u] = rng.randint(1, 9)
+    parent, weight, flows = gomory_hu(cap)
+    for u in range(n):
+        for v in range(u + 1, n):
+            assert tree_query(parent, weight, u, v) == max_flow(cap, u, v)[0]
+            checked += 1
+print("tree answers matched a direct max flow for", checked, "pairs")
+
+n = 8
+cap = [[0] * n for _ in range(n)]
+for u in range(n):
+    for v in range(u + 1, n):
+        if rng.random() < 0.6:
+            cap[u][v] = cap[v][u] = rng.randint(1, 9)
+parent, weight, flows = gomory_hu(cap)
+print("n =", n, " flow computations:", flows, " all pairs would need", n * (n - 1) // 2)
+print("tree edges (vertex, parent, weight):", [(i, parent[i], weight[i]) for i in range(1, n)])
+`} />
+
+## Pitfalls
+
+- Using it on directed graphs. The triangle rule needs symmetric capacities; directed min cuts have no tree.
+- Taking the wrong side of the cut. S must be the side containing i, which is the vertices reachable in the residual graph.
+- Updating parents for vertices before i. Only vertices after i in the loop are reassigned.
+- Assuming the tree edges are edges of the original graph. They usually are not; the tree only carries the values.
+- Forgetting that a single flow can still be expensive. n - 1 flows of O(V squared E) is a lot for large inputs; use Dinic.
+- Disconnected graphs. Some tree weights are 0, which is correct: no capacity connects them.
+
+## Practice
+
+1. Build the tree by hand for a 4-cycle with all capacities 1.
+2. Answer q queries on a tree of n = 100,000 vertices with binary lifting.
+3. Find the number of pairs whose min cut is at least k by counting pairs inside components after removing tree edges below k.
+
+## Quiz
+
+<Quiz id="cp-m21-gomory-hu-trees" tags={["flow", "min-cut"]} questions={[
+  {type: "mcq", q: "How many max flow computations does Gusfield's method need?", options: ["n - 1", "n squared", "n log n"], answer: 0, explain: "One for each non-root vertex and its parent."},
+  {type: "mcq", q: "How is the min cut between u and v read from the tree?", options: ["The smallest edge on the path between them", "The sum of the edges on the path", "The edge at the root"], answer: 0, explain: "That is the defining property of the tree."},
+  {type: "mcq", q: "What kind of graph does the method assume?", options: ["Undirected with capacities", "Directed acyclic", "Unweighted trees only"], answer: 0, explain: "The triangle rule between cuts needs symmetric capacities."},
+  {type: "predict", q: "A tree path has edge weights 7, 3 and 9. What is the min cut for that pair?", options: ["3", "9", "19"], answer: 0, explain: "The smallest edge on the path."}
+]} />

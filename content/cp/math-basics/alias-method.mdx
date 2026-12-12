@@ -1,0 +1,152 @@
+---
+title: "Weighted Random Choice in O(1): The Alias Method"
+track: cp
+module: math-basics
+order: 8
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/math-basics/shuffles-and-reservoir-sampling"]
+tags: [probability, sampling, alias-method, preprocessing, randomized]
+type: lesson
+furtherReading:
+  - title: "Vose, A linear algorithm for generating random numbers with a given distribution"
+    url: https://ieeexplore.ieee.org/document/92917
+  - title: "Keith Schwarz, Darts, Dice, and Coins: Sampling from a Discrete Distribution"
+    url: https://www.keithschwarz.com/darts-dice-coins/
+---
+
+## Intuition
+
+You have n outcomes with weights, and you must draw one at random, with chances proportional to the weights. You may need to do it millions of times. The usual way is a **prefix sum** array plus a binary search: pick a random number up to the total, find which bucket it falls in. That costs O(log n) for each draw.
+
+The **alias method** spends O(n) once to build two small tables, and then every draw costs O(1): pick a random column, flip one biased coin. No search.
+
+## The picture
+
+Scale the weights so that the **average is exactly 1**. Draw a bar chart with n columns, each of width 1. Some bars are taller than 1 and some are shorter. Now move mass from tall bars into short bars until **every column has height exactly 1**, with each column holding **at most two** outcomes: its own, and one other called its **alias**.
+
+To draw a sample, pick a column uniformly, then pick a random height between 0 and 1. If it falls inside the column's own part, return the column's own outcome. Otherwise return the alias.
+
+## Building the tables
+
+Keep two lists: columns that are **short** (scaled weight below 1) and columns that are **tall** (at least 1).
+
+1. Take a short column s and a tall column g.
+2. Column s keeps its own scaled weight as its probability. Its alias is g, which donates the missing part.
+3. Reduce g's remaining weight by what it gave. If g is now short, move it to the short list.
+4. Repeat until a list is empty. Anything left has weight 1 (up to rounding) and keeps probability 1.
+
+Each step finishes one column, so the build is O(n). The two tables are `prob` and `alias`.
+
+## Why it is correct
+
+Outcome i is returned when the chosen column is i and the coin lands on its own part, which has probability prob[i] divided by n, or when some other column chooses i as its alias and the coin lands in the alias part. Those pieces add up to exactly the weight of i divided by the total, because the build only ever moves mass, never creates or loses it. The demo verifies this with exact fractions.
+
+<ConceptWalkthrough
+  title="Level the columns"
+  nodes={[
+    {id: "short", label: "short", x: 22, y: 50},
+    {id: "tall", label: "tall", x: 50, y: 50},
+    {id: "table", label: "tables", x: 78, y: 50},
+  ]}
+  frames={[
+    {title: "Scale the weights", note: "Weights 50, 25, 15, 7 and 3 become 2.5, 1.25, 0.75, 0.35 and 0.15 when multiplied by 5 over 100. The average column height is now 1.", active: ["short", "tall"], values: {short: "3 cols", tall: "2 cols", table: "empty"}},
+    {title: "Fill a short column", note: "Column 3 has height 0.15. It keeps 0.15 for itself and borrows the missing 0.85 from the tall column 0, which drops to 1.65.", active: ["short", "tall", "table"], values: {short: "0.15", tall: "1.65", table: "1 done"}},
+    {title: "Every column holds 1", note: "After four steps every column has height 1 and at most two outcomes. A draw is one random column and one coin, with no search.", active: ["table"], values: {short: "none", tall: "none", table: "O(1)"}},
+  ]}
+/>
+
+## Check it with exact fractions
+
+The demo builds the tables with exact fractions, then for 300 random weight lists reconstructs the probability of each outcome from the tables and asserts it equals the weight over the total. Then it draws 200,000 samples with the alias method and with the prefix sum plus binary search, and compares both against the target.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from fractions import Fraction
+from bisect import bisect_right
+
+def build_alias(weights):
+    n = len(weights)
+    total = sum(weights)
+    scaled = [Fraction(w * n, total) for w in weights]     # the average column height becomes exactly 1
+    prob = [Fraction(0)] * n
+    alias = list(range(n))
+    small = [i for i, p in enumerate(scaled) if p < 1]
+    large = [i for i, p in enumerate(scaled) if p >= 1]
+    while small and large:
+        s, g = small.pop(), large.pop()
+        prob[s], alias[s] = scaled[s], g                   # column s keeps its own mass, g fills the rest
+        scaled[g] -= 1 - scaled[s]
+        (small if scaled[g] < 1 else large).append(g)
+    for i in small + large:
+        prob[i] = Fraction(1)                              # leftovers are full columns
+    return prob, alias
+
+def exact_probabilities(prob, alias):
+    # outcome i is picked via column i (own share) or through columns that alias to i
+    n = len(prob)
+    result = [Fraction(0)] * n
+    for column in range(n):
+        result[column] += prob[column] / n
+        result[alias[column]] += (1 - prob[column]) / n
+    return result
+
+def sample(prob, alias, rng):
+    column = rng.randrange(len(prob))                      # one random column, one random coin
+    return column if rng.random() < prob[column] else alias[column]
+
+rng = random.Random(8)
+for _ in range(300):
+    n = rng.randint(1, 12)
+    weights = [rng.randint(1, 30) for _ in range(n)]
+    prob, alias = build_alias(weights)
+    total = sum(weights)
+    assert exact_probabilities(prob, alias) == [Fraction(w, total) for w in weights]
+print("300 random weight lists: tables reproduce every probability exactly")
+
+weights = [50, 25, 15, 7, 3]
+prob, alias = build_alias(weights)
+float_prob = [float(p) for p in prob]
+print("weights", weights)
+print("column keeps own share:", [str(p) for p in prob], " alias:", alias)
+
+draws = 200000
+counts = [0] * len(weights)
+for _ in range(draws):
+    counts[sample(float_prob, alias, rng)] += 1
+print("alias draws   :", [round(c / draws, 3) for c in counts])
+
+prefix, running = [], 0
+for w in weights:
+    running += w
+    prefix.append(running)
+counts2 = [0] * len(weights)
+for _ in range(draws):
+    counts2[bisect_right(prefix, rng.random() * running)] += 1
+print("binary search :", [round(c / draws, 3) for c in counts2])
+print("target        :", [round(w / sum(weights), 3) for w in weights])
+for i, c in enumerate(counts):
+    assert abs(c / draws - weights[i] / 100) < 0.01
+`} />
+
+## Pitfalls
+
+- Building with floating point and a strict comparison to 1. Rounding can leave a column in the wrong list. Put leftovers in a final loop and set their probability to 1, or use exact fractions.
+- Forgetting that the weights must be positive. A zero weight is fine, but all zeros has no distribution.
+- Using the alias method when the weights change often. Any change forces a rebuild; use a Fenwick tree or a segment tree to sample with updates in O(log n).
+- Using one random number for both the column and the coin without care. Reusing the low bits creates correlation; draw them independently.
+- Reaching for it when only a few draws are needed. A prefix sum with binary search is simpler and fast enough.
+
+## Practice
+
+1. Build the tables for weights 3, 1, 1, 1 by hand and list prob and alias for each column.
+2. Sample without replacement k outcomes with weights. Think about why the alias tables are not a good fit.
+3. Compare the number of random numbers each method needs for one draw.
+
+## Quiz
+
+<Quiz id="cp-m03-alias-method" tags={["sampling", "probability"]} questions={[
+  {type: "mcq", q: "What does a draw cost after the alias tables are built?", options: ["O(1)", "O(log n)", "O(n)"], answer: 0, explain: "One random column and one coin flip, with no search."},
+  {type: "mcq", q: "How many outcomes can one column hold?", options: ["At most two", "Exactly one", "Any number"], answer: 0, explain: "Each column holds its own outcome plus at most one alias."},
+  {type: "predict", q: "Weights 1, 1, 2 are scaled by n over total. What is the scaled weight of the third outcome?", options: ["1", "1.5", "2"], answer: 1, explain: "2 times 3 over 4 is 1.5."},
+  {type: "mcq", q: "When is a prefix sum with binary search a better choice?", options: ["When weights change between draws", "When there are millions of draws", "When weights are equal"], answer: 0, explain: "The alias tables would have to be rebuilt after each change."}
+]} />

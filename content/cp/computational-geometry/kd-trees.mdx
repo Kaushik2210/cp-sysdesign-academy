@@ -1,0 +1,132 @@
+---
+title: "k-d Trees: Nearest Neighbour Search in the Plane"
+track: cp
+module: computational-geometry
+order: 12
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/computational-geometry/closest-pair"]
+tags: [geometry, kd-tree, nearest-neighbour, spatial-index, pruning]
+type: lesson
+furtherReading:
+  - title: "Bentley, Multidimensional binary search trees used for associative searching"
+    url: https://dl.acm.org/doi/10.1145/361002.361007
+  - title: "Wikipedia: k-d tree"
+    url: https://en.wikipedia.org/wiki/K-d_tree
+---
+
+## Intuition
+
+Given n points and a query point, which stored point is closest? Checking all n points costs O(n) per query, which is too slow for many queries. A **k-d tree** is a binary search tree for points. Each level splits the space by one coordinate, so a query can **skip whole regions** that cannot contain a closer point.
+
+## Building the tree
+
+Choose a splitting axis, alternating between x and y as you go down. Sort the points by that coordinate and take the **median** as the node. Points before the median go to the left subtree and points after it go to the right. Recurse with the other axis.
+
+- The median keeps the tree **balanced**, with depth about log n.
+- Sorting at every level gives O(n log squared n). Selecting the median in linear time gives O(n log n).
+
+## Nearest neighbour search
+
+Descend to the leaf region that contains the query. On the way back up:
+
+1. Compare the node's own point with the best found so far.
+2. You have already searched the near side. The **far side** can hold a better point only if the splitting line is closer to the query than the current best distance. Check this by comparing the squared gap along the axis with the squared best distance.
+3. If so, search the far side as well; otherwise skip it.
+
+The pruning test is why the search is usually fast. For points spread evenly the expected cost is about O(log n) per query.
+
+<ConceptWalkthrough
+  title="Prune the far side"
+  nodes={[
+    {id: "query", label: "query", x: 22, y: 50},
+    {id: "near", label: "near", x: 50, y: 28},
+    {id: "far", label: "far", x: 78, y: 50},
+  ]}
+  frames={[
+    {title: "Walk down", note: "The query goes to the side of each splitting line where it lies, and the nearest point found on the way down becomes the best so far.", active: ["query", "near"], values: {query: "start", near: "best", far: "unseen"}},
+    {title: "Test the far side", note: "Compare the distance from the query to the splitting line with the best distance. If the line is farther, nothing beyond it can win.", active: ["query", "far"], values: {query: "gap", near: "best", far: "test"}},
+    {title: "Skip or search", note: "A far side farther than the best is skipped whole, saving many points. A closer one must be searched.", active: ["far"], values: {query: "done", near: "best", far: "skipped"}},
+  ]}
+/>
+
+## Count the work
+
+The demo builds trees of 50, 500 and 5000 random points and answers 300 queries on each, comparing every answer with a brute-force minimum. It prints the average number of nodes visited. Then it builds a tree over 2000 points on a single line and queries far away to show a case with weaker pruning.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Node:
+    def __init__(self, point, axis, left, right):
+        self.point, self.axis, self.left, self.right = point, axis, left, right
+
+def build(points, depth=0):
+    if not points:
+        return None
+    axis = depth % 2
+    points = sorted(points, key=lambda p: p[axis])
+    mid = len(points) // 2                                  # the median splits the points evenly
+    return Node(points[mid], axis, build(points[:mid], depth + 1), build(points[mid + 1:], depth + 1))
+
+def dist2(a, b):
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+
+def nearest(node, query, best, visited):
+    if node is None:
+        return best
+    visited[0] += 1
+    if best is None or dist2(query, node.point) < dist2(query, best):
+        best = node.point
+    gap = query[node.axis] - node.point[node.axis]
+    near, far = (node.left, node.right) if gap < 0 else (node.right, node.left)
+    best = nearest(near, query, best, visited)
+    if gap * gap < dist2(query, best):                      # the far side can only help if the splitting line is closer than the best
+        best = nearest(far, query, best, visited)
+    return best
+
+rng = random.Random(4)
+for n in (50, 500, 5000):
+    points = list({(rng.randint(0, 10 ** 6), rng.randint(0, 10 ** 6)) for _ in range(n)})
+    root = build(points)
+    total_visited = 0
+    queries = 300
+    for _ in range(queries):
+        query = (rng.randint(0, 10 ** 6), rng.randint(0, 10 ** 6))
+        visited = [0]
+        found = nearest(root, query, None, visited)
+        brute = min(points, key=lambda p: dist2(query, p))
+        assert dist2(query, found) == dist2(query, brute)
+        total_visited += visited[0]
+    print("points", len(points), " average nodes visited per query:", round(total_visited / queries, 1))
+
+# clustered points on a line show the weak case: queries far from the data visit more
+line = [(i, 0) for i in range(2000)]
+root = build(line)
+visited = [0]
+nearest(root, (1000, 5000), None, visited)
+print("points on one line, far query, nodes visited:", visited[0])
+`} />
+
+## Pitfalls
+
+- Comparing distances with the square root. Compare squared distances; the gap test uses the squared axis gap too.
+- Using the plain gap to the splitting line, not its square, against a squared best distance.
+- Choosing the first element as the pivot instead of the median. The tree can become a list and queries slow to O(n).
+- Expecting logarithmic time in high dimensions. Beyond about 10 dimensions pruning rarely works and brute force is competitive.
+- Duplicated coordinates. Several points can share the splitting value; make sure each lands on a consistent side.
+- Forgetting that a k-d tree is static. Inserting and deleting many points unbalances it; rebuild or use a scapegoat-style rebuild.
+
+## Practice
+
+1. Find the k nearest points with a bounded max-heap of the best k so far.
+2. Count the points inside a query rectangle by pruning subtrees outside it.
+3. Extend the tree to three dimensions and cycle the axes.
+
+## Quiz
+
+<Quiz id="cp-geometry-kd-trees" tags={["geometry", "nearest-neighbour"]} questions={[
+  {type: "mcq", q: "Why is the median chosen as the splitting point?", options: ["It keeps the tree balanced", "It is the smallest point", "It avoids sorting"], answer: 0, explain: "Equal halves give depth about log n."},
+  {type: "mcq", q: "When may the far side of a split be skipped?", options: ["When the splitting line is farther than the best distance", "When it has fewer points", "When the query lies exactly on the line"], answer: 0, explain: "No point beyond the line can be closer than the line itself."},
+  {type: "mcq", q: "What happens to k-d trees in very high dimensions?", options: ["Pruning rarely helps", "They become faster", "They stop working"], answer: 0, explain: "Most regions overlap the search ball, so almost nothing is skipped."},
+  {type: "predict", q: "Best distance squared is 25 and the gap to the line is 4. Is the far side searched?", options: ["Yes, because 16 is less than 25", "No, because 4 is less than 5", "Only if there are ties"], answer: 0, explain: "The squared gap 16 is smaller than 25, so a closer point might exist."}
+]} />
