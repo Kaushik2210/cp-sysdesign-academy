@@ -1,0 +1,147 @@
+---
+title: "Queueing Basics: Little's Law and Why Latency Explodes Near Full Load"
+track: sd
+module: scalability
+order: 8
+difficulty: medium
+estMinutes: 35
+prerequisites: ["sd/scalability/load-shedding-and-bulkheads"]
+tags: [queueing, littles-law, utilization, latency, capacity]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Little's law"
+    url: https://en.wikipedia.org/wiki/Little%27s_law
+  - title: "Wikipedia: M/M/1 queue"
+    url: https://en.wikipedia.org/wiki/M/M/1_queue
+---
+
+## Intuition
+
+Requests arrive, wait if the server is busy, then get served. That waiting line is a **queue**, and a small amount of maths about queues explains two things every engineer meets: why a service that is "only 90 percent busy" feels slow, and how many requests are in flight at any moment.
+
+## Little's law
+
+For any stable system, averaged over a long time:
+
+**L = λ × W**
+
+- L is the average number of requests **in the system** (waiting plus being served),
+- λ is the average **arrival rate** (requests per second),
+- W is the average **time** a request spends in the system.
+
+It needs almost no assumptions: no particular arrival pattern, no particular service time. That makes it useful for sizing. If 200 requests arrive per second and each spends 0.5 seconds in the system, about 100 are in flight, so you need room for about 100 connections or threads.
+
+## Utilization and the hockey stick
+
+**Utilization** ρ is the arrival rate divided by the service rate: the fraction of time the server is busy. For the simplest model, Poisson arrivals and exponential service times with one server (called M/M/1), the mean time in the system is
+
+**W = (1 / service rate) / (1 − ρ)**
+
+If one request takes 1 time unit to serve, W is 2 at 50 percent utilization, 5 at 80, 10 at 90 and 20 at 95. The curve is nearly flat and then **bends sharply upward**. Going from 80 to 90 percent busy doubles the latency; going from 90 to 95 doubles it again. This is why capacity plans keep servers well below full.
+
+Real traffic is burstier than this model, so real queues are worse. Treat the formula as a lower bound on how bad it gets.
+
+## One fast server or several slow ones
+
+For the same total capacity, **one fast server gives lower mean latency** than the same capacity split into slower servers, because a request never waits while a half-speed server sits idle. Splitting still helps with availability, cost and scaling in steps. The best of both is a **shared queue** feeding several servers.
+
+## Measure it
+
+The demo simulates one server with random arrivals. For utilizations 0.5 to 0.95 it prints the measured wait next to the formula, and the average number in the system next to arrival rate times wait, which is Little's law checked independently by integrating the number of requests over time. Then it compares one fast server with two half-speed servers.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def simulate(utilization, customers, seed):
+    rng = random.Random(seed)
+    service_rate = 1.0                                       # one request per time unit, so utilization is the arrival rate
+    arrival_rate = utilization * service_rate
+    clock, last_departure = 0.0, 0.0
+    events, total_wait = [], 0.0
+    for _ in range(customers):
+        clock += rng.expovariate(arrival_rate)               # Poisson arrivals
+        start = max(clock, last_departure)                   # wait if the server is busy
+        last_departure = start + rng.expovariate(service_rate)
+        total_wait += last_departure - clock                 # time in the system
+        events.append((clock, 1))
+        events.append((last_departure, -1))
+    events.sort()
+    area, in_system, previous = 0.0, 0, 0.0
+    for time, change in events:                              # integrate the number in the system over time
+        area += in_system * (time - previous)
+        in_system += change
+        previous = time
+    horizon = events[-1][0]
+    return total_wait / customers, area / horizon, customers / clock
+
+print("utilization  measured wait  formula 1/(1-u)  avg in system  rate x wait")
+for u in (0.5, 0.8, 0.9, 0.95):
+    wait, avg_in_system, rate = simulate(u, 60000, 1)
+    formula = 1 / (1 - u)
+    print(f"{u:11.2f} {wait:14.2f} {formula:16.2f} {avg_in_system:14.2f} {rate * wait:12.2f}")
+    assert abs(avg_in_system - rate * wait) / avg_in_system < 0.03     # Little's law: L = rate x wait
+    assert abs(wait - formula) / formula < 0.2                          # near the formula, but noisy close to saturation
+
+# the same total capacity, split across two servers or kept in one fast server
+def mean_wait_two_slow_servers(utilization, customers, seed):
+    rng = random.Random(seed)
+    free = [0.0, 0.0]
+    clock, total = 0.0, 0.0
+    for _ in range(customers):
+        clock += rng.expovariate(utilization * 1.0)
+        index = 0 if free[0] <= free[1] else 1
+        start = max(clock, free[index])
+        free[index] = start + rng.expovariate(0.5)           # each server is half as fast
+        total += free[index] - clock
+    return total / customers
+
+for u in (0.5, 0.8):
+    split = mean_wait_two_slow_servers(u, 100000, 2)
+    print("utilization", u, " one fast server:", round(1 / (1 - u), 2), " two half-speed servers:", round(split, 2))
+    assert split > 1 / (1 - u)
+`} />
+
+The measured waits land near the formula but are noisy close to saturation, because a few very long busy periods dominate the mean. Little's law holds almost exactly at every load.
+
+<ConceptWalkthrough title="Watch load turn into delay" nodes={[
+  {"id":"load","label":"Load","x":20,"y":50},
+  {"id":"queue","label":"Queue","x":50,"y":50},
+  {"id":"delay","label":"Delay","x":80,"y":50},
+]} edges={[
+  {"from":"load","to":"queue"},
+  {"from":"queue","to":"delay"},
+]} frames={[
+  {"title":"Half busy","note":"At 50 percent utilization a request waits about as long as it is served. Latency is 2 units.","active":["load","delay"],"values":{"load":"50%","queue":"short","delay":"2"}},
+  {"title":"Mostly busy","note":"At 80 percent the queue is usually non-empty and latency is 5 units, two and a half times higher for a 60 percent rise in load.","active":["load","queue"],"values":{"load":"80%","queue":"growing","delay":"5"}},
+  {"title":"Nearly full","note":"At 95 percent latency reaches 20 units. A small burst now makes the queue grow faster than it drains.","active":["queue","delay"],"values":{"load":"95%","queue":"long","delay":"20"}},
+]} />
+
+## Trade-offs
+
+<TradeOffs caption="Handling queues under load" rows={[
+  { option: "Run well below full", pros: "Low, steady latency; room for bursts", cons: "Pays for idle capacity", chooseWhen: "Latency-sensitive user requests" },
+  { option: "Run hot with a bounded queue", pros: "High efficiency", cons: "Latency climbs; some requests must be rejected", chooseWhen: "Batch or background work" },
+  { option: "Shared queue, many workers", pros: "No idle worker while others have a backlog", cons: "Needs a central queue", chooseWhen: "Worker pools of similar tasks" },
+  { option: "Shed or reject early", pros: "Protects latency of accepted work", cons: "Some callers get errors", chooseWhen: "Overload that autoscaling cannot absorb in time" }
+]} />
+
+## Pitfalls
+
+- Planning to 90 or 95 percent utilization because "it still works". The delay at that point is several times the delay at 50 percent.
+- Using average latency only. Queues create long tails; watch the 99th percentile.
+- Forgetting that L includes requests being served as well as waiting.
+- Applying the M/M/1 formula to bursty or heavy-tailed traffic without a safety margin.
+- Unbounded queues. They hide overload until memory runs out; bound them and reject or shed.
+- Treating Little's law as a prediction. It is an identity for stable averages; it does not say what W will be.
+
+## What would you choose and why?
+
+A service handles 400 requests per second, and each request takes 50 ms on a single worker thread. How many requests are in flight on average, how many threads do you need, and what utilization would you target if p99 latency must stay near 3 times the service time?
+
+## Quiz
+
+<Quiz id="sd-m10-queueing-littles-law" tags={["queueing", "latency"]} questions={[
+  { type: "predict", q: "200 requests arrive per second and each spends 0.5 seconds in the system. How many are in the system on average?", options: ["10", "100", "400"], answer: 1, explain: "L equals 200 times 0.5." },
+  { type: "mcq", q: "In the M/M/1 model, how does mean latency change from 90 to 95 percent utilization?", options: ["It roughly doubles", "It rises by 5 percent", "It stays the same"], answer: 0, explain: "The factor 1 over (1 minus utilization) goes from 10 to 20." },
+  { type: "mcq", q: "Which gives lower mean latency for the same total capacity?", options: ["One fast server", "Two half-speed servers with separate queues", "They are identical"], answer: 0, explain: "A request never waits while a part of the capacity sits idle." },
+  { type: "mcq", q: "Why bound a queue?", options: ["An unbounded queue hides overload until memory or latency fails", "Bounded queues are faster", "It removes the need for monitoring"], answer: 0, explain: "A bound forces a decision to reject or shed work." }
+]} />

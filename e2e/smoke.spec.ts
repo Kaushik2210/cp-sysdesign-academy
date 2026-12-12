@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("427");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("430");
   });
 });
 
@@ -1683,6 +1683,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/computational-geometry/kd-trees/", [
       ["Prune the far side","Skip or search"],
+    ], true],
+    ["/sd/scalability/queueing-and-littles-law/", [
+      ["Watch load turn into delay","Nearly full"],
+    ], true],
+    ["/sd/distributed-theory/peer-to-peer-and-kademlia/", [
+      ["Close the distance","Nobody is closer"],
+    ], true],
+    ["/sd/ai-systems/paged-kv-cache/", [
+      ["Grow by blocks","Return on finish"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

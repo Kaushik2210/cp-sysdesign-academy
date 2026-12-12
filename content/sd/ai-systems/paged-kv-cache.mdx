@@ -1,0 +1,182 @@
+---
+title: "Paged KV Cache: Memory Blocks for LLM Serving"
+track: sd
+module: ai-systems
+order: 7
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/ai-systems/serving-large-language-models"]
+tags: [llm, kv-cache, paging, memory-management, serving]
+type: lesson
+furtherReading:
+  - title: "Kwon et al., Efficient Memory Management for Large Language Model Serving with PagedAttention"
+    url: https://arxiv.org/abs/2309.06180
+  - title: "vLLM documentation"
+    url: https://docs.vllm.ai/
+---
+
+## Intuition
+
+While a language model writes an answer, it keeps a **key-value cache** for every token of every active conversation. That cache is the main use of accelerator memory, and it **grows one token at a time** to a length nobody knows in advance. The serving lesson showed how much memory it takes. This lesson is about **how to lay it out**.
+
+The simple way is to reserve one contiguous region per request sized for the **longest** allowed output. Most requests are far shorter, so most of the reservation sits unused, and the number of requests that fit is small.
+
+## Paging, borrowed from operating systems
+
+Split the memory into fixed-size **blocks**, for example 16 tokens each, kept in a pool. A request holds a list of block ids, which need not be next to each other, and gets a new block **only when the last one fills up**. When the request finishes, its blocks return to the pool.
+
+- **Waste** shrinks to at most one partly filled block per request.
+- **No fragmentation** from variable-size reservations, because every block is the same size.
+- The attention computation must follow the block list instead of reading a contiguous array; that is the extra engineering paged attention does inside the kernel.
+
+## Sharing a prefix
+
+Many requests start with the same system prompt. Their cache for that prefix is identical, so the blocks can be **shared**: keep a reference count per block and let several requests point to the same ones. When a request needs to write into a shared block, it first copies it (**copy on write**). Twenty requests with a 512-token prompt then store the prefix once.
+
+## When memory runs out
+
+Because blocks are taken as requests grow, the pool can run dry mid-generation. The scheduler then has to choose: **preempt** a request by freeing its blocks and recomputing later (or copying them out to host memory), or stop admitting new requests earlier. A good scheduler keeps a margin of free blocks.
+
+## Simulate it
+
+The demo uses an illustrative budget of 40,000 tokens of cache. It counts how many requests fit with reservations of 2048 tokens against 16-token blocks, then runs a real block pool where sequences grow one token at a time and finish, asserting that every block is always either free or held. Finally it shares a 512-token prompt between 20 requests with reference counts.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+import random
+
+BLOCK = 16                       # tokens per block
+MAX_LEN = 2048                   # the longest a sequence may grow
+
+def blocks_needed(tokens):
+    return math.ceil(tokens / BLOCK)
+
+class BlockPool:
+    def __init__(self, total_blocks):
+        self.free = list(range(total_blocks))
+        self.refs = {}                                    # block id to how many sequences use it
+
+    def take(self):
+        if not self.free:
+            return None
+        block = self.free.pop()
+        self.refs[block] = 1
+        return block
+
+    def share(self, block):
+        self.refs[block] += 1                             # a shared prefix block is counted, not copied
+
+    def release(self, block):
+        self.refs[block] -= 1
+        if self.refs[block] == 0:
+            del self.refs[block]
+            self.free.append(block)
+
+rng = random.Random(12)
+budget_tokens = 40000
+total_blocks = budget_tokens // BLOCK
+lengths = [rng.randint(60, 1200) for _ in range(200)]    # true final lengths, unknown when a request starts
+
+# how many sequences fit at once
+reserved = budget_tokens // MAX_LEN
+paged, used = 0, 0
+for n in lengths:
+    if used + blocks_needed(n) > total_blocks:
+        break
+    used += blocks_needed(n)
+    paged += 1
+print("contiguous, reserve", MAX_LEN, "tokens each:", reserved, "sequences")
+print("paged, blocks of", BLOCK, "tokens:", paged, "sequences")
+wasted = sum(blocks_needed(n) * BLOCK - n for n in lengths[:paged])
+print("tokens wasted in the last block:", wasted, "of", used * BLOCK, "=", round(100 * wasted / (used * BLOCK), 1), "percent")
+
+# run the allocator while sequences grow one token at a time and finish
+pool = BlockPool(total_blocks)
+active = []                                               # each is [tokens so far, target length, block list]
+finished, preempted = 0, 0
+queue = list(lengths)
+peak = 0
+for step in range(6000):
+    while queue and len(active) < 60 and len(pool.free) > 40:
+        active.append([0, queue.pop(0), []])
+    for seq in list(active):
+        if seq[0] % BLOCK == 0:                           # the last block is full, so ask for another
+            block = pool.take()
+            if block is None:
+                preempted += 1
+                for b in seq[2]:
+                    pool.release(b)
+                active.remove(seq)
+                queue.append(seq[1])                      # requeue and start again later
+                continue
+            seq[2].append(block)
+        seq[0] += 1
+        if seq[0] == seq[1]:
+            for b in seq[2]:
+                pool.release(b)
+            active.remove(seq)
+            finished += 1
+    peak = max(peak, len(active))
+    held = {b for seq in active for b in seq[2]}
+    assert len(held) + len(pool.free) == total_blocks     # every block is either used or free, never both
+print("finished", finished, "of", len(lengths), " peak concurrent sequences", peak, " preemptions", preempted)
+
+# sharing a system prompt between requests
+prompt_tokens = 512
+shared = blocks_needed(prompt_tokens)
+requests = 20
+without_sharing = requests * shared
+with_sharing = shared
+pool = BlockPool(total_blocks)
+first = [pool.take() for _ in range(shared)]
+for _ in range(requests - 1):
+    for b in first:
+        pool.share(b)
+print("system prompt blocks for", requests, "requests: without sharing", without_sharing, " with sharing", with_sharing, " saved", without_sharing - with_sharing)
+assert all(pool.refs[b] == requests for b in first)
+`} />
+
+The numbers are a model with invented lengths, not a benchmark. The point is the shape: reservations hold back most of the memory, paging wastes about one percent, and sharing turns 640 blocks into 32.
+
+<ConceptWalkthrough title="Grow by blocks" nodes={[
+  {"id":"seq","label":"Request","x":20,"y":50},
+  {"id":"pool","label":"Pool","x":50,"y":50},
+  {"id":"blocks","label":"Blocks","x":80,"y":50},
+]} edges={[
+  {"from":"seq","to":"pool"},
+  {"from":"pool","to":"blocks"},
+]} frames={[
+  {"title":"Start empty","note":"A new request holds no blocks. It takes its first block only when it has a token to store.","active":["seq","pool"],"values":{"seq":"0 tok","pool":"full","blocks":"0"}},
+  {"title":"Take one as it fills","note":"Every 16 tokens the request asks the pool for one more block. The blocks can be anywhere in memory.","active":["seq","pool","blocks"],"values":{"seq":"48 tok","pool":"-3","blocks":"3"}},
+  {"title":"Return on finish","note":"When the request ends, its blocks go back to the pool. Shared prefix blocks return only when their reference count reaches zero.","active":["pool","blocks"],"values":{"seq":"done","pool":"+3","blocks":"0"}},
+]} />
+
+## Trade-offs
+
+<TradeOffs caption="Laying out the KV cache" rows={[
+  { option: "Contiguous max-length reservation", pros: "Simple kernels; no block bookkeeping", cons: "Wastes most memory; fewer concurrent requests", chooseWhen: "Prototypes and short fixed-length outputs" },
+  { option: "Paged blocks", pros: "Low waste; more requests per accelerator", cons: "Block tables and a more complex attention kernel", chooseWhen: "Production serving with variable lengths" },
+  { option: "Prefix sharing", pros: "Stores a common prompt once", cons: "Reference counting and copy on write", chooseWhen: "Many requests share a long system prompt" },
+  { option: "Swap to host memory", pros: "Avoids recomputing on preemption", cons: "Transfer cost and latency", chooseWhen: "Long contexts where recomputation is expensive" }
+]} />
+
+## Pitfalls
+
+- Choosing a very small block. The block table and bookkeeping grow, and memory access gets scattered.
+- Choosing a very large block. The waste in the last block grows and sharing gets coarser.
+- Admitting requests until the pool is empty. Growth then triggers preemption storms; keep a free-block margin.
+- Sharing blocks without reference counts, or writing into a shared block without copying it first.
+- Comparing designs on average lengths only. The long tail decides when the pool runs dry.
+- Forgetting that cache memory also depends on layers and key-value head counts, not just tokens.
+
+## What would you choose and why?
+
+A chat service has a 1,500-token system prompt shared by every conversation, and answers range from 20 to 3,000 tokens. Which cache layout would you use, how would you set the block size, and what would the scheduler do when the pool is almost full?
+
+## Quiz
+
+<Quiz id="sd-m29-paged-kv-cache" tags={["llm", "kv-cache"]} questions={[
+  { type: "mcq", q: "Why does a max-length reservation waste memory?", options: ["Most requests end far shorter than the maximum", "The cache is compressed", "Blocks are too small"], answer: 0, explain: "Unused reserved space cannot serve other requests." },
+  { type: "mcq", q: "When does a paged request take a new block?", options: ["When its last block is full", "At the start, for the maximum length", "Never"], answer: 0, explain: "Blocks are allocated on demand as tokens are added." },
+  { type: "predict", q: "A 512-token prompt uses 16-token blocks. How many blocks is that?", options: ["16", "32", "512"], answer: 1, explain: "512 divided by 16 is 32." },
+  { type: "mcq", q: "What must a shared block have?", options: ["A reference count and copy on write", "A larger size", "A separate pool"], answer: 0, explain: "Blocks free only when unused, and writes must not disturb other requests." }
+]} />

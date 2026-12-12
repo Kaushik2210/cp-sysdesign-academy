@@ -1,0 +1,142 @@
+---
+title: "Peer-to-Peer Lookup: Kademlia and XOR Distance"
+track: sd
+module: distributed-theory
+order: 5
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/distributed-theory/failure-detection-and-gossip"]
+tags: [p2p, dht, kademlia, routing, decentralized]
+type: lesson
+furtherReading:
+  - title: "Maymounkov and Mazieres, Kademlia: A Peer-to-peer Information System Based on the XOR Metric"
+    url: https://pdos.csail.mit.edu/~petar/papers/maymounkov-kademlia-lncs.pdf
+  - title: "Stoica et al., Chord: A scalable peer-to-peer lookup service"
+    url: https://pdos.csail.mit.edu/papers/chord:sigcomm01/chord_sigcomm.pdf
+---
+
+## Intuition
+
+In a peer-to-peer system there is no central server. Thousands of machines join and leave, and each must be able to find "which node is responsible for this key?" without any node knowing all the others. A **distributed hash table (DHT)** solves this: every node and every key gets an id from the same space, and each key belongs to the node whose id is **closest** to it. Each node knows only a few others, yet any lookup takes about log n steps.
+
+## Kademlia's idea: XOR as distance
+
+Kademlia gives ids as fixed-length bit strings and defines the distance between two ids as their **XOR**, read as a number. This distance has useful properties: it is symmetric, it is zero only for equal ids, and the triangle rule holds. It also makes the id space look like a tree: two ids that share a long prefix are close.
+
+## The routing table
+
+A node splits all other nodes into **buckets** by the position of the highest bit in which they differ from it. Bucket b holds nodes whose distance is between 2 to the power b and 2 to the power b + 1. A node keeps a few contacts (called k) for each bucket. Far buckets cover half the id space, then a quarter, and so on, so the table has about log n useful buckets and a few contacts each.
+
+## Lookup
+
+To find the node closest to a target, ask the closest contact you know. It replies with closer contacts from its own table. Each hop at least **fixes the highest remaining bit** in which you differ from the target, so the distance shrinks quickly. When nobody you know is closer than you, you have found the closest node.
+
+Why it ends at the true closest node: if the current node c is not closest, the real closest node m shares more leading bits with the target. So m lies in the bucket of c that corresponds to the highest differing bit, that bucket is not empty, and any contact in it is closer to the target than c. Progress is always possible until c is the closest.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  S[Start node] --> A[Contact in the right bucket]
+  A --> B[Closer contact from its table]
+  B --> C[Node with the target prefix]
+  C --> D[No closer node known: found]`} caption="Each hop fixes at least one more leading bit" />
+
+## Check the guarantee
+
+The demo builds networks of 64, 256 and 1024 nodes with 32-bit ids and only two contacts per bucket. For 400 lookups in each network, it asserts that the node found is the true closest by XOR over all nodes, then prints the average and worst hop counts and how many contacts each node stores.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+import random
+
+BITS = 32
+
+def build_tables(ids, per_bucket, rng):
+    # bucket b holds nodes whose xor distance has its highest set bit at position b
+    ordered = list(ids)
+    tables = {}
+    for node in ordered:
+        buckets = [[] for _ in range(BITS)]
+        for other in ordered:
+            if other != node:
+                buckets[(node ^ other).bit_length() - 1].append(other)
+        tables[node] = [rng.sample(b, min(per_bucket, len(b))) for b in buckets]
+    return tables
+
+def lookup(tables, start, target):
+    current, hops = start, 0
+    while True:
+        best = current
+        for bucket in tables[current]:
+            for contact in bucket:
+                if contact ^ target < best ^ target:
+                    best = contact
+        if best == current:
+            return current, hops
+        current, hops = best, hops + 1
+
+rng = random.Random(6)
+for n in (64, 256, 1024):
+    ids = set()
+    while len(ids) < n:
+        ids.add(rng.getrandbits(BITS))
+    tables = build_tables(ids, 2, rng)
+    nodes = list(ids)
+    total_hops, worst = 0, 0
+    queries = 400
+    for _ in range(queries):
+        target = rng.getrandbits(BITS)
+        start = rng.choice(nodes)
+        found, hops = lookup(tables, start, target)
+        assert found == min(nodes, key=lambda x: x ^ target)       # the true closest node by xor distance
+        total_hops += hops
+        worst = max(worst, hops)
+    print(f"{n:5} nodes: average hops {total_hops / queries:.2f}, worst {worst}, log2 n = {math.log2(n):.1f}")
+
+# each node stores only a few contacts, not the whole network
+sizes = [sum(len(b) for b in tables[node]) for node in nodes]
+print("contacts per node at 1024 nodes:", min(sizes), "to", max(sizes))
+`} />
+
+Hops grow slowly with n, much more slowly than the network, and each node holds only dozens of contacts. Real systems add parallel lookups, bucket refresh, and replacing stale contacts.
+
+<ConceptWalkthrough title="Close the distance" nodes={[
+  {"id":"start","label":"Start","x":20,"y":50},
+  {"id":"mid","label":"Middle","x":50,"y":50},
+  {"id":"goal","label":"Closest","x":80,"y":50},
+]} edges={[
+  {"from":"start","to":"mid"},
+  {"from":"mid","to":"goal"},
+]} frames={[
+  {"title":"Pick the best contact","note":"The start node knows a few contacts. It sends the lookup to the one with the smallest XOR distance to the target.","active":["start","mid"],"values":{"start":"far","mid":"closer","goal":"?"}},
+  {"title":"Share a longer prefix","note":"That node shares more leading bits with the target and replies with contacts that are closer still.","active":["mid","goal"],"values":{"start":"far","mid":"closer","goal":"near"}},
+  {"title":"Nobody is closer","note":"When no known contact beats the current node, it is the closest node by XOR distance. The demo checks this against all nodes.","active":["goal"],"values":{"start":"-","mid":"-","goal":"found"}},
+]} />
+
+## Trade-offs
+
+<TradeOffs caption="Finding data in a decentralized system" rows={[
+  { option: "Central index", pros: "Simple and fast", cons: "Single point of failure and control", chooseWhen: "One organisation runs the service" },
+  { option: "Kademlia-style DHT", pros: "No central node; a few contacts per node; log n hops", cons: "Lookups can be slow or poisoned; churn needs handling", chooseWhen: "Open networks with unreliable members" },
+  { option: "Consistent hashing with a known ring", pros: "One-hop lookups when membership is known", cons: "Needs a membership service", chooseWhen: "A controlled cluster" },
+  { option: "Gossip membership plus full tables", pros: "Direct lookups", cons: "Tables and traffic grow with the network", chooseWhen: "Hundreds of nodes, not millions" }
+]} />
+
+## Pitfalls
+
+- Assuming ids are random. Attackers can choose ids to surround a target; require costly ids or checks.
+- Keeping only one contact per bucket. A failed contact then breaks routing; keep several and prefer long-lived ones.
+- Treating the lookup result as authoritative. Verify the data and store it on several close nodes.
+- Ignoring churn. Nodes leave constantly, so tables must be refreshed.
+- Forgetting that the number of hops depends on tables being filled. A new node must run lookups to populate its buckets.
+- Using a DHT where a database would do. Lookups are slower and weaker than a central index.
+
+## What would you choose and why?
+
+You are building a file-sharing tool for a community of 50,000 volunteers with no company server. Would you use a Kademlia-style DHT, a central tracker, or both, and how would you protect lookups against nodes that lie about their contacts?
+
+## Quiz
+
+<Quiz id="sd-m11-peer-to-peer-dht" tags={["p2p", "dht"]} questions={[
+  { type: "mcq", q: "How does Kademlia measure the distance between two ids?", options: ["XOR of the ids as a number", "Difference of the ids", "Number of network hops"], answer: 0, explain: "XOR makes the id space behave like a prefix tree." },
+  { type: "mcq", q: "Roughly how many hops does a lookup need in a network of n nodes?", options: ["About log n", "About n", "A constant 1"], answer: 0, explain: "Each hop fixes at least one more leading bit of the distance." },
+  { type: "predict", q: "Ids 1100 and 1001 are XORed. What is the distance?", options: ["0101", "0011", "1101"], answer: 0, explain: "1100 XOR 1001 is 0101, which is 5." },
+  { type: "mcq", q: "Why keep several contacts per bucket?", options: ["A failed contact must not break routing", "To make ids shorter", "To avoid hashing"], answer: 0, explain: "Nodes come and go, so spare contacts keep lookups working." }
+]} />
