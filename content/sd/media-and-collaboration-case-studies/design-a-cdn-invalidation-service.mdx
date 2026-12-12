@@ -1,0 +1,220 @@
+---
+title: "Design a CDN Invalidation Service"
+track: sd
+module: media-and-collaboration-case-studies
+order: 6
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/media-and-collaboration-case-studies/design-a-photo-sharing-service"]
+tags: ["cdn", "cache-invalidation", "media-pipeline"]
+type: case-study
+furtherReading:
+  - title: "RFC 9111 — HTTP Caching, Section 4.2 (Freshness)"
+    url: https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2
+  - title: "Amazon CloudFront — Invalidate files to remove content"
+    url: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html
+---
+
+A user replaces a photo. Its new thumbnail has a new URL, but a link to the latest thumbnail must keep working at the same address. One CDN region learns about the update immediately. Another misses the purge and still has a fresh copy of the old link. Design the service so the old link ages out on schedule and a delayed fetch can't put it back after the purge.
+
+## Requirements and sizing
+
+Serve immutable derivatives such as `/media/42/sha-b7/thumb.webp` with a long freshness lifetime. A stable alias such as `/media/42/latest` returns a small response containing the current derivative URL and an alias generation. Give the alias a shared-cache freshness lifetime of 30 seconds and a browser freshness lifetime of zero, for example with `Cache-Control: public, max-age=0, s-maxage=30, must-revalidate`. Disable CDN overrides that extend alias freshness or permit stale serving. If validation fails when the alias expires, return an error.
+
+Suppose there are 2,000 alias edits per second at peak, 12 regions, and two cache-key variants for each alias in every region. Full fan-out costs up to 2,000 × 12 × 2 = 48,000 regional key operations per second before retries. Batching 100 keys per regional call puts the ideal request rate at about 480 calls per second with full batches. Measure actual batch fill, event age, and retry volume before provisioning. A separate read estimate illustrates the cost of short TTLs. If 100,000 regional alias-variant keys are continuously hot, a 30-second TTL and one coalesced refresh per key imply about 3,300 refreshes per second, before purge-triggered refills.
+
+## Publication and regional generation checks
+
+Keep a monotonically increasing generation per alias. The publisher checks the expected generation and commits the new pointer and a durable outbox event in one transaction, after the derivative is readable by the serving origin. Retrying the same publish uses a stable operation ID. A rollback can point to older bytes under a **new** generation. This keeps the ordering of alias edits separate from the version of the derivative.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  P[Publisher] --> D[(Immutable derivatives)]
+  P --> A[(Alias metadata and outbox)]
+  A --> W[Purge workers]
+  W --> U[US cache]
+  W --> E[EU cache]
+  A --> R[Authoritative alias resolver]
+  R --> U
+  R --> E
+  D --> U
+  D --> E
+`} caption="The outbox fans out alias updates. Cache fills use the resolver for aliases and object storage for derivatives." />
+
+Each region in this design controls its cache fill and eviction path. For a purge event carrying generation 8, atomically record a per-alias generation floor of at least 8 and evict cached variants older than that floor. Keep the floor even if the cache entry is gone. Ignore duplicate and older events. When a fill completes, compare its generation with the floor **and** any newer cached entry before installing it. For example, a response for generation 7 that began before the purge must be discarded even if the cache slot is now empty. Retry against the authoritative resolver when a response is below the floor.
+
+Target the alias's exact cache keys, including any query or header variants, or use an alias-specific tag that covers those variants. Some CDNs require the original header values to purge custom cache keys. [Cloudflare purge by single-file](https://developers.cloudflare.com/cache/how-to/purge-cache/purge-by-single-file/#custom-cache-keys)
+
+Record completion per region after the floor and eviction take effect. Retry timeouts with backoff. A CDN API that only offers URL purge may evict a fresh replacement on retry and may lack atomic generation checks. With that API, use authoritative alias fills, account for in-flight responses, and verify what the provider's completion status means before promising the same guarantee. [Amazon CloudFront Developer Guide](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html)
+
+<ConceptWalkthrough
+  title="Publish and purge one alias"
+  edges={[{"from":"obj","to":"alias"},{"from":"alias","to":"edge"}]}
+  nodes={[{"id":"obj","label":"Object","x":24,"y":25},{"id":"alias","label":"Alias","x":50,"y":67},{"id":"edge","label":"Edge","x":76,"y":25}]}
+  frames={[
+    {"title":"Write the new derivative","note":"The new object is readable while the alias and edge still point to generation 7.","values":{"obj":"New","alias":"Gen 7","edge":"Gen 7"},"active":["obj"]},
+    {"title":"Commit the alias update","note":"The pointer and purge event for generation 8 commit together.","values":{"obj":"Ready","alias":"Gen 8","edge":"Gen 7"},"active":["alias"]},
+    {"title":"Apply the regional purge","note":"The edge records floor 8 and drops the old alias. A delayed generation 7 fill is rejected.","values":{"obj":"Ready","alias":"Gen 8","edge":"Floor 8"},"active":["edge"]},
+  ]}
+/>
+
+## Bound stale reads with remaining TTL
+
+An alias response with a 30-second freshness lifetime and a current age of 21 seconds has 9 seconds of freshness left. A shield that hands that response to another cache passes along its age. The receiving cache calculates freshness from the response's current age, including time it spends resident. At age 30, the response needs validation or replacement. Starting each tier at age zero would let an old alias outlive the expected window. [RFC 9111, Section 4.2](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2)
+
+If EU misses the purge, it can still serve generation 7 during those 9 seconds. On expiry, it must validate with an authoritative resolver. Use generation-aware validators so an old alias can't receive a fresh `304` after a pointer change. An old in-flight response must carry its original age through delivery. The 30-second bound depends on these rules and on every cache tier honoring them. One region's purge acknowledgement covers that region, while browser and other downstream caches follow their own HTTP freshness rules.
+
+<ConceptWalkthrough
+  title="Recover when a region misses the purge"
+  nodes={[{"id":"us","label":"US","x":24,"y":25},{"id":"ttl","label":"EU TTL","x":50,"y":67},{"id":"eu","label":"EU","x":76,"y":25}]}
+  frames={[
+    {"title":"US applies the purge","note":"US refills with generation 8. EU still serves generation 7 with 9 seconds of freshness left.","values":{"us":"Gen 8","ttl":"9s left","eu":"Gen 7"},"active":["us"]},
+    {"title":"EU reaches expiry","note":"At age 30 the old entry can no longer answer a request. EU asks the resolver for the current alias.","values":{"us":"Gen 8","ttl":"0s left","eu":"Miss"},"active":["ttl","eu"]},
+    {"title":"EU fills from the resolver","note":"Generation 8 starts its own freshness lifetime. Its derivative is fetched by its immutable URL.","values":{"us":"Gen 8","ttl":"30s left","eu":"Gen 8"},"active":["eu"]},
+  ]}
+/>
+
+## Run the Python model
+
+The model uses logical timestamps and one region-local cache instance per region. A purge takes an explicit list of alias variant keys. The example models each cache operation as atomic and carries a fill's current age into its expiry deadline. The eight independent tests each create fresh state.
+
+<CodeRunner language="python" code={`
+from dataclasses import dataclass, field
+import sys
+import unittest
+
+
+@dataclass(frozen=True)
+class AliasEntry:
+    generation: int
+    expires_at: int
+
+    def remaining_ttl(self, now: int) -> int:
+        return max(0, self.expires_at - now)
+
+
+@dataclass
+class Region:
+    floors: dict[str, int] = field(default_factory=dict)
+    aliases: dict[tuple[str, str], AliasEntry] = field(default_factory=dict)
+    derivatives: dict[str, bytes] = field(default_factory=dict)
+
+    def purge(self, alias: str, generation: int, variants: tuple[str, ...]):
+        if generation <= self.floors.get(alias, 0):
+            return
+        self.floors[alias] = generation
+        for variant in variants:
+            key = (alias, variant)
+            current = self.aliases.get(key)
+            if current and current.generation < generation:
+                del self.aliases[key]
+
+    def fill(self, key: tuple[str, str], generation: int, now: int,
+             age: int = 0, ttl: int = 30) -> bool:
+        current = self.aliases.get(key)
+        if generation < self.floors.get(key[0], 0) or age >= ttl:
+            return False
+        if current and generation < current.generation:
+            return False
+        self.aliases[key] = AliasEntry(generation, now + ttl - age)
+        return True
+
+    def read(self, key: tuple[str, str], now: int) -> int | None:
+        entry = self.aliases.get(key)
+        floor = self.floors.get(key[0], 0)
+        if entry and entry.remaining_ttl(now) > 0 and entry.generation >= floor:
+            return entry.generation
+        return None
+
+
+class CacheTests(unittest.TestCase):
+    def setUp(self):
+        self.region = Region()
+        self.webp = ("/media/42/latest", "webp")
+        self.jpeg = ("/media/42/latest", "jpeg")
+        self.other = ("/media/99/latest", "webp")
+        self.variants = ("webp", "jpeg")
+
+    def test_selective_purge(self):
+        path = "/media/42/sha-a2/thumb.webp"
+        self.region.derivatives[path] = b"old thumbnail"
+        for key in (self.webp, self.jpeg, self.other):
+            self.region.fill(key, 7, now=0)
+        self.region.purge(self.webp[0], 8, self.variants)
+        self.assertNotIn(self.webp, self.region.aliases)
+        self.assertNotIn(self.jpeg, self.region.aliases)
+        self.assertEqual(self.region.read(self.other, now=1), 7)
+        self.assertEqual(self.region.derivatives[path], b"old thumbnail")
+
+    def test_late_fill_after_purge(self):
+        self.region.purge(self.webp[0], 8, self.variants)
+        self.assertFalse(self.region.fill(self.webp, 7, now=10))
+        self.assertIsNone(self.region.read(self.webp, now=10))
+
+    def test_old_fill_cannot_replace_new_entry(self):
+        self.region.fill(self.webp, 9, now=10)
+        self.assertFalse(self.region.fill(self.webp, 8, now=11))
+        self.assertEqual(self.region.read(self.webp, now=11), 9)
+
+    def test_duplicate_and_reordered_events(self):
+        self.region.purge(self.webp[0], 9, self.variants)
+        self.region.fill(self.webp, 9, now=10)
+        self.region.purge(self.webp[0], 9, self.variants)
+        self.region.purge(self.webp[0], 8, self.variants)
+        self.assertEqual(self.region.floors[self.webp[0]], 9)
+        self.assertEqual(self.region.read(self.webp, now=11), 9)
+
+    def test_purge_keeps_newer_entry(self):
+        self.region.fill(self.webp, 9, now=10)
+        self.region.purge(self.webp[0], 8, self.variants)
+        self.assertEqual(self.region.read(self.webp, now=11), 9)
+
+    def test_remaining_ttl(self):
+        self.assertTrue(self.region.fill(self.webp, 7, now=100, age=21))
+        entry = self.region.aliases[self.webp]
+        self.assertEqual(entry.remaining_ttl(100), 9)
+        self.assertEqual(self.region.read(self.webp, now=108), 7)
+        self.assertIsNone(self.region.read(self.webp, now=109))
+
+    def test_expired_fill_is_rejected(self):
+        self.assertFalse(self.region.fill(self.webp, 7, now=100, age=30))
+
+    def test_missed_region_recovers_on_expiry(self):
+        eu = Region()
+        eu.fill(self.webp, 7, now=100, age=21)
+        self.region.purge(self.webp[0], 8, self.variants)
+        self.region.fill(self.webp, 8, now=100)
+        self.assertEqual(self.region.read(self.webp, now=100), 8)
+        self.assertEqual(eu.read(self.webp, now=100), 7)
+        self.assertIsNone(eu.read(self.webp, now=109))
+        self.assertTrue(eu.fill(self.webp, 8, now=109))
+        self.assertEqual(eu.read(self.webp, now=109), 8)
+
+
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(CacheTests)
+result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(suite)
+assert result.wasSuccessful()
+`} />
+
+## Failure modes and trade-offs
+
+Persist regional generation floors across worker restarts or rebuild them before allowing fills. Coalesce concurrent misses for the same cache key to protect the resolver, and track oldest unacknowledged purge age, per-region served generations, and stale-fill rejections. Retain old derivatives for the time that previously issued references are supported. Alias purges leave direct derivative URLs reachable.
+
+<TradeOffs caption="How should stable URLs pick up changes?" rows={[
+  {option:"Short alias TTL alone",pros:"Simple control plane and predictable expiry",cons:"Every region can lag until expiry and frequent refreshes increase resolver load",chooseWhen:"The product tolerates the full TTL after an edit"},
+  {option:"Selective purge plus short alias TTL",pros:"Typical propagation is faster and missed events still age out",cons:"Needs regional delivery tracking, cache-key coverage, and fill ordering",chooseWhen:"Edits should appear quickly across regions"},
+  {option:"Revalidate the alias on each use",pros:"Each successful validation can see the current authoritative generation",cons:"Adds resolver traffic and latency and depends on resolver availability",chooseWhen:"The stable URL has a tighter freshness requirement"}
+]} />
+
+## Practice
+
+1. A shield forwards generation 12 at age 26 seconds. US applies the purge for generation 13 immediately, and EU misses it. Compute how long EU can serve generation 12 after receiving it. Explain what US should do if the same shield response arrives after its purge.
+2. Two retries deliver purge events for generations 17 and 16 in that order, while a generation 18 fill has already arrived for WebP. Trace the floor and the WebP entry after both events. Then describe the outcome for a delayed generation 16 JPEG fill.
+3. Recalculate the peak regional key-operation rate for 24 regions and three variants per alias. Choose a measurement that would show whether coalescing rapid edits for the same alias is reducing queue lag.
+
+## Quiz
+
+<Quiz id="sd-design-a-cdn-invalidation-service" tags={["cdn", "cache-invalidation"]} questions={[
+  {"type":"mcq","q":"A generation 7 fill returns after the region applied purge generation 8. What should happen?","options":["Cache it if the alias slot is empty","Reject it using the remembered generation floor","Purge the immutable thumbnail first"],"answer":1,"explain":"The floor survives eviction and rejects a delayed response even when the cache entry is gone."},
+  {"type":"mcq","q":"A 30-second alias arrives from a shield with an age of 21 seconds. How much freshness remains on arrival?","options":["9 seconds","21 seconds","30 seconds"],"answer":0,"explain":"The downstream cache uses the original response age. Freshness ends when current age reaches 30 seconds."},
+  {"type":"mcq","q":"Which keys should a normal pointer update purge?","options":["All derivatives under the media prefix","Only the most popular alias variant","All cached variants of the stable alias"],"answer":2,"explain":"The pointer changed under its stable URL. Existing derivative URLs still identify the same bytes."},
+]} />

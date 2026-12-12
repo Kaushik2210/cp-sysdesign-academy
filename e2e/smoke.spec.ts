@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("422");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("423");
   });
 });
 
@@ -2210,6 +2210,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/matching-and-assignment/minimum-edge-cover/", [
       ["Improve a maximal matching on a four-vertex path","Flip all three edges"],
       ["Cover the unmatched endpoint on a five-vertex path","Keep all three edges"],
+    ], true],
+    ["/sd/media-and-collaboration-case-studies/design-a-cdn-invalidation-service/", [
+      ["Publish and purge one alias","Apply the regional purge"],
+      ["Recover when a region misses the purge","EU fills from the resolver"],
     ], true],
   ];
 
