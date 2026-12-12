@@ -1,0 +1,132 @@
+---
+title: "Offline Minimum with Disjoint Sets"
+track: cp
+module: heaps-and-ordered-sets
+order: 10
+difficulty: hard
+estMinutes: 25
+prerequisites: ["cp/graphs/union-find", "cp/heaps-and-ordered-sets/heap-internals-and-k-way-merge"]
+tags: ["offline algorithms", "union find", "priority queue"]
+type: lesson
+furtherReading:
+  - title: "Gabow and Tarjan (1985), A Linear-Time Algorithm for a Special Case of Disjoint Set Union, Section 4(3)"
+    url: https://par.cse.nsysu.edu.tw/resource/paper/2024/240730/A%20Linear-Time%20Algorithm%20for%20a%20Special%20Case%20of%20Disjoint%20Set%20Union.pdf#page=10
+---
+
+Given the full sequence of insertions and extract-min calls, you can work through the keys from smallest to largest. Each key claims the first unfilled extraction after its insertion. A disjoint-set union (DSU) finds that slot without scanning over filled slots one at a time.
+
+## Turn extractions into slots
+
+Each key from 1 through $n$ is inserted once. There are $m$ extract-min calls, written as `E`, and each has at least one live key when replayed in input order. Number the extractions from 1 through $m$. Record, for each key, the number of the next extraction after its insertion. Give keys inserted after the last extraction the sentinel slot $m+1$.
+
+For `4, 2, E, 1, E, E, 3`, keys 4 and 2 start at slot 1, key 1 starts at slot 2, and key 3 starts at the sentinel. Slot 3 exists even though there are no insertions between the second and third extractions.
+
+<ConceptWalkthrough
+  title="Map insertions to extraction slots"
+  nodes={[{"id":"first","label":"Slot 1","x":24,"y":25},{"id":"second","label":"Slot 2","x":50,"y":67},{"id":"third","label":"Slot 3","x":76,"y":25}]}
+  frames={[
+    {"title":"Record the first group","note":"The first E closes slot 1. Keys 4 and 2 can first be extracted here.","values":{"first":"4, 2","second":"Pending","third":"Pending"},"active":["first"]},
+    {"title":"Record the second group","note":"Key 1 appears after the first E, so its first eligible extraction is slot 2.","values":{"first":"4, 2","second":"1","third":"Pending"},"active":["second"]},
+    {"title":"Keep the empty slot","note":"The third E follows the second immediately. Slot 3 still exists. Key 3 arrives after it and gets the sentinel.","values":{"first":"4, 2","second":"1","third":"Empty"},"active":["third"]},
+  ]}
+/>
+
+## Fill slots by increasing key
+
+Each DSU component is a consecutive interval of slots. Its rightmost slot is the only unfilled slot in the interval, or the sentinel. Initially every slot is a singleton. To place a key, find the component of its starting slot and read the rightmost slot from the root's metadata. If that slot is the sentinel, the key is never extracted. Otherwise write the key there and union the component with the component containing the next slot.
+
+<ConceptWalkthrough
+  title="Fill slots and skip claimed extractions"
+  nodes={[{"id":"first","label":"Slot 1","x":24,"y":25},{"id":"second","label":"Slot 2","x":50,"y":67},{"id":"third","label":"Slot 3","x":76,"y":25}]}
+  frames={[
+    {"title":"Key 1 fills slot 2","note":"Key 1 starts at slot 2. After assigning it, union slots 2 and 3 so future searches can reach slot 3.","values":{"first":"Open","second":"1","third":"Open"},"active":["second","third"]},
+    {"title":"Key 2 fills slot 1","note":"Key 2 starts at slot 1. Filling it joins slot 1 to the interval ending at slot 3.","values":{"first":"2","second":"1","third":"Open"},"active":["first","third"]},
+    {"title":"Key 4 fills slot 3","note":"Key 3 starts at the sentinel. Key 4 starts at slot 1 and skips both claimed slots. Read the answers in extraction order as 2, 1, 4.","values":{"first":"2","second":"1","third":"4"},"active":["third"]},
+  ]}
+/>
+
+To see why this works, consider the operation sequence after removing every already processed key and its assigned extraction. The smallest remaining key survives from its insertion until the first remaining extraction that follows it, where it must be the minimum. Removing that insertion and extraction preserves the replay for all other keys, since the removed extraction would have taken only that key. If no extraction follows it, removing its insertion also leaves the other answers intact. The DSU finds that first remaining extraction, so induction gives the same answers as a chronological replay.
+
+## Run and verify
+
+The code uses zero-based slots. The sentinel is index `m`, and `rightmost` stores each component's endpoint at its current root.
+
+<CodeRunner language="python" code={`
+from heapq import heappop, heappush
+
+
+def offline_minimum(operations, n):
+    start = [0] * (n + 1)
+    m = 0
+    for operation in operations:
+        if operation == "E":
+            m += 1
+        else:
+            start[operation] = m
+
+    parent = list(range(m + 1))
+    size = [1] * (m + 1)
+    rightmost = list(range(m + 1))
+
+    def find(slot):
+        while slot != parent[slot]:
+            parent[slot] = parent[parent[slot]]
+            slot = parent[slot]
+        return slot
+
+    extracted = [None] * m
+    for key in range(1, n + 1):
+        root = find(start[key])
+        slot = rightmost[root]
+        if slot == m:
+            continue
+
+        extracted[slot] = key
+        neighbor = find(slot + 1)
+        if size[root] < size[neighbor]:
+            root, neighbor = neighbor, root
+        parent[neighbor] = root
+        size[root] += size[neighbor]
+        rightmost[root] = max(rightmost[root], rightmost[neighbor])
+
+    return extracted
+
+
+def heap_replay(operations):
+    heap = []
+    extracted = []
+    for operation in operations:
+        if operation == "E":
+            extracted.append(heappop(heap))
+        else:
+            heappush(heap, operation)
+    return extracted
+
+
+operations = [4, 2, "E", 1, "E", "E", 3]
+assert offline_minimum(operations, 4) == heap_replay(operations) == [2, 1, 4]
+assert offline_minimum([3, 2, 1, "E", "E", "E"], 3) == [1, 2, 3]
+assert offline_minimum([1, "E", 3, 2], 3) == [1]
+assert offline_minimum([2, 1], 2) == []
+assert offline_minimum([], 0) == []
+print("All five assertions passed.")
+`} />
+
+## Complexity and pitfalls
+
+The scan takes $O(n+m)$ time. With path compression and union by size, the total time is $O((n+m)\alpha(m+1))$ and extra space is $O(n+m)$. The dense key range gives increasing key order directly. For arbitrary distinct comparable keys, sorting adds $O(n\log n)$ time.
+
+- The DSU root can lie anywhere in its component. Read the earliest available slot from `rightmost[find(start[key])]`.
+- Keep slots for consecutive extractions, and keep the sentinel even when the final insertion group is empty.
+- Use a heap for streaming input that needs immediate answers. It handles arbitrary comparable keys in $O(\log(h+2))$ time per operation for a maximum live heap size of $h$, with $O(h)$ working space.
+
+## Practice
+
+Trace `6, 3, E, 4, 1, E, E, 2, E, 5`. For each key in increasing order, record its starting slot and the slot it claims, or mark it as unextracted. Then read the answers in extraction order and check them with `heap_replay`.
+
+## Quiz
+
+<Quiz id="cp-offline-minimum" tags={["offline algorithms", "union find"]} questions={[
+  {"type":"mcq","q":"Key 1 is inserted after the first extraction. Which slot can it claim?","options":["The first unfilled slot after its insertion, if one exists","The first slot in the entire sequence","The last slot in the entire sequence"],"answer":0,"explain":"A key can only be extracted after it arrives. The DSU starts the search at that key's first eligible slot."},
+  {"type":"mcq","q":"What must you update after joining a filled slot's component to its right neighbor?","options":["The starting slot for every key in the left component","The rightmost slot stored at the surviving root","The output order of the assigned keys"],"answer":1,"explain":"Union by size chooses the root. Its rightmost-slot metadata tells future searches where the interval ends."},
+]} />
