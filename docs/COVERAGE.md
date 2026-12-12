@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 411 lessons there are 694 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 412 lessons there are 696 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 452 trackable steps and 2 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 453 trackable steps and 2 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -88,7 +88,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 22 Case studies: regional reliability | Partial (regional writer ownership, replication gaps, fenced promotion, tenant cell isolation and moves, capacity-aware failover and shedding, fair multi-tenant queues, scoped tenant restore, session-consistent reads, database connection leasing across failover, online shard splits, and erasure-coded object repair) | 9 |
 | 23 Case studies: trust and governance | Partial (revision-aware authorization decisions and tamper-evident audit logs, replay-safe data erasure, time-limited privileged access, and versioned retention with legal holds) | 5 |
 | 24 Case studies: platform operations | Partial (progressive delivery, fenced metric callbacks, credential rotation, incident telemetry under backpressure, backlog-aware worker scaling, workload placement, artifact provenance gates, durable workflow versioning, safe proxy configuration rollout, live-safe data backfills, and capacity testing under open-loop load) | 10 |
-| 25 Case studies: billing and data quality | Partial (idempotent usage metering, versioned corrections, settlement reconciliation, and snapshot-bound quality gates) | 3 |
+| 25 Case studies: billing and data quality | Partial (idempotent usage metering, versioned corrections, settlement reconciliation, snapshot-bound quality gates, and prepaid budget reservations) | 4 |
 | 26 ML platform case studies | Partial (point-in-time feature storage, staged model deployment, recommendation serving and experiment evaluation, recoverable distributed training, model decision review queues, and layout-aware document ingestion) | 6 |
 | 27 Object-oriented design and patterns | Complete (3: SOLID principles in practice, creational and structural patterns, behavioural patterns; examples are in Python, so patterns that dissolve into functions there are called out) | 3 |
 | 28 LLD case studies | Partial (parking lot, LRU cache, vending machine, elevator system, rate limiter, library management, expense splitter, logger, in-memory file system invariants, tic-tac-toe state transitions, ticket booking hold and confirmation rules, chess move validation and king safety, bounded task execution, and timing wheels for connection deadlines) | 14 |

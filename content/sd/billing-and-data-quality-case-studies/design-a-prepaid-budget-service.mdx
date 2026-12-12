@@ -1,0 +1,122 @@
+---
+title: "Design Prepaid Budget Reservations"
+track: sd
+module: billing-and-data-quality-case-studies
+order: 4
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/billing-and-data-quality-case-studies/design-a-usage-metering-service"]
+tags: ["reservations","idempotency","budgets"]
+type: case-study
+furtherReading:
+  - title: "PostgreSQL documentation on transaction isolation"
+    url: "https://www.postgresql.org/docs/current/transaction-iso.html"
+---
+
+A rendering platform must reject a job when its prepaid credits cannot cover a conservative maximum cost. Deducting only after execution allows simultaneous jobs to overspend. Holding the estimate forever wastes usable credits. Reserve first, then settle a known cost or release the hold.
+
+## Define the invariant
+
+For each account let available credits equal funded credits minus captured credits and active holds. A reserve operation checks availability and records a new hold atomically. Store integer credit units. Scope the idempotency key to the account and enforce that a repeated key has the same approved amount and job identity.
+
+<Diagram kind="mermaid" code={`flowchart LR
+  J[Job admission] --> R[Reservation service]
+  R --> A[(Account and holds)]
+  R --> Q[Dispatch outbox]
+  Q --> W[Workers]
+  W --> R
+`} caption="Admission reserves credits before publishing work. Settlement uses the same reservation identity." />
+
+| Operation | Contract |
+| --- | --- |
+| Reserve | Create a hold and dispatch intent in one transaction. |
+| Capture | Turn the hold into a terminal debit at a cost within the reserved amount. |
+| Release | Return held credits only when the job cannot charge against the old reservation. |
+| Read | Return posted balance, held amount, and available capacity. |
+
+<ConceptWalkthrough
+  title="Reserve before sending expensive work"
+  nodes={[{"id":"n0","label":"Available","x":24,"y":25},{"id":"n1","label":"Request","x":50,"y":67},{"id":"n2","label":"Held","x":76,"y":25}]}
+  frames={[
+    {"title":"Start with a funded account","note":"Two jobs each ask for 60 credits.","values":{"n0":"100","n1":"60 each","n2":"Zero"},"active":["n0","n1"]},
+    {"title":"Approve the first job","note":"The reservation consumes 60 of the available credits.","values":{"n0":"40","n1":"Accepted","n2":"60"},"active":["n0","n2"]},
+    {"title":"Reject the second job","note":"The second job cannot cover its maximum cost.","values":{"n0":"40","n1":"Rejected","n2":"60"},"active":["n1","n2"]},
+  ]}
+/>
+
+## Handle work that outlives its reservation
+
+Serialize transitions for each account or apply an atomic conditional update and retry conflicts. An outbox retry uses the same operation identity. A provider response lost after capture should produce the same outcome on retry. Store terminal outcomes long enough to cover delayed delivery.
+
+A wall-clock expiry alone cannot prove a job stopped consuming resources. Before reclaiming a hold, fence the old attempt at the resource layer or reconcile its outcome. Keep an unresolved hold while external execution may still settle. Increment the attempt generation when reassigning work and reject stale callbacks. If a job can exceed its estimate, reserve more before it continues or bound its resource usage.
+
+<ConceptWalkthrough
+  title="Resolve one terminal result per hold"
+  nodes={[{"id":"n0","label":"Hold","x":24,"y":25},{"id":"n1","label":"Callback","x":50,"y":67},{"id":"n2","label":"Ledger","x":76,"y":25}]}
+  frames={[
+    {"title":"Finish below the estimate","note":"The active hold was 60 and the actual cost is 45.","values":{"n0":"60","n1":"Cost 45","n2":"Pending"},"active":["n1"]},
+    {"title":"Capture and release the difference","note":"Settle 45 and free the unused 15 in one transition.","values":{"n0":"Closed","n1":"Accepted","n2":"Debit 45"},"active":["n0","n2"]},
+    {"title":"Replay the same callback","note":"Return the existing outcome without another debit.","values":{"n0":"Closed","n1":"Duplicate","n2":"Debit 45"},"active":["n1","n2"]},
+  ]}
+/>
+
+At 20,000 job starts/s, the common path handles at least 40,000 reserve and terminal transitions/s. Partition by account and measure the busiest account separately. A strict budget for a hot account creates a coordination point. Regional escrow can split the funded credits into disjoint spending allocations, with idle capacity and transfers as the cost.
+
+<TradeOffs caption="Choose the spending authority" rows={[
+  {option:"One writer per account",pros:"Simple balance invariant and retries",cons:"Hot accounts bottleneck at one owner",chooseWhen:"A single account fits its write budget"},
+  {option:"Disjoint regional escrow",pros:"Local admissions with limited shared coordination",cons:"Idle regional allocations can strand credit",chooseWhen:"Regional latency dominates and quotas can be rebalanced"}
+]} />
+
+## Interview prompt
+
+A job reserved 60 credits, started rendering, and then stopped heartbeating. Show why automatically releasing its hold can violate the budget. Propose the signals needed to distinguish stopped work from an unreachable but still active worker.
+
+## Run and verify
+
+<CodeRunner language="python" code={`
+class Budget:
+    def __init__(self, funded):
+        self.funded = funded
+        self.holds = {}
+        self.spent = {}
+
+    def available(self):
+        return self.funded - sum(self.holds.values()) - sum(v[1] for v in self.spent.values())
+
+    def reserve(self, request, amount):
+        if request in self.spent:
+            return self.spent[request][0] == amount
+        if request in self.holds:
+            return self.holds[request] == amount
+        if amount <= 0 or amount > self.available():
+            return False
+        self.holds[request] = amount
+        return True
+
+    def capture(self, request, actual):
+        if request in self.spent:
+            return self.spent[request][1] == actual
+        limit = self.holds.get(request)
+        if limit is None or not 0 <= actual <= limit:
+            return False
+        self.spent[request] = (self.holds.pop(request), actual)
+        return True
+
+
+account = Budget(100)
+assert account.reserve('job-a', 60)
+assert not account.reserve('job-a', 70)
+assert not account.reserve('job-b', 60)
+assert not account.capture('job-a', 61)
+assert account.capture('job-a', 45)
+assert account.capture('job-a', 45)
+assert not account.capture('job-a', 44)
+assert account.available() == 55
+assert account.reserve('job-b', 55)
+assert account.available() == 0
+print('Checked atomic-state invariants and repeat capture behavior in a sequential model.')
+`} />
+
+## Quiz
+
+<Quiz id="sd-design-a-prepaid-budget-service" tags={["reservations","idempotency","budgets"]} questions={[{"type":"mcq","q":"When can a hold safely be released after a worker timeout?","options":["After proving the old attempt cannot spend against it","As soon as one heartbeat is missed","Whenever the account is short of credits"],"answer":0,"explain":"An unreachable worker can still be consuming resources. The system needs a fence or a resolved outcome."},{"type":"mcq","q":"What does a capture of 45 against a hold of 60 do?","options":["Debit 105 in total","Post a debit of 45 and free the leftover 15","Keep holding 60 after settlement"],"answer":1,"explain":"Capture replaces the temporary hold with the actual terminal debit."}]} />

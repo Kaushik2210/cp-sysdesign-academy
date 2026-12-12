@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("411");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("412");
   });
 });
 
@@ -2166,6 +2166,10 @@ test.describe("concept walkthroughs at phone width", () => {
     ["/cp/heaps-and-ordered-sets/k-shortest-walks/", [
       ["Keep distinct arrivals even when their costs tie","Accept the tied arrival"],
       ["Prune after k earlier prefixes","Discard the later prefix"],
+    ], true],
+    ["/sd/billing-and-data-quality-case-studies/design-a-prepaid-budget-service/", [
+      ["Reserve before sending expensive work","Reject the second job"],
+      ["Resolve one terminal result per hold","Replay the same callback"],
     ], true],
   ];
 
