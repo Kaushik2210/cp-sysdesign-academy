@@ -1,0 +1,133 @@
+---
+title: "Merkle Trees and Anti-Entropy Repair"
+track: sd
+module: distributed-theory
+order: 7
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/distributed-theory/failure-detection-and-gossip"]
+tags: [merkle-tree, anti-entropy, replication, hashing, repair]
+type: lesson
+furtherReading:
+  - title: "DeCandia et al., Dynamo: Amazon's Highly Available Key-value Store"
+    url: https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf
+  - title: "Apache Cassandra documentation: Repair"
+    url: https://cassandra.apache.org/doc/latest/cassandra/operating/repair.html
+---
+
+## Intuition
+
+Two replicas of the same data slowly drift apart: a write was missed, a disk lost a block, a node was down. To repair them you must find **which keys differ**. Sending every key and value to compare is far too expensive. Comparing a single **hash of everything** says only whether they differ, not where.
+
+A **Merkle tree** gives both. Hash each key's value, then hash pairs of hashes upward until one **root hash** remains. If two replicas have the same root, they hold identical data. If the roots differ, compare the two child hashes and **descend only into the subtrees that differ**. The cost is proportional to the number of differences, times the depth, instead of the size of the data.
+
+## Building the tree
+
+1. Split the key space into ranges (for example 4,096 buckets) and compute a hash of the data in each bucket. These are the leaves.
+2. Each parent is the hash of its two children's hashes.
+3. The root summarises everything. Changing one value changes its leaf and every ancestor, so the root changes.
+
+## Finding differences
+
+Two nodes exchange roots. If they match, stop. Otherwise, exchange the children, recurse into each pair that differs, and at a leaf you have a differing bucket. Then exchange the actual keys in just those buckets and keep the newer versions.
+
+Systems such as Dynamo, Cassandra and Riak run this as a background **anti-entropy** job, in addition to quorum writes and read repair. Git and blockchains use the same idea to detect changes.
+
+## Trying it
+
+The demo builds trees over 4,096 values with SHA-256. It checks that identical replicas stop at the root with one comparison, then changes 1, 8, 64 and 512 values and asserts the descent finds exactly the changed keys while counting hash comparisons.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import random
+
+def h(data):
+    return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+def build(values):
+    # values is a list whose length is a power of two; level 0 holds the leaf hashes
+    levels = [[h(v) for v in values]]
+    while len(levels[-1]) > 1:
+        prev = levels[-1]
+        levels.append([h(prev[i] + prev[i + 1]) for i in range(0, len(prev), 2)])
+    return levels
+
+def diff(a, b):
+    # compare two trees from the root down, descending only where hashes differ
+    found, compared = [], 0
+    stack = [(len(a) - 1, 0)]
+    while stack:
+        level, index = stack.pop()
+        compared += 1
+        if a[level][index] == b[level][index]:
+            continue
+        if level == 0:
+            found.append(index)
+        else:
+            stack.append((level - 1, 2 * index))
+            stack.append((level - 1, 2 * index + 1))
+    return sorted(found), compared
+
+rng = random.Random(15)
+size = 4096
+base = ["value-" + str(i) for i in range(size)]
+tree_a = build(base)
+assert diff(tree_a, build(base)) == ([], 1)
+print("identical replicas: found no differences after comparing 1 hash (the root)")
+
+for changed in (1, 8, 64, 512):
+    other = base[:]
+    spots = rng.sample(range(size), changed)
+    for i in spots:
+        other[i] = "stale-" + str(i)
+    found, compared = diff(tree_a, build(other))
+    assert found == sorted(spots)
+    print(f"{changed:4} keys differ: found exactly those keys with {compared:5} hash comparisons (comparing every key would take {size})")
+`} />
+
+With few differences the descent touches a tiny fraction of the tree. With many, it approaches the full size, so a tree is only a win when replicas are mostly in sync.
+
+<ConceptWalkthrough title="Descend where hashes differ" nodes={[
+  {"id":"root","label":"Root","x":50,"y":20},
+  {"id":"left","label":"Left","x":25,"y":50},
+  {"id":"right","label":"Right","x":75,"y":50},
+  {"id":"leaf","label":"Leaf","x":75,"y":80},
+]} edges={[
+  {"from":"root","to":"left"},
+  {"from":"root","to":"right"},
+  {"from":"right","to":"leaf"},
+]} frames={[
+  {"title":"Roots differ","note":"The two replicas compare root hashes. They are not equal, so something below has changed.","active":["root"],"values":{"root":"differ"}},
+  {"title":"Compare the children","note":"The left children match, so that whole half is skipped. The right children differ, so only that side is explored.","active":["left","right"],"values":{"left":"same","right":"differ"}},
+  {"title":"Reach the leaf","note":"The descent ends at a leaf whose hashes differ. Only the keys in that bucket are exchanged and repaired.","active":["right","leaf"],"values":{"right":"differ","leaf":"repair"}},
+]} />
+
+## Trade-offs
+
+<TradeOffs caption="Keeping replicas in sync" rows={[
+  { option: "Compare everything", pros: "Simplest", cons: "Moves all the data", chooseWhen: "Tiny datasets" },
+  { option: "Merkle tree repair", pros: "Work follows the number of differences", cons: "Must keep the tree up to date", chooseWhen: "Large replicated stores that are mostly in sync" },
+  { option: "Read repair only", pros: "No background job", cons: "Cold keys stay out of date", chooseWhen: "Hot, frequently read data" },
+  { option: "Log shipping", pros: "Exact, ordered", cons: "Needs a shared log", chooseWhen: "Leader-based replication" }
+]} />
+
+## Pitfalls
+
+- Hashing values that include fields which legitimately differ between replicas, such as local timestamps. The hashes will never match.
+- A tree computed over data that is changing. Snapshot the range or accept false differences.
+- Rebuilding the whole tree for every write. Update the path of one leaf, or rebuild on a schedule.
+- Using a short hash that can collide, which would hide a difference. Use a strong hash.
+- Too few buckets, so each differing leaf holds a huge range to compare.
+- Too many buckets, so the tree itself costs more memory than it saves.
+
+## What would you choose and why?
+
+A key-value store holds 2 billion keys in each of three replicas, and typically a few thousand keys per day fail to reach one replica. How many buckets would you use per tree, how often would you repair, and what would you do about keys that are deleted?
+
+## Quiz
+
+<Quiz id="sd-m11-merkle-anti-entropy" tags={["merkle", "repair"]} questions={[
+  { type: "mcq", q: "What does an equal root hash tell you?", options: ["The two replicas hold the same data", "Only the first key matches", "Nothing, hashes always collide"], answer: 0, explain: "With a strong hash, equal roots mean identical contents." },
+  { type: "mcq", q: "Where does the descent go after comparing two children?", options: ["Only into children whose hashes differ", "Into every child", "Back to the root"], answer: 0, explain: "Matching subtrees are skipped completely." },
+  { type: "mcq", q: "When is a Merkle tree a poor fit?", options: ["When most keys differ between replicas", "When replicas are almost identical", "When the store is large"], answer: 0, explain: "With many differences the descent touches almost the whole tree." },
+  { type: "predict", q: "A tree has 4096 leaves. How many levels is that, counting the leaves and the root?", options: ["13", "12", "4096"], answer: 0, explain: "The depth is log2 of 4096, which is 12, giving 13 levels." }
+]} />

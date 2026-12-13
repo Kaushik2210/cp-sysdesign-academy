@@ -1,0 +1,176 @@
+---
+title: "Hinted Handoff and Read Repair in Quorum Stores"
+track: sd
+module: databases-2
+order: 9
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/databases-2/replication"]
+tags: [quorum, sloppy-quorum, hinted-handoff, read-repair, dynamo]
+type: lesson
+furtherReading:
+  - title: "DeCandia et al., Dynamo: Amazon's Highly Available Key-value Store"
+    url: https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf
+  - title: "Apache Cassandra documentation: Hints"
+    url: https://cassandra.apache.org/doc/latest/cassandra/operating/hints.html
+---
+
+## Intuition
+
+Leaderless stores such as Dynamo and Cassandra keep each key on **N replicas** and need only **W** of them to acknowledge a write and **R** to answer a read. If R plus W is greater than N, every read set overlaps every write set, so a read sees the latest write. That is a **strict quorum**.
+
+The price is availability. If too many of a key's replicas are down, writes and reads **fail**, even though other healthy machines exist. Two techniques bring availability back, and two more bring the data back in line.
+
+## Sloppy quorums and hinted handoff
+
+With a **sloppy quorum**, when a replica from the key's preference list is down, the write goes to a **stand-in node** outside the list and is stored with a **hint**: "this belongs to node B". The stand-in's acknowledgement counts towards W, so the write succeeds. When B returns, the stand-in **hands off** the hinted data and deletes it.
+
+The cost: for a while the write is **not on the nodes a reader will ask**. A read of two live preference replicas can miss it. The guarantee R plus W above N no longer holds.
+
+## Read repair
+
+On a read, the coordinator compares the versions it gets back. If a replica returned an older one, the coordinator **writes the newest version back** to it. Hot keys heal quickly. Keys that are never read stay stale, so stores also run background repair, such as [Merkle tree anti-entropy](/sd/distributed-theory/merkle-trees-and-anti-entropy/).
+
+## Simulate it
+
+The demo has 5 nodes, 3 replicas per key, W = 2 and R = 2. Nodes fail and recover at random, with at most two down at once, over 20,000 operations. It runs four setups: strict quorum, sloppy without handoff, sloppy with handoff where **30 percent of hints are lost**, and the same plus read repair. It reports how many writes are accepted, how many reads return an older version than the last acknowledged write, and how many replicas are still behind at the end.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+NODES, N, W, R = 5, 3, 2, 2
+
+class Cluster:
+    def __init__(self, sloppy, handoff, repair, rng, hint_loss):
+        self.sloppy, self.handoff, self.repair = sloppy, handoff, repair
+        self.rng, self.hint_loss = rng, hint_loss
+        self.store = [dict() for _ in range(NODES)]
+        self.hints = [[] for _ in range(NODES)]
+        self.down = set()
+
+    def preference(self, key):
+        return [(key + i) % NODES for i in range(N)]
+
+    def write(self, key, version):
+        acks = 0
+        for n in self.preference(key):
+            if n not in self.down:
+                self.store[n][key] = max(self.store[n].get(key, 0), version)
+                acks += 1
+        if self.sloppy:
+            for n in self.preference(key):
+                if n in self.down:
+                    stand_in = next((m for m in range(NODES) if m not in self.preference(key) and m not in self.down), None)
+                    if stand_in is not None:
+                        self.hints[stand_in].append((n, key, version))     # hold the write for the absent node
+                        acks += 1
+        return acks >= W
+
+    def read(self, key):
+        live = [n for n in self.preference(key) if n not in self.down]
+        if len(live) < R:
+            return None
+        asked = live[:R]
+        newest = max(self.store[n].get(key, 0) for n in asked)
+        if self.repair:
+            for n in live:
+                self.store[n][key] = max(self.store[n].get(key, 0), newest)   # push the newest version to every live replica
+        return newest
+
+    def recover(self, node):
+        self.down.discard(node)
+        if self.handoff:
+            for holder in range(NODES):
+                keep = []
+                for target, key, version in self.hints[holder]:
+                    if target == node:
+                        if self.rng.random() >= self.hint_loss:          # some hints are lost, for example if the holder crashed
+                            self.store[node][key] = max(self.store[node].get(key, 0), version)
+                    else:
+                        keep.append((target, key, version))
+                self.hints[holder] = keep
+
+def run(sloppy, handoff, repair, seed=4):
+    rng = random.Random(seed)
+    cluster = Cluster(sloppy, handoff, repair, random.Random(seed + 1), 0.3)
+    versions, acked = {}, {}
+    stats = {"writes": 0, "write_ok": 0, "reads": 0, "read_ok": 0, "stale": 0}
+    for step in range(20000):
+        for node in range(NODES):                          # nodes fail and recover at random, at most two down at once
+            if node in cluster.down:
+                if rng.random() < 0.03:
+                    cluster.recover(node)
+            elif len(cluster.down) < 2 and rng.random() < 0.01:
+                cluster.down.add(node)
+        key = rng.randrange(60)
+        if rng.random() < 0.5:
+            versions[key] = versions.get(key, 0) + 1
+            stats["writes"] += 1
+            if cluster.write(key, versions[key]):
+                stats["write_ok"] += 1
+                acked[key] = versions[key]
+        elif key in acked:
+            stats["reads"] += 1
+            result = cluster.read(key)
+            if result is not None:
+                stats["read_ok"] += 1
+                if result < acked[key]:
+                    stats["stale"] += 1
+    for node in list(cluster.down):
+        cluster.recover(node)
+    stats["behind"] = sum(1 for key in acked for n in cluster.preference(key) if cluster.store[n].get(key, 0) < acked[key])
+    return stats
+
+print("mode                              writes accepted   reads answered   stale answers   replicas behind at the end")
+for name, args in (("strict quorum", (False, False, False)),
+                   ("sloppy, no handoff, no repair", (True, False, False)),
+                   ("sloppy + hinted handoff (30% lost)", (True, True, False)),
+                   ("same, plus read repair", (True, True, True))):
+    s = run(*args)
+    print(f"{name:33} {s['write_ok'] / s['writes']:8.1%}          {s['read_ok'] / s['reads']:8.1%}      {s['stale']:5} of {s['read_ok']:5}   {s['behind']:5}")
+`} />
+
+Reading the output: strict quorum refuses about 9 percent of writes but never returns a stale answer. Sloppy quorum accepts every write and returns **141 stale answers** until hints are delivered. Handoff cuts that to 11 even when some hints are lost, and read repair brings the replicas behind at the end down further. Numbers come from one fixed random seed in a toy model and show the shape, not a benchmark.
+
+<ConceptWalkthrough title="Hand a write back" nodes={[
+  {"id":"client","label":"Client","x":20,"y":50},
+  {"id":"stand","label":"Stand-in","x":50,"y":28},
+  {"id":"home","label":"Replica","x":80,"y":50},
+]} edges={[
+  {"from":"client","to":"stand"},
+  {"from":"stand","to":"home"},
+]} frames={[
+  {"title":"Replica is down","note":"A write for key k finds one of its three replicas offline. A healthy node outside the list takes it with a hint naming the absent replica.","active":["client","stand"],"values":{"client":"write","stand":"hint","home":"down"}},
+  {"title":"Write succeeds","note":"The stand-in's acknowledgement counts towards W, so the client gets success. A reader asking the preference list might miss this write for now.","active":["stand"],"values":{"client":"ok","stand":"holds","home":"down"}},
+  {"title":"Replica returns","note":"When the replica comes back, the stand-in sends the hinted write and deletes its copy. If the hint was lost, read repair or anti-entropy has to fix it.","active":["stand","home"],"values":{"client":"-","stand":"handoff","home":"synced"}},
+]} />
+
+## Trade-offs
+
+<TradeOffs caption="Availability against freshness in quorum stores" rows={[
+  { option: "Strict quorum", pros: "Reads see the latest write when R plus W exceeds N", cons: "Rejects writes when replicas are down", chooseWhen: "Correctness matters more than uptime" },
+  { option: "Sloppy quorum with hints", pros: "Accepts writes through failures", cons: "Reads can be stale until handoff", chooseWhen: "Shopping carts and similar always-writable data" },
+  { option: "Read repair", pros: "Heals data that is read", cons: "Extra writes on reads; cold keys stay stale", chooseWhen: "Hot, read-heavy keys" },
+  { option: "Merkle anti-entropy", pros: "Finds all differences", cons: "Background load", chooseWhen: "Long-lived stores that must converge" }
+]} />
+
+## Pitfalls
+
+- Assuming R plus W above N still holds with a sloppy quorum. It does not.
+- Keeping hints forever. Give them a time limit; after that, rely on repair.
+- Storing hints on a node that may itself fail, losing the write.
+- Hint delivery storms when a node returns after a long outage. Throttle the handoff.
+- Using last-write-wins with skewed clocks, so a repair can overwrite newer data with older. Use version vectors or hybrid logical clocks.
+- Reporting success on a write that only reached hints, without telling the application the guarantee is weaker.
+
+## What would you choose and why?
+
+A shopping cart service must accept additions even during a rack failure, and a billing service must never show a stale balance. Which quorum settings and repair mechanisms would you choose for each, and how would you explain the difference to the product teams?
+
+## Quiz
+
+<Quiz id="sd-m07-hinted-handoff-read-repair" tags={["quorum", "repair"]} questions={[
+  { type: "mcq", q: "What does a sloppy quorum trade away?", options: ["The guarantee that reads overlap writes", "Write availability", "Replica count"], answer: 0, explain: "Hinted writes are stored on nodes a reader may not ask." },
+  { type: "mcq", q: "What is a hint?", options: ["A stored write waiting to be delivered to a replica that was down", "A cache entry", "A hash of the data"], answer: 0, explain: "The stand-in holds it until the replica returns." },
+  { type: "mcq", q: "What does read repair do?", options: ["Writes the newest version back to replicas that returned older data", "Deletes old keys", "Rebuilds the index"], answer: 0, explain: "The coordinator fixes the out-of-date replicas it just heard from." },
+  { type: "predict", q: "N is 3 and W is 2. What is the smallest R that gives R plus W above N?", options: ["1", "2", "3"], answer: 1, explain: "R plus 2 must exceed 3, so R is at least 2." }
+]} />

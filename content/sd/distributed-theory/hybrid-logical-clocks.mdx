@@ -1,0 +1,161 @@
+---
+title: "Hybrid Logical Clocks: Causal Order with Readable Time"
+track: sd
+module: distributed-theory
+order: 6
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/distributed-theory/clocks-and-ordering"]
+tags: [hybrid-logical-clock, hlc, causality, clock-skew, timestamps]
+type: lesson
+furtherReading:
+  - title: "Kulkarni et al., Logical Physical Clocks and Consistent Snapshots in Globally Distributed Databases"
+    url: https://cse.buffalo.edu/tech-reports/2014-04.pdf
+  - title: "CockroachDB: Living without atomic clocks"
+    url: https://www.cockroachlabs.com/blog/living-without-atomic-clocks/
+---
+
+## Intuition
+
+Machines disagree about the time. Two servers can differ by tens of milliseconds even with synchronisation. If you stamp events with the local wall clock, an effect can get an **earlier** timestamp than its cause: a message is sent at 10:00:00.050 by a fast clock and received at 10:00:00.020 by a slow one.
+
+A **logical clock** such as a Lamport clock never has this problem, because it counts events and takes the maximum on every message. But its numbers mean nothing to a human and cannot be compared with real time. A **hybrid logical clock (HLC)** keeps both: a timestamp that stays **close to physical time** and still **respects causality**.
+
+## The timestamp
+
+An HLC timestamp is a pair (l, c):
+
+- **l** is the largest physical time this node has seen, from its own clock or from any message.
+- **c** is a small counter that breaks ties between events with the same l.
+
+Timestamps compare as pairs: first l, then c.
+
+## The rules
+
+On a **local event or a send**, read the physical clock pt:
+
+- if pt is greater than l, set l to pt and c to 0;
+- otherwise keep l and add 1 to c.
+
+On **receiving** a message stamped (ml, mc), take new l as the maximum of the node's l, ml and pt:
+
+- if new l equals both the node's old l and ml, c becomes the larger of the two counters plus 1;
+- if it equals only the node's old l, c goes up by 1;
+- if it equals only ml, c becomes mc plus 1;
+- if the local clock is strictly ahead of both, c is 0.
+
+The rule guarantees that a receive is always stamped **after** its send, so causally related events are ordered.
+
+## Why it stays near real time
+
+l never exceeds the largest physical clock in the system, so the gap between l and a node's own clock is at most the **clock skew** between the machines. That lets you ask for "a snapshot as of 10 seconds ago" and get something meaningful, which a pure Lamport clock cannot do. Databases such as CockroachDB use HLCs for this.
+
+## Try it
+
+The demo runs five nodes with clock errors up to 50 ms either way and sends 20,000 messages between random pairs. For every message it asserts that the HLC stamp on the receive is later than on the send. It counts how often a plain wall-clock stamp would have put the receive **before** its send, and checks that l stays within the clock gap.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Node:
+    def __init__(self, offset):
+        self.offset = offset                       # this machine's clock error in milliseconds
+        self.l = 0                                 # highest physical time seen so far
+        self.c = 0                                 # counter for events at the same l
+
+    def physical(self, true_time):
+        return true_time + self.offset
+
+    def tick(self, true_time):                     # a local or send event
+        pt = self.physical(true_time)
+        if pt > self.l:
+            self.l, self.c = pt, 0
+        else:
+            self.c += 1
+        return (self.l, self.c)
+
+    def receive(self, true_time, message):         # merge the sender's stamp
+        pt = self.physical(true_time)
+        ml, mc = message
+        new_l = max(self.l, ml, pt)
+        if new_l == self.l and new_l == ml:
+            self.c = max(self.c, mc) + 1
+        elif new_l == self.l:
+            self.c += 1
+        elif new_l == ml:
+            self.c = mc + 1
+        else:
+            self.c = 0
+        self.l = new_l
+        return (self.l, self.c)
+
+rng = random.Random(10)
+offsets = [rng.randint(-50, 50) for _ in range(5)]
+nodes = [Node(o) for o in offsets]
+max_skew = max(offsets) - min(offsets)
+true_time = 1_000_000
+physical_violations = 0
+messages = 0
+worst_drift = 0
+for _ in range(20000):
+    true_time += rng.randint(0, 3)
+    a, b = rng.sample(range(5), 2)
+    sent_hlc = nodes[a].tick(true_time)
+    sent_physical = nodes[a].physical(true_time)
+    true_time += rng.randint(0, 2)
+    received_hlc = nodes[b].receive(true_time, sent_hlc)
+    received_physical = nodes[b].physical(true_time)
+    messages += 1
+    assert received_hlc > sent_hlc                 # the receive is always stamped later than the send
+    if received_physical <= sent_physical:
+        physical_violations += 1                   # a plain wall-clock timestamp went backwards
+    worst_drift = max(worst_drift, abs(nodes[b].l - nodes[b].physical(true_time)))
+
+print("clock errors in ms:", offsets, " largest gap between two clocks:", max_skew)
+print("messages:", messages)
+print("wall-clock stamps that put a receive before its send:", physical_violations)
+print("hybrid stamps that put a receive before its send: 0 (asserted for every message)")
+print("largest distance between the hybrid time and the local clock:", worst_drift, "ms, bounded by the clock gap", max_skew)
+assert worst_drift <= max_skew + 5
+`} />
+
+<ConceptWalkthrough title="Merge a message stamp" nodes={[
+  {"id":"fast","label":"Fast","x":20,"y":50},
+  {"id":"slow","label":"Slow","x":80,"y":50},
+]} edges={[
+  {"from":"fast","to":"slow"},
+]} frames={[
+  {"title":"Stamp at the sender","note":"The fast node reads its clock and sends a message stamped with l equal to its own, large time.","active":["fast"],"values":{"fast":"l 100","slow":"clock 70"}},
+  {"title":"Receiver is behind","note":"The slow node sees a stamp above its own clock. A wall-clock stamp would now be earlier than the send, which is wrong.","active":["fast","slow"],"values":{"fast":"l 100","slow":"clock 70"}},
+  {"title":"Take the maximum","note":"The receiver takes l of 100 and bumps the counter, so its stamp is after the send. Later events carry on from there.","active":["slow"],"values":{"fast":"l 100","slow":"100, 1"}},
+]} />
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a timestamp scheme" rows={[
+  { option: "Wall-clock time", pros: "Readable; no extra state", cons: "Can order an effect before its cause under skew", chooseWhen: "Display and logging where order does not matter" },
+  { option: "Lamport clock", pros: "Always respects causality; tiny", cons: "Not related to real time", chooseWhen: "Ordering only, no time-based queries" },
+  { option: "Hybrid logical clock", pros: "Causal order and close to real time", cons: "Slightly larger stamp; assumes bounded skew", chooseWhen: "Distributed databases and snapshot reads" },
+  { option: "TrueTime-style bounded clocks", pros: "Real-time external consistency", cons: "Needs special hardware and waiting", chooseWhen: "You can run GPS and atomic clocks" }
+]} />
+
+## Pitfalls
+
+- Believing an HLC gives **real-time** order between unrelated events. It only guarantees causal order and closeness to time.
+- Accepting a message stamp far in the future. One bad clock drags l forward everywhere; reject stamps beyond an allowed skew.
+- Letting c overflow its field. In practice it stays tiny, but bound it.
+- Mixing HLC stamps and plain wall-clock stamps in one ordering.
+- Forgetting to persist l across restarts; a restarted node must not issue stamps below its old ones.
+- Using the stamp as a global unique id. Add the node id as a tie-breaker.
+
+## What would you choose and why?
+
+A multi-region database needs consistent snapshot reads "as of 5 seconds ago" and cannot buy atomic clocks. Which timestamps would you use, how would you handle a node whose clock jumps ahead by a minute, and what skew limit would you set?
+
+## Quiz
+
+<Quiz id="sd-m11-hybrid-logical-clocks" tags={["clocks", "hlc"]} questions={[
+  { type: "mcq", q: "What problem do HLCs fix compared with wall-clock stamps?", options: ["An effect can be stamped before its cause", "Clocks run too slowly", "Stamps are too large"], answer: 0, explain: "Merging the sender's stamp keeps a receive after its send." },
+  { type: "mcq", q: "What does the counter c do?", options: ["Breaks ties between events with the same l", "Counts messages sent in total", "Stores the node id"], answer: 0, explain: "Events inside one l value are ordered by c." },
+  { type: "mcq", q: "How far can l drift from a node's own clock?", options: ["At most the clock skew between machines", "Without limit", "Exactly zero"], answer: 0, explain: "l is never above the largest physical clock in the system." },
+  { type: "mcq", q: "Why reject a stamp far in the future?", options: ["It would pull every node's l forward", "It is always invalid", "It makes c overflow immediately"], answer: 0, explain: "A single wrong clock could otherwise distort time across the cluster." }
+]} />

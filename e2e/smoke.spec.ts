@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("436");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("439");
   });
 });
 
@@ -1710,6 +1710,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/number-theory-ii/dirichlet-convolution/", [
       ["Pair up the divisors","Count pairs by root"],
+    ], true],
+    ["/sd/databases-2/hinted-handoff-and-read-repair/", [
+      ["Hand a write back","Replica returns"],
+    ], true],
+    ["/sd/distributed-theory/hybrid-logical-clocks/", [
+      ["Merge a message stamp","Take the maximum"],
+    ], true],
+    ["/sd/distributed-theory/merkle-trees-and-anti-entropy/", [
+      ["Descend where hashes differ","Reach the leaf"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
