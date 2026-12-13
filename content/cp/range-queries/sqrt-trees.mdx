@@ -1,0 +1,155 @@
+---
+title: "Sqrt Trees: Range Queries Without an Inverse"
+track: cp
+module: range-queries
+order: 13
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/range-queries/disjoint-sparse-table"]
+tags: [sqrt-tree, static-range-query, associative-operation, blocks, matrix-product]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms: Sqrt Tree"
+    url: https://cp-algorithms.com/data_structures/sqrt-tree.html
+  - title: "Codeforces blog: Sqrt Tree"
+    url: https://codeforces.com/blog/entry/57046
+---
+
+## Intuition
+
+A prefix sum answers range sums in O(1), but it needs an **inverse** to subtract. Many operations have none: matrix product, function composition, string concatenation. A sparse table works for idempotent operations like min, because overlapping ranges do not matter. For a general **associative** operation with no inverse and no idempotence, you need a structure that splits a range into **disjoint** pieces whose products are already stored.
+
+The **sqrt tree** does it by cutting the array into blocks of about the square root of n and storing three kinds of answers.
+
+## What is stored
+
+- **Prefix** products inside each block, from the block's start to every position.
+- **Suffix** products inside each block, from every position to the block's end.
+- A table **between**[i][j] holding the product of whole blocks i through j.
+
+With about the square root of n blocks, the table has about n entries.
+
+## Querying [l, r]
+
+If l and r are in **different** blocks, the answer is the product of three disjoint parts: the **suffix** from l to the end of its block, the **between** value for the blocks strictly in the middle, and the **prefix** from the start of r's block to r. That is at most 3 stored values and 2 multiplications. The order of multiplication is preserved, so non-commutative operations work.
+
+If l and r are in the **same** block, scan it directly in at most about the square root of n steps. The full sqrt tree solves this part by building the same structure **recursively inside each block**, giving O(1) queries after O(n log log n) preprocessing. The version in this lesson is the single-level layer: O(1) for ranges that cross blocks, and about the square root of n for ranges that stay inside one.
+
+<ConceptWalkthrough
+  title="Three disjoint parts"
+  nodes={[
+    {id: "suffix", label: "suffix", x: 20, y: 50},
+    {id: "middle", label: "middle", x: 50, y: 50},
+    {id: "prefix", label: "prefix", x: 80, y: 50},
+  ]}
+  frames={[
+    {title: "Split across blocks", note: "The query starts in one block and ends in another. Cut it where the blocks meet so no element is counted twice.", active: ["suffix", "prefix"], values: {suffix: "l to end", prefix: "start to r"}},
+    {title: "Whole blocks in the middle", note: "The blocks strictly between the two ends are looked up in the between table in one step.", active: ["middle"], values: {middle: "table"}},
+    {title: "Multiply in order", note: "Multiply suffix, then middle, then prefix. Order is kept, so matrices and other non-commutative products are fine.", active: ["suffix", "middle", "prefix"], values: {suffix: "1st", middle: "2nd", prefix: "3rd"}},
+  ]}
+/>
+
+## Check it
+
+The demo uses 2 by 2 matrices modulo a prime as the operation. Matrix product is associative, not commutative and has no cheap inverse here, so it rules out prefix sums and sparse tables. It builds the structure for 2,000 matrices and asserts that 1,000 random range products equal a direct left-to-right product, then prints the average multiplications per query for the two kinds of ranges.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+P = 1000003
+
+def mul(a, b):
+    # 2x2 matrix product modulo P: associative but neither commutative nor idempotent
+    return ((a[0] * b[0] + a[1] * b[2]) % P, (a[0] * b[1] + a[1] * b[3]) % P,
+            (a[2] * b[0] + a[3] * b[2]) % P, (a[2] * b[1] + a[3] * b[3]) % P)
+
+class SqrtTree:
+    def __init__(self, data):
+        self.data = data
+        n = len(data)
+        self.size = max(1, int(n ** 0.5))
+        self.blocks = (n + self.size - 1) // self.size
+        self.prefix = [None] * n                    # product from block start to i
+        self.suffix = [None] * n                    # product from i to block end
+        for b in range(self.blocks):
+            lo, hi = b * self.size, min(n, (b + 1) * self.size)
+            acc = None
+            for i in range(lo, hi):
+                acc = data[i] if acc is None else mul(acc, data[i])
+                self.prefix[i] = acc
+            acc = None
+            for i in range(hi - 1, lo - 1, -1):
+                acc = data[i] if acc is None else mul(data[i], acc)
+                self.suffix[i] = acc
+        # between[i][j] is the product of whole blocks i..j, for i <= j
+        self.between = [[None] * self.blocks for _ in range(self.blocks)]
+        for i in range(self.blocks):
+            acc = None
+            for j in range(i, self.blocks):
+                block_total = self.prefix[min(n, (j + 1) * self.size) - 1]
+                acc = block_total if acc is None else mul(acc, block_total)
+                self.between[i][j] = acc
+        self.last_cost = 0
+
+    def query(self, l, r):                           # product of data[l..r]
+        bl, br = l // self.size, r // self.size
+        if bl == br:                                 # inside one block: scan, at most size steps
+            acc = self.data[l]
+            self.last_cost = r - l
+            for i in range(l + 1, r + 1):
+                acc = mul(acc, self.data[i])
+            return acc
+        acc = self.suffix[l]
+        cost = 1
+        if bl + 1 <= br - 1:
+            acc = mul(acc, self.between[bl + 1][br - 1])
+            cost += 1
+        self.last_cost = cost + 1
+        return mul(acc, self.prefix[r])
+
+rng = random.Random(21)
+n = 2000
+data = [tuple(rng.randrange(P) for _ in range(4)) for _ in range(n)]
+tree = SqrtTree(data)
+cross_cost, cross_count, same_cost, same_count = 0, 0, 0, 0
+for _ in range(1000):
+    l = rng.randrange(n)
+    r = rng.randrange(l, n)
+    expected = data[l]
+    for i in range(l + 1, r + 1):
+        expected = mul(expected, data[i])
+    assert tree.query(l, r) == expected
+    if l // tree.size == r // tree.size:
+        same_cost += tree.last_cost
+        same_count += 1
+    else:
+        cross_cost += tree.last_cost
+        cross_count += 1
+print("n =", n, "block size", tree.size, "blocks", tree.blocks)
+print("1000 random range products match a direct left-to-right product")
+print("queries across blocks:", cross_count, "average multiplications", round(cross_cost / cross_count, 2))
+print("queries inside one block:", same_count, "average multiplications", round(same_cost / max(1, same_count), 1))
+`} />
+
+## Pitfalls
+
+- Multiplying the parts in the wrong order. For a non-commutative operation, order is the whole point.
+- A between table indexed incorrectly when the two ends are in adjacent blocks. The middle range is then empty, so skip it.
+- Rebuilding after an update. This structure is **static**; use a segment tree if values change.
+- Assuming same-block queries are O(1) in the single-level version. They cost about the square root of n.
+- Choosing a block size far from the square root, which blows up either the table or the scans.
+- Using a sqrt tree when the operation is idempotent. A sparse table is simpler.
+
+## Practice
+
+1. Make the same-block case O(1) by building a second level inside each block.
+2. Answer range queries on products of linear functions composed in order.
+3. Compare memory and build time with a disjoint sparse table, which is O(n log n).
+
+## Quiz
+
+<Quiz id="cp-m12-sqrt-trees" tags={["range-queries", "sqrt-tree"]} questions={[
+  {type: "mcq", q: "Why not use prefix sums for matrix products?", options: ["There is no cheap inverse to divide out the prefix", "Matrices are too large", "Prefix sums are always slower"], answer: 0, explain: "Prefix sums need to remove a prefix, which needs an inverse."},
+  {type: "mcq", q: "How many stored values does a cross-block query combine?", options: ["Three", "About the square root of n", "n"], answer: 0, explain: "A suffix, a between value and a prefix."},
+  {type: "mcq", q: "Why can a sparse table not be used for a general product?", options: ["Overlapping ranges would count some elements twice", "It needs too much memory", "It only works on sorted data"], answer: 0, explain: "It relies on idempotence, where counting twice changes nothing."},
+  {type: "predict", q: "Roughly how many blocks does an array of 10000 elements have?", options: ["100", "1000", "10"], answer: 0, explain: "The block size is about the square root of 10000, which is 100."}
+]} />

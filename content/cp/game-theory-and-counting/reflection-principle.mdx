@@ -1,0 +1,138 @@
+---
+title: "The Reflection Principle: Lattice Paths and Ballot Counting"
+track: cp
+module: game-theory-and-counting
+order: 14
+difficulty: medium
+estMinutes: 35
+prerequisites: ["cp/game-theory-and-counting/inclusion-exclusion"]
+tags: [reflection-principle, lattice-paths, catalan, ballot-problem, counting]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms: Catalan numbers"
+    url: https://cp-algorithms.com/combinatorics/catalan-numbers.html
+  - title: "Wikipedia: Bertrand's ballot theorem"
+    url: https://en.wikipedia.org/wiki/Bertrand%27s_ballot_theorem
+---
+
+## Intuition
+
+Count the monotone lattice paths from the origin to the point (a, b), using steps right and up, that **never cross a given line**. A dynamic program over the grid answers it in O(a b), which is too slow when a and b reach 10^6. The **reflection principle** gives a closed form: count all paths, then **subtract the bad ones**, and count the bad ones by a bijection that is easy to count.
+
+## The idea
+
+Take a bad path, one that touches the forbidden line. Find the **first** touching point, and reflect the part of the path **before** it across the line. You get a path from the reflected start to the same end. This is a bijection: every path from the reflected start to the end must cross the line, so it has a first touching point to un-reflect.
+
+So the number of bad paths equals the number of **unconstrained** paths from the reflected start, and that is a single binomial coefficient.
+
+## The formulas
+
+All paths from (0, 0) to (a, b): C(a + b, a).
+
+- **Never go above the diagonal** (y at most x at every point), ending at (a, b) with b at most a: C(a + b, b) minus C(a + b, b - 1). For a = b = n this is the **Catalan number** C(2n, n) / (n + 1).
+- **Never touch the line y = x + k** for k at least 1, ending at (a, b) below it: C(a + b, a) minus C(a + b, a + k).
+- **Ballot problem:** candidate A gets a votes and B gets b, with a larger than b. The number of orders in which A is strictly ahead throughout is (a - b) / (a + b) times C(a + b, a).
+
+Each answer is O(1) after factorials and inverse factorials are precomputed, so a and b can be a million.
+
+<ConceptWalkthrough
+  title="Reflect the first touch"
+  nodes={[
+    {id: "start", label: "start", x: 20, y: 70},
+    {id: "touch", label: "touch", x: 50, y: 50},
+    {id: "end", label: "end", x: 80, y: 28},
+  ]}
+  edges={[
+    {from: "start", to: "touch"},
+    {from: "touch", to: "end"},
+  ]}
+  frames={[
+    {title: "Find the first touch", note: "A bad path meets the forbidden line. Mark the first point where it does so.", active: ["touch"], values: {touch: "first"}},
+    {title: "Reflect the beginning", note: "Mirror the part before that point across the line. The path now starts at the reflected origin and ends at the same point.", active: ["start", "touch"], values: {start: "mirror", touch: "first"}},
+    {title: "Count by binomial", note: "Every path from the reflected start must cross the line, so bad paths and these paths match one to one. One binomial counts them.", active: ["start", "end"], values: {start: "mirror", end: "same"}},
+  ]}
+/>
+
+## Check it
+
+The demo computes path counts by dynamic programming over the grid, then asserts the reflection formulas against it: the Catalan-style bound for all a and b up to 12, the line y = x + k for k of 1, 2 and 3, and the Catalan numbers up to 12. For the ballot formula it enumerates every vote order for up to 8 votes for A and compares.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from math import comb
+
+def paths_dp(a, b, limit):
+    # monotone lattice paths from (0, 0) to (a, b) with unit steps right or up;
+    # limit(x, y) says whether a point is allowed
+    ways = [[0] * (b + 1) for _ in range(a + 1)]
+    ways[0][0] = 1 if limit(0, 0) else 0
+    for x in range(a + 1):
+        for y in range(b + 1):
+            if (x or y) and limit(x, y):
+                ways[x][y] = (ways[x - 1][y] if x else 0) + (ways[x][y - 1] if y else 0)
+    return ways[a][b]
+
+# paths that never go below the diagonal (y <= x at every point)
+for a in range(0, 13):
+    for b in range(0, a + 1):
+        brute = paths_dp(a, b, lambda x, y: y <= x)
+        formula = comb(a + b, b) - comb(a + b, b - 1) if b >= 1 else 1
+        assert brute == formula
+print("paths staying on or below y = x match C(a+b, b) - C(a+b, b-1) for all a, b up to 12")
+
+# paths that never touch the line y = x + k (k > 0), ending at (a, b) below it
+for k in (1, 2, 3):
+    for a in range(0, 12):
+        for b in range(0, 12):
+            if b >= a + k:
+                continue
+            brute = paths_dp(a, b, lambda x, y: y < x + k)
+            reflected_end = (b - k, a + k)                 # reflect the endpoint across y = x + k
+            bad = comb(a + b, a + k) if reflected_end[0] >= 0 else 0
+            assert brute == comb(a + b, a) - bad
+print("paths avoiding the line y = x + k match C(a+b, a) - C(a+b, a+k) for k = 1, 2, 3")
+
+catalan = [comb(2 * n, n) // (n + 1) for n in range(13)]
+for n in range(13):
+    assert paths_dp(n, n, lambda x, y: y <= x) == catalan[n]
+print("Catalan numbers 0 to 12:", catalan)
+
+# ballot: candidate A gets a votes and B gets b < a; A stays strictly ahead throughout
+for a in range(1, 9):
+    for b in range(0, a):
+        count = 0
+        for mask in range(1 << (a + b)):
+            if bin(mask).count("1") != a:
+                continue
+            lead, ok = 0, True
+            for i in range(a + b):
+                lead += 1 if mask >> i & 1 else -1
+                if lead <= 0:
+                    ok = False
+                    break
+            count += ok
+        assert count * (a + b) == (a - b) * comb(a + b, a)
+print("ballot formula (a - b) / (a + b) * C(a+b, a) matches brute force for a up to 8")
+`} />
+
+## Pitfalls
+
+- Reflecting across the wrong line. Check the reflected start for a tiny example.
+- Mixing up weak and strict inequalities. Staying on or below a line and staying strictly below it differ by a shift of the line.
+- A negative binomial argument. Treat C(n, r) as zero when r is negative or larger than n.
+- Forgetting that the formula needs the endpoint on the allowed side of the line.
+- Recomputing factorials inside a loop. Precompute them modulo a prime.
+- Using the reflection principle for steps that are not unit steps up and right, such as diagonal moves. The bijection can fail.
+
+## Practice
+
+1. Count bracket sequences of length 2n that never go negative, and connect them to Catalan numbers.
+2. Count paths that stay between two parallel lines, using repeated reflections and inclusion-exclusion.
+3. Find the number of ways to arrange a votes and b votes so that A is never behind.
+
+## Quiz
+
+<Quiz id="cp-m24-reflection-principle" tags={["lattice-paths", "catalan"]} questions={[
+  {type: "mcq", q: "What is reflected in the argument?", options: ["The part of the path before its first touch of the line", "The whole path", "The line itself"], answer: 0, explain: "That gives a bijection between bad paths and paths from the reflected start."},
+  {type: "predict", q: "How many monotone paths from (0, 0) to (3, 3) never go above the diagonal?", options: ["5", "6", "20"], answer: 0, explain: "That is the Catalan number 5, which is C(6,3) minus C(6,2) = 20 - 15."},
+  {type: "mcq", q: "For a votes to A and b to B with a larger than b, how many orders keep A strictly ahead?", options: ["(a - b) / (a + b) times C(a + b, a)", "C(a + b, a) divided by 2", "C(a, b)"], answer: 0, explain: "This is the ballot theorem."},
+  {type: "mcq", q: "What does each answer cost after precomputing factorials?", options: ["O(1)", "O(a times b)", "O(a + b)"], answer: 0, explain: "A few binomial coefficients are enough."}
+]} />

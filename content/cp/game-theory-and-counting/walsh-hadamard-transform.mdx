@@ -1,0 +1,164 @@
+---
+title: "Walsh-Hadamard Transform: XOR, OR and AND Convolution"
+track: cp
+module: game-theory-and-counting
+order: 13
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/game-theory-and-counting/fft-and-ntt", "cp/dynamic-programming-ii/sum-over-subsets-dp"]
+tags: [walsh-hadamard, xor-convolution, or-convolution, subset-transforms, bitwise]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms: Fast Walsh-Hadamard style transforms (Sum over Subsets)"
+    url: https://cp-algorithms.com/algebra/all-submasks.html
+  - title: "Wikipedia: Hadamard transform"
+    url: https://en.wikipedia.org/wiki/Hadamard_transform
+---
+
+## Intuition
+
+The FFT turns **addition** convolution, where index i plus index j lands at index i + j, into pointwise multiplication. Many problems need a different combination rule: the index of the result is **i xor j**, **i or j** or **i and j**. The same trick works. Find a transform that turns that rule into pointwise multiplication, multiply, and transform back.
+
+## Definition
+
+Let the indices be bit masks of length k, so n = 2^k.
+
+- **XOR convolution:** h(m) = the sum of f(i) × g(j) over all pairs with i xor j = m.
+- **OR convolution:** the same with i or j = m.
+- **AND convolution:** the same with i and j = m.
+
+## The transforms
+
+**XOR: Walsh-Hadamard.** Process one bit at a time. For every pair of entries x and y that differ only in that bit, replace them with x + y and x - y. After all k bits, multiplying the two transformed arrays pointwise and applying the **same** butterflies again gives n times the answer, so divide by n at the end (modulo a prime, multiply by the inverse of n).
+
+**OR: subset sums.** The transform replaces f(m) by the sum of f over all submasks of m. A pair (i, j) contributes to a mask m exactly when both i and j are submasks of m, so the transformed product is the transform of the answer. Undo it with the inverse (subtract instead of add). This is the sum over subsets dynamic programming you already know.
+
+**AND:** use the same idea with **supermasks**, or complement the indices and use OR.
+
+Each transform costs O(n log n) = O(k × 2^k).
+
+<ConceptWalkthrough
+  title="Butterfly on one bit"
+  nodes={[
+    {id: "x", label: "x", x: 20, y: 28},
+    {id: "y", label: "y", x: 20, y: 72},
+    {id: "sum", label: "x + y", x: 80, y: 28},
+    {id: "diff", label: "x - y", x: 80, y: 72},
+  ]}
+  edges={[
+    {from: "x", to: "sum"},
+    {from: "y", to: "sum"},
+    {from: "x", to: "diff"},
+    {from: "y", to: "diff"},
+  ]}
+  frames={[
+    {title: "Pick a pair", note: "Take two entries whose indices differ only in the current bit. Call them x and y.", active: ["x", "y"], values: {x: "x", y: "y"}},
+    {title: "Replace by sum and difference", note: "The pair becomes x plus y and x minus y. Doing this for every pair and every bit is the whole transform.", active: ["x", "y", "sum", "diff"], values: {sum: "x + y", diff: "x - y"}},
+    {title: "Repeat for each bit", note: "After k passes of n over 2 butterflies each, xor has become pointwise multiplication.", active: ["sum", "diff"], values: {sum: "pass 2", diff: "pass 2"}},
+  ]}
+/>
+
+## Check it
+
+The demo implements the xor transform with an inverse that divides by n, and the OR transform with subset sums and their inverse. For sizes 2, 8, 64 and 256 it asserts that both convolutions equal the direct double loop over all pairs. Then it counts the ordered pairs of numbers from a list with a given xor, and checks four targets against direct pair checks.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+MOD = 998244353
+
+def fwht(a, inverse=False):
+    # in-place Walsh-Hadamard transform: butterflies (x, y) -> (x + y, x - y)
+    n = len(a)
+    h = 1
+    while h < n:
+        for i in range(0, n, 2 * h):
+            for j in range(i, i + h):
+                x, y = a[j], a[j + h]
+                a[j], a[j + h] = (x + y) % MOD, (x - y) % MOD
+        h *= 2
+    if inverse:
+        inv_n = pow(n, MOD - 2, MOD)
+        for i in range(n):
+            a[i] = a[i] * inv_n % MOD
+    return a
+
+def xor_convolution(f, g):
+    fa, ga = fwht(f[:]), fwht(g[:])
+    return fwht([x * y % MOD for x, y in zip(fa, ga)], inverse=True)
+
+def zeta_or(a):
+    # subset sums: a[m] becomes the sum over submasks of m
+    a = a[:]
+    n = len(a)
+    bit = 1
+    while bit < n:
+        for m in range(n):
+            if m & bit:
+                a[m] = (a[m] + a[m ^ bit]) % MOD
+        bit *= 2
+    return a
+
+def mobius_or(a):
+    a = a[:]
+    n = len(a)
+    bit = 1
+    while bit < n:
+        for m in range(n):
+            if m & bit:
+                a[m] = (a[m] - a[m ^ bit]) % MOD
+        bit *= 2
+    return a
+
+def or_convolution(f, g):
+    return mobius_or([x * y % MOD for x, y in zip(zeta_or(f), zeta_or(g))])
+
+rng = random.Random(8)
+for bits in (1, 3, 6, 8):
+    n = 1 << bits
+    f = [rng.randrange(MOD) for _ in range(n)]
+    g = [rng.randrange(MOD) for _ in range(n)]
+    slow_xor, slow_or = [0] * n, [0] * n
+    for i in range(n):
+        for j in range(n):
+            slow_xor[i ^ j] = (slow_xor[i ^ j] + f[i] * g[j]) % MOD
+            slow_or[i | j] = (slow_or[i | j] + f[i] * g[j]) % MOD
+    assert xor_convolution(f, g) == slow_xor
+    assert or_convolution(f, g) == slow_or
+    print(f"size {n:4}: xor and or convolutions match the O(n^2) loops")
+
+# use it: how many ordered pairs of numbers from a list have a given xor?
+values = [rng.randrange(1 << 10) for _ in range(600)]
+counts = [0] * (1 << 10)
+for v in values:
+    counts[v] += 1
+pairs = xor_convolution(counts, counts)            # ordered pairs (i, j), including i = j
+for target in (0, 5, 777, 1023):
+    direct = sum(1 for a in values for b in values if a ^ b == target)
+    assert pairs[target] == direct
+print("pair counts for four xor targets match 360000 direct pair checks each")
+print("the transform used about 10 * 1024 butterfly steps per pass instead")
+`} />
+
+## Pitfalls
+
+- Forgetting the division by n after the inverse xor transform.
+- Using a modulus where n has no inverse. A prime larger than n works.
+- Sizes that are not powers of two. Pad with zeros up to the next power of two.
+- Doing the OR transform in the wrong direction of the bits, which mixes submasks and supermasks.
+- Letting values go negative before taking the modulus.
+- Reaching for the xor transform when the actual task is a plain sum convolution. Use FFT or NTT there.
+
+## Practice
+
+1. Count pairs (i, j) with i xor j equal to a given value when the arrays are large but the values are below 2^20.
+2. Compute the number of ways to choose k elements with xor equal to x, using the transform of the power.
+3. Explain why the AND convolution is the OR convolution on complemented masks.
+
+## Quiz
+
+<Quiz id="cp-m24-walsh-hadamard" tags={["xor-convolution", "transforms"]} questions={[
+  {type: "mcq", q: "What does the Walsh-Hadamard transform turn xor convolution into?", options: ["Pointwise multiplication", "Pointwise addition", "A prefix sum"], answer: 0, explain: "That is the point of the transform, exactly as the FFT does for addition convolution."},
+  {type: "mcq", q: "What is the cost of one transform on an array of size n?", options: ["O(n log n)", "O(n squared)", "O(n)"], answer: 0, explain: "There are log n bits, and each pass touches every entry once."},
+  {type: "predict", q: "After the forward transform, the pointwise product, and the same butterflies again, what must you do?", options: ["Divide by n", "Multiply by n", "Nothing"], answer: 0, explain: "The butterflies applied twice scale the result by n."},
+  {type: "mcq", q: "Which classic technique is the OR transform?", options: ["Sum over subsets", "Prefix sums on a line", "Gaussian elimination"], answer: 0, explain: "Each mask collects the values of its submasks."}
+]} />
