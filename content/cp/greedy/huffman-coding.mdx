@@ -1,0 +1,156 @@
+---
+title: "Huffman Coding: The Greedy Optimal Prefix Code"
+track: cp
+module: greedy
+order: 9
+difficulty: medium
+estMinutes: 35
+prerequisites: ["cp/greedy/exchange-arguments"]
+tags: [huffman, prefix-code, greedy, priority-queue, kraft-inequality, compression]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Kraft-McMillan inequality"
+    url: https://en.wikipedia.org/wiki/Kraft%E2%80%93McMillan_inequality
+  - title: "Wikipedia: Huffman coding"
+    url: https://en.wikipedia.org/wiki/Huffman_coding
+---
+
+## Intuition
+
+To store text compactly, give **frequent symbols short codes** and rare symbols long ones. But variable-length codes need care: if one code is the **prefix** of another, the decoder cannot tell where a symbol ends. A **prefix code** forbids this, so a bit stream decodes without separators. **Huffman's algorithm** builds the prefix code with the smallest possible total length, using a simple greedy rule.
+
+## Codes as trees
+
+A prefix code is a binary tree whose leaves are the symbols. The code of a symbol is the path from the root, with 0 for left and 1 for right. No symbol is an ancestor of another, which is exactly the prefix property. The total encoded length is the sum of **frequency times depth** over the leaves.
+
+The **Kraft inequality**: the lengths of a prefix code satisfy the sum of 2 to the power minus length being at most 1, and any lengths that do, can be realised.
+
+## The greedy algorithm
+
+1. Put each symbol into a min-heap by its frequency.
+2. Remove the two **least frequent** nodes, make them siblings under a new node whose frequency is their sum, and insert it back.
+3. Repeat until one node remains. That is the root.
+
+Time O(n log n) with the heap.
+
+## Why it is optimal
+
+An **exchange argument**: in an optimal tree the two least frequent symbols can be placed as siblings at the deepest level, since swapping a deeper rare symbol with a shallower frequent one never increases the cost. Merging them into one super-symbol reduces the problem to n - 1 symbols, and the cost differs by exactly their combined frequency. Induction finishes the proof.
+
+<ConceptWalkthrough
+  title="Merge the two rarest"
+  nodes={[
+    {id: "a", label: "rare a", x: 20, y: 28},
+    {id: "b", label: "rare b", x: 20, y: 72},
+    {id: "m", label: "merged", x: 50, y: 50},
+    {id: "root", label: "root", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "a", to: "m"},
+    {from: "b", to: "m"},
+    {from: "m", to: "root"},
+  ]}
+  frames={[
+    {title: "Pick the two smallest", note: "From the heap, take the two least frequent nodes. They will end up deepest in the tree.", active: ["a", "b"], values: {a: "1", b: "2"}},
+    {title: "Join under a parent", note: "Make them siblings under a new node whose weight is their sum, 3, and push it back into the heap.", active: ["a", "b", "m"], values: {m: "3"}},
+    {title: "Repeat until one remains", note: "Keep merging the two smallest. When one node is left, it is the root, and codes are read off the paths.", active: ["m", "root"], values: {root: "all"}},
+  ]}
+/>
+
+## Check it
+
+The demo implements Huffman's algorithm with a heap. For 150 random alphabets of 2 to 6 symbols it compares the cost with an **exhaustive search** over every sequence of pair merges, asserts the greedy cost equals the true optimum, and verifies that the codes are prefix-free and obey the Kraft inequality. Then it encodes a text of 1,050 characters, 8,400 bits at 8 bits per character, into 2,950 bits and decodes it back exactly.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import heapq
+import random
+from itertools import count
+
+def huffman(freqs):
+    tie = count()
+    heap = [(f, next(tie), sym) for sym, f in freqs.items()]
+    heapq.heapify(heap)
+    if len(heap) == 1:
+        return {heap[0][2]: "0"}
+    while len(heap) > 1:
+        fa, _, a = heapq.heappop(heap)
+        fb, _, b = heapq.heappop(heap)
+        heapq.heappush(heap, (fa + fb, next(tie), (a, b)))
+    codes = {}
+    def walk(node, prefix):
+        if isinstance(node, tuple):
+            walk(node[0], prefix + "0")
+            walk(node[1], prefix + "1")
+        else:
+            codes[node] = prefix
+    walk(heap[0][2], "")
+    return codes
+
+def cost(freqs, codes):
+    return sum(freqs[s] * len(codes[s]) for s in freqs)
+
+def best_cost(weights):
+    # exhaustive optimum: try merging every pair, recursively (feasible for small inputs)
+    if len(weights) == 1:
+        return 0
+    best = None
+    for i in range(len(weights)):
+        for j in range(i + 1, len(weights)):
+            merged = weights[i] + weights[j]
+            rest = [w for k, w in enumerate(weights) if k not in (i, j)] + [merged]
+            c = merged + best_cost(rest)
+            best = c if best is None or c < best else best
+    return best
+
+rng = random.Random(7)
+for trial in range(150):
+    n = rng.randint(2, 6)
+    freqs = {chr(97 + i): rng.randint(1, 30) for i in range(n)}
+    codes = huffman(freqs)
+    assert cost(freqs, codes) == best_cost(list(freqs.values()))        # greedy matches the exhaustive optimum
+    values = list(codes.values())
+    assert not any(a != b and b.startswith(a) for a in values for b in values)   # prefix-free
+    assert sum(2 ** -len(c) for c in values) <= 1 + 1e-12               # Kraft inequality
+print("150 random alphabets: Huffman cost equals the exhaustive optimum, codes are prefix-free and satisfy Kraft")
+
+text = "abracadabra alakazam " * 50
+freqs = {}
+for ch in text:
+    freqs[ch] = freqs.get(ch, 0) + 1
+codes = huffman(freqs)
+encoded = "".join(codes[ch] for ch in text)
+reverse = {c: s for s, c in codes.items()}
+decoded, buf = [], ""
+for bit in encoded:
+    buf += bit
+    if buf in reverse:
+        decoded.append(reverse[buf])
+        buf = ""
+assert "".join(decoded) == text
+print("text of", len(text), "characters:", len(text) * 8, "bits as 8-bit codes,", len(encoded), "bits with Huffman, decoded exactly")
+for sym, code in sorted(codes.items(), key=lambda kv: len(kv[1]))[:5]:
+    print(repr(sym), freqs[sym], code)
+`} />
+
+## Pitfalls
+
+- A one-symbol alphabet needs a special case, such as the code 0.
+- Ties between equal frequencies give **different valid** trees with the same cost. Use a tie-breaker so comparisons never reach the tree nodes.
+- Forgetting that the codebook must be stored or transmitted with the data.
+- Decoding with a bit-by-bit dictionary lookup is simple but slow. Walk the tree, or use table lookups for speed.
+- Confusing the optimal prefix code with the optimal code overall. Arithmetic coding can do better on skewed sources.
+- Computing the cost as the sum of lengths and not the weighted sum.
+
+## Practice
+
+1. Compute the Huffman cost without building the tree, as the sum of all merged weights.
+2. Build the codes in O(n) given the frequencies already sorted, using two queues.
+3. Prove the Kraft inequality for prefix codes by counting leaves at a fixed depth.
+
+## Quiz
+
+<Quiz id="cp-m10-huffman-coding" tags={["huffman", "greedy"]} questions={[
+  {type: "mcq", q: "What does Huffman's algorithm repeatedly merge?", options: ["The two least frequent nodes", "The two most frequent nodes", "Two random nodes"], answer: 0, explain: "Rare symbols should end up deepest in the tree."},
+  {type: "mcq", q: "What is the prefix property?", options: ["No code is a prefix of another", "All codes have equal length", "Codes are sorted"], answer: 0, explain: "It lets a decoder split the bit stream without separators."},
+  {type: "predict", q: "Frequencies 1, 1, 2. What is the minimum total weighted code length?", options: ["6", "4", "8"], answer: 0, explain: "Merge 1 and 1 into 2 at cost 2, then merge 2 and 2 at cost 4, giving 6."},
+  {type: "mcq", q: "What is the running time with a heap?", options: ["O(n log n)", "O(n squared)", "O(n)"], answer: 0, explain: "There are n - 1 merges, each costing logarithmic heap operations."}
+]} />

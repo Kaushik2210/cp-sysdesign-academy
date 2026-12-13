@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("457");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("460");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 237 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 240 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1773,6 +1773,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/storage/columnar-storage/", [
       ["Read only what you need","Skip the rest"],
+    ], true],
+    ["/cp/number-theory-ii/lucas-and-kummer-theorems/", [
+      ["Digit by digit","Multiply them mod p"],
+    ], true],
+    ["/cp/math-basics/zeckendorf-and-fibonacci-coding/", [
+      ["Greedy by Fibonacci","No neighbours appear"],
+    ], true],
+    ["/cp/greedy/huffman-coding/", [
+      ["Merge the two rarest","Repeat until one remains"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
