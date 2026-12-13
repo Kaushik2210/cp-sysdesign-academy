@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("445");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("448");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 231 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 234 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1737,6 +1737,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/storage/write-ahead-logging-and-recovery/", [
       ["Log before change","Data pages later"],
+    ], true],
+    ["/cp/game-theory-and-counting/simplex-method/", [
+      ["Walk the vertices","Stop at the optimum"],
+    ], true],
+    ["/cp/sorting-and-searching/median-of-medians/", [
+      ["Pick a safe pivot","Discard 30 percent"],
+    ], true],
+    ["/cp/computational-geometry/ear-clipping-triangulation/", [
+      ["Clip one ear","Cut it off"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

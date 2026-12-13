@@ -1,0 +1,174 @@
+---
+title: "The Simplex Method for Linear Programs"
+track: cp
+module: game-theory-and-counting
+order: 15
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/game-theory-and-counting/matrix-exponentiation-and-gf2"]
+tags: [simplex, linear-programming, tableau, pivoting, blands-rule]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms: Simplex algorithm"
+    url: https://cp-algorithms.com/num_methods/simplex-algorithm.html
+  - title: "Wikipedia: Simplex algorithm"
+    url: https://en.wikipedia.org/wiki/Simplex_algorithm
+---
+
+## Intuition
+
+A **linear program** asks: choose non-negative numbers x1 to xn to **maximise** a linear objective c times x, subject to linear limits A times x at most b. Resource planning, mixing, flows and zero-sum games all fit. The feasible region is a convex polytope, and the best value of a linear objective is always reached at a **vertex**. The **simplex method** walks from vertex to neighbouring vertex, each time improving the objective, until no neighbour is better.
+
+## The tableau
+
+Add one **slack variable** per constraint to turn each inequality into an equality. The slack variables give a starting vertex when b is non-negative: set every original variable to zero.
+
+Keep a table with one row per constraint and a bottom row of **negated objective coefficients**.
+
+1. **Choose a column** with a negative bottom entry. Increasing that variable improves the objective. To avoid cycling, take the **lowest-index** such column (Bland's rule).
+2. **Choose a row** by the **ratio test**: among rows with a positive entry in the column, take the smallest ratio of right-hand side to that entry. This is the constraint that becomes tight first, so the move stays feasible. If no row has a positive entry, the program is **unbounded**.
+3. **Pivot:** divide the row by the pivot entry and subtract multiples of it from every other row so the column becomes a unit vector.
+4. Repeat. When every bottom entry is non-negative, the bottom-right corner is the optimum.
+
+## Practical notes
+
+- Use **exact fractions** for small inputs, or floating point with an epsilon for large ones.
+- If some b is negative the slack basis is infeasible. A first phase solves an auxiliary program to find a feasible vertex.
+- Simplex can take exponentially many steps on constructed inputs, but it is fast in practice and a staple of contest libraries.
+- **Duality:** every maximisation has a minimisation partner with the same optimum. Zero-sum game values and many flow and matching bounds are LPs in disguise.
+
+<ConceptWalkthrough
+  title="Walk the vertices"
+  nodes={[
+    {id: "start", label: "origin", x: 20, y: 70},
+    {id: "mid", label: "vertex", x: 50, y: 50},
+    {id: "best", label: "optimum", x: 80, y: 28},
+  ]}
+  edges={[
+    {from: "start", to: "mid"},
+    {from: "mid", to: "best"},
+  ]}
+  frames={[
+    {title: "Start at the origin", note: "With non-negative limits, setting every variable to zero is feasible. The slack variables form the starting basis.", active: ["start"], values: {start: "value 0"}},
+    {title: "Pivot to a better vertex", note: "Pick a variable that improves the objective, use the ratio test to find how far it can grow, and pivot.", active: ["start", "mid"], values: {mid: "better"}},
+    {title: "Stop at the optimum", note: "When no entry in the cost row is negative, no neighbouring vertex improves the objective, and the current one is optimal.", active: ["best"], values: {best: "optimal"}},
+  ]}
+/>
+
+## Check it
+
+The demo implements the tableau with Bland's rule over exact fractions. It generates 400 random bounded programs with 2 to 4 variables and 2 to 5 constraints, and compares the optimum against a **brute force** that tries every choice of tight constraints and keeps the best feasible vertex. It also solves a classic worked example, whose optimum 36 at x = 2 and y = 6 it asserts, and detects an unbounded program.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from fractions import Fraction
+from itertools import combinations
+
+def simplex(A, b, c):
+    # maximise c.x subject to A x <= b, x >= 0, with b >= 0 so the slack basis is feasible
+    m, n = len(A), len(c)
+    # tableau rows: constraints, last row: objective
+    T = [[Fraction(v) for v in A[i]] + [Fraction(int(i == j)) for j in range(m)] + [Fraction(b[i])] for i in range(m)]
+    T.append([Fraction(-v) for v in c] + [Fraction(0)] * (m + 1))
+    basis = [n + i for i in range(m)]
+    while True:
+        # Bland's rule: the lowest-index column with a negative cost avoids cycling
+        col = next((j for j in range(n + m) if T[m][j] < 0), None)
+        if col is None:
+            break
+        rows = [(T[i][-1] / T[i][col], basis[i], i) for i in range(m) if T[i][col] > 0]
+        if not rows:
+            return None                                 # unbounded
+        _, _, row = min(rows)
+        pivot = T[row][col]
+        T[row] = [v / pivot for v in T[row]]
+        for i in range(m + 1):
+            if i != row and T[i][col] != 0:
+                factor = T[i][col]
+                T[i] = [a - factor * r for a, r in zip(T[i], T[row])]
+        basis[row] = col
+    x = [Fraction(0)] * (n + m)
+    for i in range(m):
+        x[basis[i]] = T[i][-1]
+    return T[m][-1], x[:n]
+
+def solve_square(M, v):
+    # Gaussian elimination over fractions; returns None if singular
+    n = len(M)
+    a = [row[:] + [v[i]] for i, row in enumerate(M)]
+    for col in range(n):
+        piv = next((r for r in range(col, n) if a[r][col] != 0), None)
+        if piv is None:
+            return None
+        a[col], a[piv] = a[piv], a[col]
+        a[col] = [x / a[col][col] for x in a[col]]
+        for r in range(n):
+            if r != col and a[r][col] != 0:
+                f = a[r][col]
+                a[r] = [x - f * y for x, y in zip(a[r], a[col])]
+    return [a[i][n] for i in range(n)]
+
+def brute(A, b, c):
+    # an optimum of a bounded LP sits at a vertex: try every choice of n tight constraints
+    n = len(c)
+    rows = [[Fraction(v) for v in r] for r in A] + [[Fraction(int(i == j)) for j in range(n)] for i in range(n)]
+    rhs = [Fraction(v) for v in b] + [Fraction(0)] * n
+    best = None
+    for pick in combinations(range(len(rows)), n):
+        x = solve_square([rows[i] for i in pick], [rhs[i] for i in pick])
+        if x is None or any(v < 0 for v in x):
+            continue
+        if all(sum(r[j] * x[j] for j in range(n)) <= rhs[i] for i, r in enumerate(rows[:len(A)])):
+            value = sum(Fraction(c[j]) * x[j] for j in range(n))
+            best = value if best is None or value > best else best
+    return best
+
+rng = random.Random(14)
+checked = 0
+for trial in range(400):
+    n, m = rng.randint(2, 4), rng.randint(2, 5)
+    A = [[rng.randint(0, 5) for _ in range(n)] for _ in range(m)]
+    for j in range(n):
+        A[rng.randrange(m)][j] = rng.randint(1, 5)       # every variable appears in some constraint, so the LP is bounded
+    for j in range(n):
+        if all(A[i][j] == 0 for i in range(m)):
+            A[0][j] = 1
+    b = [rng.randint(1, 20) for _ in range(m)]
+    c = [rng.randint(0, 6) for _ in range(n)]
+    got = simplex(A, b, c)
+    want = brute(A, b, c)
+    assert got is not None and got[0] == want
+    x = got[1]
+    assert all(v >= 0 for v in x) and all(sum(A[i][j] * x[j] for j in range(n)) <= b[i] for i in range(m))
+    checked += 1
+print(checked, "random linear programs: simplex optimum equals the best vertex found by brute force")
+
+# a small worked example: maximise 3x + 5y with x <= 4, 2y <= 12, 3x + 2y <= 18
+value, point = simplex([[1, 0], [0, 2], [3, 2]], [4, 12, 18], [3, 5])
+print("example optimum:", value, "at x =", point[0], "y =", point[1])
+assert value == 36 and point == [2, 6]
+print("unbounded program detected:", simplex([[1, -1]], [1], [1, 1]) is None)
+`} />
+
+## Pitfalls
+
+- Starting a program with negative right-hand sides without a feasibility phase.
+- Floating point error making a tiny negative number look like an improving column. Use an epsilon, or fractions.
+- Picking the largest-coefficient column without an anti-cycling rule, which can loop forever on degenerate vertices.
+- Forgetting that variables must be non-negative. Split a free variable into the difference of two.
+- Forgetting the unbounded case, where no row passes the ratio test.
+- Using simplex when the problem has integer variables. The optimum may be fractional, so integer programming is a different, harder problem.
+
+## Practice
+
+1. Add a first phase so programs with negative right-hand sides can be solved.
+2. Solve a 2-player zero-sum matrix game by writing it as a linear program.
+3. Show that the maximum flow problem is a linear program, and read its dual.
+
+## Quiz
+
+<Quiz id="cp-m24-simplex" tags={["linear-programming", "simplex"]} questions={[
+  {type: "mcq", q: "Where is the optimum of a bounded linear program reached?", options: ["At a vertex of the feasible region", "Always in the interior", "At the origin"], answer: 0, explain: "A linear objective cannot be improved by moving inside a face, so a vertex is optimal."},
+  {type: "mcq", q: "What does the ratio test guarantee?", options: ["The next vertex is still feasible", "The objective doubles", "The tableau stays square"], answer: 0, explain: "The row with the smallest ratio is the first constraint to become tight."},
+  {type: "mcq", q: "When is a program unbounded?", options: ["An improving column has no positive entry for the ratio test", "The right-hand side is zero", "There are more variables than constraints"], answer: 0, explain: "Nothing stops that variable from growing."},
+  {type: "mcq", q: "What does Bland's rule prevent?", options: ["Cycling at degenerate vertices", "Negative variables", "Large coefficients"], answer: 0, explain: "Always choosing the lowest-index improving column guarantees termination."}
+]} />

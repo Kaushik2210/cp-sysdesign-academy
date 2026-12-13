@@ -1,0 +1,155 @@
+---
+title: "Median of Medians: Worst-Case Linear Selection"
+track: cp
+module: sorting-and-searching
+order: 12
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/sorting-and-searching/quickselect"]
+tags: [selection, median-of-medians, kth-smallest, worst-case-linear, pivot]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Median of medians"
+    url: https://en.wikipedia.org/wiki/Median_of_medians
+  - title: "CP-Algorithms: Finding the k-th order statistic"
+    url: https://cp-algorithms.com/sequences/k-th.html
+---
+
+## Intuition
+
+Quickselect finds the k-th smallest in **expected** linear time, but with an unlucky pivot it takes quadratic time. A sorted input and a first-element pivot is enough to trigger it. **Median of medians** picks the pivot so that **at least a fixed fraction** of the items is discarded every round. That makes the **worst case** linear.
+
+## The algorithm
+
+To find the k-th smallest of n items:
+
+1. Split the items into groups of **five** and take the median of each group by a tiny sort.
+2. Recursively find the **median of those medians** and use it as the pivot.
+3. Partition into smaller, equal and larger items. Recurse into the one side that contains position k, or return the pivot if k falls in the equal part.
+
+## Why it is linear
+
+At least half of the group medians are at most the pivot, and each of those groups has two more items below its median, so about **3n / 10** items are at most the pivot. The same holds on the other side. Each recursive call therefore removes at least 3n / 10 items, leaving at most 7n / 10.
+
+The work satisfies T(n) at most T(n / 5) + T(7n / 10) + c n. Since 1/5 + 7/10 is 9/10, which is below 1, the total is **linear**: T(n) is at most 10 c n. Groups of 3 would give 1/3 + 2/3 = 1, which is not enough.
+
+## In practice
+
+The constant is large: counting the group sorting, the recursion and the partitions, it uses roughly 9 to 11 comparisons per item. Randomised quickselect uses about 3 to 6 per item on random data. So you use median of medians for its **guarantee**, or as a fallback when quickselect keeps picking poorly, as in introselect.
+
+<ConceptWalkthrough
+  title="Pick a safe pivot"
+  nodes={[
+    {id: "groups", label: "groups", x: 20, y: 50},
+    {id: "meds", label: "medians", x: 50, y: 28},
+    {id: "pivot", label: "pivot", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "groups", to: "meds"},
+    {from: "meds", to: "pivot"},
+  ]}
+  frames={[
+    {title: "Groups of five", note: "Split the items into groups of five and sort each tiny group to read off its median.", active: ["groups", "meds"], values: {groups: "n / 5", meds: "medians"}},
+    {title: "Median of medians", note: "Recursively find the median of the group medians. That value is the pivot.", active: ["meds", "pivot"], values: {pivot: "median"}},
+    {title: "Discard 30 percent", note: "About three tenths of all items are below the pivot and three tenths are above it, so every round shrinks the problem by a fixed fraction.", active: ["pivot"], values: {pivot: "3n / 10"}},
+  ]}
+/>
+
+## Check it
+
+The demo implements the algorithm, counting comparisons. It asserts agreement with sorting on 300 random lists with many duplicates, then compares comparisons per item against a first-element-pivot quickselect on **sorted** and **shuffled** inputs. Read the numbers honestly: on sorted input the plain method is catastrophic, with thousands of comparisons per item, while median of medians stays near 8 to 9. On shuffled data the plain method is as good or better.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+comparisons = 0
+
+def less(a, b):
+    global comparisons
+    comparisons += 1
+    return a < b
+
+def small_sort_median(group):
+    group = group[:]
+    for i in range(1, len(group)):                       # insertion sort on at most 5 items
+        j = i
+        while j > 0 and less(group[j], group[j - 1]):
+            group[j], group[j - 1] = group[j - 1], group[j]
+            j -= 1
+    return group[len(group) // 2]
+
+def select(values, k):
+    # k-th smallest (0-based) in worst-case linear time: median of medians pivot
+    if len(values) <= 5:
+        return sorted(values)[k]
+    medians = [small_sort_median(values[i:i + 5]) for i in range(0, len(values), 5)]
+    pivot = select(medians, len(medians) // 2)
+    lows = [v for v in values if less(v, pivot)]
+    equal = [v for v in values if v == pivot]
+    highs = [v for v in values if less(pivot, v)]
+    if k < len(lows):
+        return select(lows, k)
+    if k < len(lows) + len(equal):
+        return pivot
+    return select(highs, k - len(lows) - len(equal))
+
+def quickselect_first_pivot(values, k):
+    # the plain method with the first element as pivot, counting comparisons
+    values = values[:]
+    while True:
+        pivot = values[0]
+        lows = [v for v in values[1:] if less(v, pivot)]
+        highs = [v for v in values[1:] if not less(v, pivot)]
+        if k < len(lows):
+            values = lows
+        elif k == len(lows):
+            return pivot
+        else:
+            k -= len(lows) + 1
+            values = highs
+
+rng = random.Random(9)
+for trial in range(300):
+    n = rng.randint(1, 300)
+    values = [rng.randint(0, 50) for _ in range(n)]
+    k = rng.randrange(n)
+    assert select(values, k) == sorted(values)[k]
+print("median of medians matches sorting on 300 random lists, with duplicates")
+
+for n in (500, 2000, 8000):
+    sorted_input = list(range(n))
+    shuffled = sorted_input[:]
+    rng.shuffle(shuffled)
+    for name, data in (("already sorted", sorted_input), ("shuffled", shuffled)):
+        comparisons = 0
+        a = select(data, n // 2)
+        deterministic = comparisons
+        comparisons = 0
+        b = quickselect_first_pivot(data, n // 2)
+        naive = comparisons
+        assert a == b == n // 2
+        print(f"n = {n:5} {name:15}: median of medians {deterministic / n:5.1f} n comparisons, first-element pivot {naive / n:7.1f} n")
+`} />
+
+## Pitfalls
+
+- Handling duplicates badly. Split three ways, into smaller, equal and larger items, or ties can send you into endless recursion.
+- Using groups of three, which gives no guaranteed shrink.
+- Copying lists at every level when memory is tight. An in-place version is possible but more delicate.
+- Using it by default. Randomised quickselect is faster on average, and the standard library usually has a good selection routine.
+- Forgetting the base case for very small lists.
+- Quadratic behaviour hidden in the group-median step. Sorting five items is constant work.
+
+## Practice
+
+1. Prove that groups of seven also give a linear bound, and find the recurrence.
+2. Implement introselect: quickselect with a depth limit that switches to median of medians.
+3. Use selection to find the median of a data set and compute the minimum total distance to a point.
+
+## Quiz
+
+<Quiz id="cp-m6-median-of-medians" tags={["selection", "worst-case"]} questions={[
+  {type: "mcq", q: "What does median of medians guarantee that plain quickselect does not?", options: ["Worst-case linear time", "Fewer comparisons on random data", "In-place operation"], answer: 0, explain: "Each round discards a fixed fraction of the items."},
+  {type: "mcq", q: "Why groups of five?", options: ["The two recursive parts shrink to 1/5 + 7/10, which is below 1", "Five is the smallest odd number", "It fits in a cache line"], answer: 0, explain: "The sum of fractions below 1 makes the recurrence linear."},
+  {type: "predict", q: "Roughly what fraction of items is guaranteed to be on each side of the pivot?", options: ["3 tenths", "1 half", "1 tenth"], answer: 0, explain: "At least 3n / 10 items are at most the pivot, and the same number are at least as large."},
+  {type: "mcq", q: "When is randomised quickselect usually the better choice?", options: ["Almost always, for its small constant", "When the input is adversarial", "When k is zero"], answer: 0, explain: "Median of medians pays a large constant for a guarantee you rarely need."}
+]} />

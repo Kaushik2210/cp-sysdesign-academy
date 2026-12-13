@@ -1,0 +1,157 @@
+---
+title: "Polygon Triangulation by Ear Clipping"
+track: cp
+module: computational-geometry
+order: 13
+difficulty: medium
+estMinutes: 35
+prerequisites: ["cp/computational-geometry/orientation-and-segments"]
+tags: [triangulation, ear-clipping, simple-polygon, cross-product, area]
+type: lesson
+furtherReading:
+  - title: "Eberly, Triangulation by Ear Clipping"
+    url: https://www.geometrictools.com/Documentation/TriangulationByEarClipping.pdf
+  - title: "CP-Algorithms: Basic geometry"
+    url: https://cp-algorithms.com/geometry/basic-geometry.html
+---
+
+## Intuition
+
+Any simple polygon with n vertices can be cut into **n - 2 triangles** by drawing diagonals that do not cross. Triangles are easy: their area, centroid, point containment and many other questions have simple formulas. Triangulating a polygon turns hard shapes, even non-convex ones, into a pile of easy pieces.
+
+## Ears
+
+An **ear** is a vertex whose two neighbours, joined by a diagonal, form a triangle that lies **inside the polygon**. In a polygon given counter-clockwise, vertex b with neighbours a and c is an ear when
+
+1. the corner is **convex**, so the cross product of (a, b, c) is positive, and
+2. **no other vertex** lies inside or on the triangle (a, b, c).
+
+The two-ears theorem says every simple polygon with at least four vertices has at least two ears, so a search always succeeds.
+
+## The algorithm
+
+1. Make the polygon counter-clockwise, using the sign of the shoelace area.
+2. Repeat while more than three vertices remain: find an ear, record its triangle and remove the ear vertex.
+3. Record the last triangle.
+
+A straightforward implementation takes O(n squared) to O(n cubed) time: each of up to n rounds scans for an ear, and each test checks the other vertices. That is fine for hundreds of vertices. Faster methods exist, such as monotone partitioning in O(n log n), but they are far longer to implement.
+
+<ConceptWalkthrough
+  title="Clip one ear"
+  nodes={[
+    {id: "a", label: "a", x: 20, y: 70},
+    {id: "b", label: "ear b", x: 50, y: 28},
+    {id: "c", label: "c", x: 80, y: 70},
+  ]}
+  edges={[
+    {from: "a", to: "b"},
+    {from: "b", to: "c"},
+    {from: "a", to: "c"},
+  ]}
+  frames={[
+    {title: "Test a corner", note: "Take vertex b and its neighbours a and c. The turn a, b, c must be left, which means a convex corner.", active: ["a", "b", "c"], values: {b: "convex"}},
+    {title: "Check for intruders", note: "No other vertex may lie inside the triangle a, b, c. If one does, the diagonal from a to c would leave the polygon.", active: ["a", "b", "c"], values: {b: "empty"}},
+    {title: "Cut it off", note: "Record the triangle and delete b. The polygon has one fewer vertex, and the process repeats.", active: ["a", "c"], values: {a: "next", c: "next"}},
+  ]}
+/>
+
+## Check it
+
+The demo triangulates 200 random **star-shaped** simple polygons with up to 40 vertices, first confirming each is simple with an edge-crossing check. It asserts there are exactly n - 2 triangles, that every triangle is counter-clockwise, and that the **triangle areas add up exactly to the polygon area**, in integer arithmetic. A first version of the test used rounded coordinates that sometimes produced non-simple polygons, and the algorithm correctly refused to give valid output for them. That was a bad test input, not an algorithm bug, which is why the demo now checks simplicity.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+import random
+
+def cross(o, a, b):
+    return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+def area2(poly):
+    return sum(poly[i][0] * poly[(i + 1) % len(poly)][1] - poly[(i + 1) % len(poly)][0] * poly[i][1] for i in range(len(poly)))
+
+def in_triangle(p, a, b, c):
+    return cross(a, b, p) >= 0 and cross(b, c, p) >= 0 and cross(c, a, p) >= 0
+
+def triangulate(poly):
+    # ear clipping for a simple polygon given counter-clockwise
+    idx = list(range(len(poly)))
+    triangles = []
+    guard = 0
+    while len(idx) > 3:
+        guard += 1
+        assert guard < 10 * len(poly) ** 2, "no ear found"
+        for k in range(len(idx)):
+            i, j, l = idx[k - 1], idx[k], idx[(k + 1) % len(idx)]
+            a, b, c = poly[i], poly[j], poly[l]
+            if cross(a, b, c) <= 0:
+                continue                                  # reflex or flat corner: not an ear
+            if any(in_triangle(poly[t], a, b, c) for t in idx if t not in (i, j, l)):
+                continue                                  # another vertex sits inside the candidate
+            triangles.append((i, j, l))
+            idx.pop(k)
+            break
+    triangles.append(tuple(idx))
+    return triangles
+
+def segments_cross(p1, p2, p3, p4):
+    d1, d2 = cross(p3, p4, p1), cross(p3, p4, p2)
+    d3, d4 = cross(p1, p2, p3), cross(p1, p2, p4)
+    return d1 * d2 < 0 and d3 * d4 < 0
+
+def is_simple(poly):
+    n = len(poly)
+    for i in range(n):
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:
+                continue
+            if segments_cross(poly[i], poly[(i + 1) % n], poly[j], poly[(j + 1) % n]):
+                return False
+    return True
+
+rng = random.Random(4)
+tested = 0
+skipped = 0
+for trial in range(200):
+    n = rng.randint(4, 40)
+    # star-shaped simple polygon: random radii at sorted angles around the origin
+    angles = sorted(rng.uniform(0, 2 * math.pi) for _ in range(n))
+    poly = [(round(math.cos(a) * r), round(math.sin(a) * r)) for a, r in ((a, rng.uniform(20000, 100000)) for a in angles)]
+    if len(set(poly)) < n or area2(poly) <= 0 or not is_simple(poly) or any(cross(poly[i], poly[(i + 1) % n], poly[(i + 2) % n]) == 0 for i in range(n)):
+        skipped += 1                                      # rounding made it non-simple or flat: not a valid input
+        continue
+    tris = triangulate(poly)
+    assert len(tris) == n - 2
+    total = sum(cross(poly[i], poly[j], poly[l]) for i, j, l in tris)
+    assert total == area2(poly)                          # triangle areas add up to the polygon area exactly
+    assert all(cross(poly[i], poly[j], poly[l]) > 0 for i, j, l in tris)
+    tested += 1
+print("skipped", skipped, "invalid inputs;", tested, "random star-shaped polygons: always n - 2 triangles, all counter-clockwise, areas sum exactly to the polygon area")
+
+square = [(0, 0), (10, 0), (10, 10), (0, 10)]
+print("square triangles:", triangulate(square))
+dart = [(0, 0), (10, 0), (5, 4), (10, 10), (0, 10)]        # one reflex vertex at (5, 4)
+print("polygon with a reflex corner:", triangulate(dart), "twice the area:", area2(dart))
+`} />
+
+## Pitfalls
+
+- Feeding it a self-intersecting polygon. The method is only valid for simple polygons.
+- Wrong orientation. A clockwise polygon makes every ear look reflex.
+- Collinear vertices, which have zero cross product. Remove them first, or decide how to treat them.
+- Strict versus non-strict tests for points on the triangle boundary. Use non-strict, as here, to be safe.
+- Using floating point for cross products where exact integers are available.
+- Assuming the triangulation is unique. Many valid triangulations exist, and any one will do.
+
+## Practice
+
+1. Compute the area of a polygon by summing triangle areas, and compare with the shoelace formula.
+2. Count the diagonals used, and show that there are n - 3 of them.
+3. Use a triangulation to test whether a point is inside a non-convex polygon.
+
+## Quiz
+
+<Quiz id="cp-m25-ear-clipping" tags={["triangulation", "polygons"]} questions={[
+  {type: "mcq", q: "How many triangles does a simple polygon with n vertices have in a triangulation?", options: ["n - 2", "n - 1", "n"], answer: 0, explain: "The angles of the polygon add up to n - 2 times 180 degrees, one triangle per 180."},
+  {type: "mcq", q: "What makes a vertex an ear?", options: ["A convex corner whose triangle holds no other vertex", "Any convex corner", "The vertex with the smallest angle"], answer: 0, explain: "Both conditions keep the cut inside the polygon."},
+  {type: "mcq", q: "Why must the polygon be oriented counter-clockwise?", options: ["The convexity test uses the sign of the cross product", "To sort vertices by angle", "For speed"], answer: 0, explain: "With the wrong orientation the signs flip."},
+  {type: "mcq", q: "Which input breaks the method?", options: ["A polygon whose edges cross itself", "A polygon with a reflex corner", "A triangle"], answer: 0, explain: "The theory applies only to simple polygons."}
+]} />
