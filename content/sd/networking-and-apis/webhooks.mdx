@@ -1,0 +1,152 @@
+---
+title: "Webhooks: Signed, Retried and Idempotent Delivery"
+track: sd
+module: networking-and-apis
+order: 8
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/queues-and-streaming/delivery-semantics-and-idempotency"]
+tags: [webhooks, hmac, retries, idempotency, replay-protection, callbacks]
+type: lesson
+furtherReading:
+  - title: "Stripe documentation: Webhooks and signatures"
+    url: https://docs.stripe.com/webhooks
+  - title: "Standard Webhooks specification"
+    url: https://www.standardwebhooks.com/
+---
+
+## Intuition
+
+A **webhook** is an HTTP callback: when something happens in system A, A sends a POST request to a URL that system B registered. It saves B from polling. But it moves a hard problem onto A: B is a server A does not control. B may be down, slow, or impersonated, and the network may lose the reply. A webhook system must be **authenticated, retried and safe to repeat**.
+
+## Three guarantees
+
+1. **Authenticity.** Anyone can POST to B's URL. A signs each request with a **shared secret**: the signature is an HMAC of the timestamp and the body. B recomputes it and compares in constant time. A forged or altered body fails.
+2. **Freshness.** A valid message can be captured and **replayed**. The signed timestamp lets B reject messages older than a few minutes.
+3. **Idempotent handling.** A retries on any error or timeout, and sometimes the receiver processed the message but the **acknowledgement was lost**. So the same event arrives twice. Every event has a unique **event id**; B records the ids it has processed and ignores repeats. Delivery is at least once, and processing becomes **effectively once**.
+
+## The sender's side
+
+- Retry with **exponential backoff and jitter**, so a recovering receiver is not flattened by a synchronised wave.
+- Stop after a limit and put the event in a **dead-letter** list that the customer can replay from a dashboard.
+- Treat any **2xx** response as success and everything else, including timeouts, as retryable. Ask receivers to answer quickly and process in the background.
+- Do not promise ordering. Retries mean events can arrive out of order, so include a version or timestamp, or let the receiver fetch the current state.
+
+<ConceptWalkthrough title="Sign, send, retry" nodes={[
+  {"id":"send","label":"Sender","x":20,"y":50},
+  {"id":"recv","label":"Receiver","x":80,"y":50},
+]} edges={[
+  {"from":"send","to":"recv"},
+]} frames={[
+  {"title":"Sign the body","note":"The sender computes an HMAC over the timestamp and body with the shared secret and sends it in a header.","active":["send"],"values":{"send":"signed"}},
+  {"title":"Verify and dedupe","note":"The receiver checks the signature, rejects old timestamps, and ignores an event id it has already processed.","active":["send","recv"],"values":{"recv":"checks"}},
+  {"title":"Retry on failure","note":"If the answer is lost or an error, the sender retries later with backoff. The receiver stays correct because repeats are ignored.","active":["send"],"values":{"send":"retry"}},
+]} />
+
+## Try it
+
+The demo sends 500 events to a receiver that fails 40 percent of the time, and loses 20 percent of the successful acknowledgements, so the sender retries events the receiver already handled. The sender backs off exponentially with jitter. It prints the average attempts per event and asserts that the balance equals the sum of the **distinct** events processed, so duplicates never double count. It also sends a tampered body and a replayed old message and shows both rejected.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import hmac
+import random
+
+SECRET = b"demo-shared-secret"
+TOLERANCE = 300                                           # seconds a signed timestamp stays valid
+
+def sign(body, timestamp):
+    return hmac.new(SECRET, (str(timestamp) + "." + body).encode(), hashlib.sha256).hexdigest()
+
+class Receiver:
+    def __init__(self, rng, failure_rate):
+        self.rng, self.failure_rate = rng, failure_rate
+        self.seen_ids = set()
+        self.balance = 0
+        self.rejected = {"signature": 0, "stale": 0}
+
+    def handle(self, event_id, body, timestamp, signature, now):
+        if not hmac.compare_digest(sign(body, timestamp), signature):
+            self.rejected["signature"] += 1
+            return 400                                    # forged or altered
+        if abs(now - timestamp) > TOLERANCE:
+            self.rejected["stale"] += 1
+            return 400                                    # replay of an old message
+        if self.rng.random() < self.failure_rate:
+            return 503                                    # transient failure: sender should retry
+        if event_id not in self.seen_ids:                 # idempotent processing
+            self.seen_ids.add(event_id)
+            self.balance += int(body)
+        return 200
+
+def deliver(receiver, event_id, body, rng, clock, max_attempts=8):
+    attempts = 0
+    delay = 1
+    while attempts < max_attempts:
+        attempts += 1
+        status = receiver.handle(event_id, body, clock[0], sign(body, clock[0]), clock[0])
+        if rng.random() < 0.2 and status == 200:          # the response is lost: the sender thinks it failed
+            status = 504
+        if status == 200:
+            return attempts
+        clock[0] += delay + rng.random()                  # wait with exponential backoff and jitter
+        delay *= 2
+    return None
+
+rng = random.Random(2)
+receiver = Receiver(rng, failure_rate=0.4)
+clock = [10000.0]
+amounts = [rng.randint(1, 50) for _ in range(500)]
+attempts_total, gave_up, delivered_amount = 0, 0, 0
+for i, amount in enumerate(amounts):
+    result = deliver(receiver, "evt-" + str(i), str(amount), rng, clock)
+    if result is None:
+        gave_up += 1
+    else:
+        attempts_total += result
+        delivered_amount += amount
+print("500 events, 40% transient failures, 20% lost acknowledgements")
+print("average attempts per delivered event:", round(attempts_total / (500 - gave_up), 2), "  gave up on:", gave_up)
+print("distinct events processed:", len(receiver.seen_ids), "of 500 sent (an event is processed at most once even when delivered several times)")
+assert len(receiver.seen_ids) <= 500
+expected_processed = sum(amounts[i] for i in range(500) if "evt-" + str(i) in receiver.seen_ids)
+assert receiver.balance == expected_processed            # duplicates never double-count
+print("balance equals the sum of distinct events processed:", receiver.balance)
+
+# attacks: a forged body, and an old message replayed after the tolerance window
+good = sign("25", 20000.0)
+print("tampered body status:", receiver.handle("evt-x", "99", 20000.0, good, 20000.0))
+print("replayed old message status:", receiver.handle("evt-y", "25", 20000.0, good, 20000.0 + 1000))
+print("rejections:", receiver.rejected)
+assert receiver.rejected == {"signature": 1, "stale": 1}
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Ways to tell another system about an event" rows={[
+  { option: "Webhook push", pros: "Near real time; no polling load", cons: "Receiver must be reachable and secure; retries and duplicates", chooseWhen: "Third parties need to react to your events" },
+  { option: "Polling an events API", pros: "Receiver controls the pace; no inbound port", cons: "Delay and wasted requests", chooseWhen: "Receivers behind firewalls" },
+  { option: "Message queue subscription", pros: "Durable; ordered per partition", cons: "Receiver needs queue access", chooseWhen: "Internal systems under one trust boundary" },
+  { option: "Thin webhook plus fetch", pros: "Event carries only an id, so ordering and staleness stop mattering", cons: "An extra API call per event", chooseWhen: "State changes more often than receivers care" }
+]} />
+
+## Pitfalls
+
+- Comparing signatures with an ordinary string comparison, which leaks timing. Use a constant-time compare.
+- Signing only the body and not the timestamp, which allows replay.
+- Doing heavy work before answering, so the sender times out and retries into a storm.
+- No event id, so duplicates cannot be detected.
+- Sending webhooks to URLs on internal networks. Validate and restrict targets to avoid server-side request forgery.
+- Rotating the secret without a period that accepts both the old and the new one.
+
+## What would you choose and why?
+
+You run a payments API with a million webhook endpoints, some of them very slow. How would you isolate slow receivers from fast ones, when would you disable an endpoint, and how would a customer recover events they missed during an outage?
+
+## Quiz
+
+<Quiz id="sd-m02-webhooks" tags={["webhooks", "idempotency"]} questions={[
+  { type: "mcq", q: "Why include a timestamp in the signed data?", options: ["To reject replays of old valid messages", "To order events", "To shorten the signature"], answer: 0, explain: "A captured message becomes invalid once it is older than the tolerance." },
+  { type: "mcq", q: "Why can the same event arrive twice?", options: ["The acknowledgement can be lost, so the sender retries", "Webhooks always send twice", "Signatures are random"], answer: 0, explain: "The sender cannot tell a lost reply from a failed request." },
+  { type: "mcq", q: "How does the receiver stay correct under duplicates?", options: ["It records processed event ids and ignores repeats", "It rejects all retries", "It processes each twice"], answer: 0, explain: "Idempotent handling makes at-least-once delivery behave like exactly-once processing." },
+  { type: "mcq", q: "Why add jitter to backoff?", options: ["To avoid a synchronised wave of retries", "To make signatures unique", "To save bandwidth"], answer: 0, explain: "Randomised delays spread the load on a recovering receiver." }
+]} />

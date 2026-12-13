@@ -1,0 +1,135 @@
+---
+title: "Choosing a Shard Key"
+track: sd
+module: databases-2
+order: 10
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/databases-2/sharding-and-partitioning"]
+tags: [sharding, shard-key, hot-spots, hash-partitioning, range-partitioning, fanout]
+type: lesson
+furtherReading:
+  - title: "MongoDB documentation: Choose a shard key"
+    url: https://www.mongodb.com/docs/manual/core/sharding-choose-a-shard-key/
+  - title: "Vitess documentation: Choosing a vindex"
+    url: https://vitess.io/docs/reference/features/vindexes/
+---
+
+## Intuition
+
+Sharding splits a table across machines by a **shard key**. The choice decides whether the load is **even**, whether common queries hit **one shard or all of them**, and how painful future changes are. It is among the hardest things to change later, because changing it moves all the data.
+
+## What a good key does
+
+- **High cardinality:** many distinct values, so data can be spread finely.
+- **Even access:** no value, and no time period, receives most of the traffic.
+- **Fits the queries:** the commonest reads and writes name the key, so each goes to **one shard**.
+- **Stable:** a row's key rarely changes, since changing it means moving the row.
+
+## Common choices
+
+- **A time stamp, with range partitioning.** Range scans are cheap, but all **current writes go to the newest shard**, a hot spot that never moves.
+- **A user or tenant id, hashed.** Even for many similar users, and all of one user's data is together, so per-user queries touch **one shard**. But one **very hot user** overloads a single shard.
+- **A random or event id, hashed.** Perfectly even load, but a user's data is scattered, so per-user reads must ask **every shard** (scatter-gather).
+- **A compound key** such as the user id plus a small bucket number. A hot user is spread over a few shards at the cost of a small fan-out for that user.
+
+There is no free choice: spreading load more evenly generally means touching more shards per query.
+
+<ConceptWalkthrough title="Even load or one shard" nodes={[
+  {"id":"key","label":"Key","x":20,"y":50},
+  {"id":"even","label":"Even","x":80,"y":28},
+  {"id":"local","label":"Local","x":80,"y":72},
+]} edges={[
+  {"from":"key","to":"even"},
+  {"from":"key","to":"local"},
+]} frames={[
+  {"title":"Hash the event id","note":"Every event goes to a pseudo-random shard, so load is even. But reading one user's events needs every shard.","active":["key","even"],"values":{"even":"1.0x"}},
+  {"title":"Hash the user id","note":"One user lives on one shard, so a per-user read is local. A very hot user makes that shard the busiest.","active":["key","local"],"values":{"local":"1 shard"}},
+  {"title":"Add a bucket","note":"Adding a small bucket to the key spreads a hot user over a few shards, trading some fan-out for balance.","active":["key","even","local"],"values":{"even":"4 shards"}},
+]} />
+
+## Try it
+
+The demo creates 40,000 events from 2,000 users with a heavy-tailed activity pattern, so one user produces more than half of them. It measures the busiest shard against the average for four choices: a time range (the latest writes), the hash of the user id, the hash of the event id and the hash of the user id plus a bucket from 0 to 3. Then it counts how many shards a read of the hot user's events must touch.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import random
+
+SHARDS = 8
+
+def h(value):
+    return int(hashlib.md5(str(value).encode()).hexdigest(), 16)
+
+rng = random.Random(3)
+users = 2000
+events = []
+for step in range(40000):
+    user = int(rng.paretovariate(1.1)) % users            # a few very busy users
+    events.append((step, user))
+
+def load(strategy):
+    counts = [0] * SHARDS
+    for step, user in events:
+        counts[strategy(step, user)] += 1
+    return counts
+
+def show(name, counts):
+    mean = sum(counts) / SHARDS
+    print(f"{name:34} busiest shard {max(counts) / mean:4.2f}x the average, quietest {min(counts) / mean:4.2f}x")
+
+# 1. key = time: range partitioning by timestamp sends current writes to one shard
+recent = events[-4000:]
+last_counts = [0] * SHARDS
+for step, user in recent:
+    last_counts[min(SHARDS - 1, step * SHARDS // len(events))] += 1
+show("range by time (latest 10% of writes)", last_counts)
+# 2. key = user, hashed
+show("hash of user id", load(lambda step, user: h(user) % SHARDS))
+# 3. key = event id, hashed: perfectly even, but one user's data is everywhere
+show("hash of event id", load(lambda step, user: h(step) % SHARDS))
+# 4. key = (user, bucket): spreads a hot user over a few shards
+show("hash of user id plus 4 buckets", load(lambda step, user: h((user, step % 4)) % SHARDS))
+
+def fanout(strategy, user):
+    return len({strategy(step, u) for step, u in events if u == user})
+
+hot = max(set(u for _, u in events), key=lambda u: sum(1 for _, x in events if x == u))
+print("hot user", hot, "has", sum(1 for _, x in events if x == hot), "events")
+for name, strategy in (("hash of user id", lambda s, u: h(u) % SHARDS),
+                       ("hash of event id", lambda s, u: h(s) % SHARDS),
+                       ("user id plus 4 buckets", lambda s, u: h((u, s % 4)) % SHARDS)):
+    print(f"shards touched to read all of the hot user's events with {name}: {fanout(strategy, hot)}")
+`} />
+
+The extreme skew is deliberate, so the effects are visible. Expect real numbers to be milder, with the same shape.
+
+## Trade-offs
+
+<TradeOffs caption="Shard key options" rows={[
+  { option: "Time range", pros: "Cheap range scans; easy to archive old shards", cons: "All new writes hit one shard", chooseWhen: "Append-only data with time-based reads and low write rates" },
+  { option: "Hashed user or tenant id", pros: "One shard per user; good locality", cons: "Hot users and large tenants overload a shard", chooseWhen: "Per-user workloads without extreme skew" },
+  { option: "Hashed random id", pros: "Even load", cons: "Every user query fans out to all shards", chooseWhen: "Key-value access by id, with no user-level queries" },
+  { option: "User id plus bucket", pros: "Balances hot keys; bounded fan-out", cons: "More complex code; queries must merge buckets", chooseWhen: "A few keys are much hotter than the rest" }
+]} />
+
+## Pitfalls
+
+- A monotonically increasing key (time, auto-increment id) with range partitioning.
+- Low cardinality keys such as country or status, which create a handful of huge shards.
+- Choosing by data shape and not by the queries you actually run.
+- Ignoring a few very large tenants. Plan an escape hatch to move them to their own shard.
+- Cross-shard transactions and joins on a key you did not choose for them.
+- Assuming you can change the key later. It usually means a full data migration.
+
+## What would you choose and why?
+
+A messaging app stores messages, mostly read by conversation, with a few giant group chats. Which shard key would you pick, what would you do about a conversation with a million members, and how would you check your choice with production data before committing?
+
+## Quiz
+
+<Quiz id="sd-m07-shard-key" tags={["sharding", "partitioning"]} questions={[
+  { type: "mcq", q: "Why is a timestamp a poor shard key with range partitioning?", options: ["All current writes land on the newest shard", "Timestamps are too long", "It prevents range scans"], answer: 0, explain: "The write load concentrates on one shard that keeps moving." },
+  { type: "mcq", q: "What is the cost of hashing a random event id?", options: ["Per-user reads must touch every shard", "Uneven load", "Slow writes"], answer: 0, explain: "A user's rows are scattered across all shards." },
+  { type: "mcq", q: "What does adding a bucket to the user id do?", options: ["Spreads a hot user across a few shards", "Removes the need for a shard key", "Guarantees one shard per read"], answer: 0, explain: "It trades a small fan-out for better balance." },
+  { type: "mcq", q: "Which property do you want from a shard key?", options: ["High cardinality and even access, matching common queries", "A short name", "A value that changes often"], answer: 0, explain: "Cardinality and evenness spread the load, and matching queries keeps reads local." }
+]} />

@@ -1,0 +1,136 @@
+---
+title: "Infrastructure as Code: Plan, Apply and Drift"
+track: sd
+module: observability
+order: 6
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/observability/safe-deployments-canaries-and-feature-flags"]
+tags: [infrastructure-as-code, declarative, reconciliation, drift, terraform, plan-apply]
+type: lesson
+furtherReading:
+  - title: "Terraform documentation: Core workflow"
+    url: https://developer.hashicorp.com/terraform/intro/core-workflow
+  - title: "Kubernetes documentation: Controllers and reconciliation"
+    url: https://kubernetes.io/docs/concepts/architecture/controller/
+---
+
+## Intuition
+
+Clicking through a cloud console builds servers nobody can reproduce. **Infrastructure as code** describes the wanted infrastructure in files kept in version control: this many servers of this size, this database, this network. A tool compares the description with reality and makes the changes needed. The files become the **source of truth**, reviewed like any other code.
+
+## Declarative, not imperative
+
+An **imperative** script says how: create server, then attach disk. Run it twice and you get two servers. A **declarative** description says **what**: there should be one server of this size. The tool works out the steps, and running it again does nothing if the world already matches.
+
+## Plan, apply, drift
+
+1. **Plan:** compare the declared resources with the actual ones and list changes: create what is missing, update what differs, delete what is not declared.
+2. **Review:** the plan is shown before anything happens. This is where you catch a typo that would delete a database.
+3. **Apply:** make the changes.
+4. **Drift:** someone edits a resource by hand, or an outside process changes it. The next plan shows exactly the difference, so you can restore the declared state or update the files.
+
+The key property is **convergence with idempotence**: after an apply, the actual state equals the declared one, and a second plan is empty.
+
+## State and dependencies
+
+Tools keep a **state file** mapping declared names to real resource ids. Protect it: store it remotely with locking so two people cannot apply at once. Resources depend on each other (a server needs its network), so the tool orders changes by a dependency graph, creating in one direction and deleting in the other.
+
+<ConceptWalkthrough title="Plan before apply" nodes={[
+  {"id":"want","label":"Declared","x":20,"y":50},
+  {"id":"plan","label":"Plan","x":50,"y":28},
+  {"id":"real","label":"Actual","x":80,"y":50},
+]} edges={[
+  {"from":"want","to":"plan"},
+  {"from":"real","to":"plan"},
+]} frames={[
+  {"title":"Compare the two","note":"The tool reads the declared resources and the actual ones, and works out what differs.","active":["want","real","plan"],"values":{"plan":"diff"}},
+  {"title":"Review the plan","note":"The plan lists creations, updates and deletions. A person or a policy check approves it before anything changes.","active":["plan"],"values":{"plan":"review"}},
+  {"title":"Apply and converge","note":"After applying, actual equals declared, and planning again shows no changes. Any later drift appears in the next plan.","active":["plan","real"],"values":{"real":"match"}},
+]} />
+
+## Try it
+
+The demo models resources as small records. Over 500 random pairs of declared and actual states, it plans and applies, then asserts the actual state equals the declared one and that planning again gives an **empty** plan. It then shows drift, with one resource edited by hand and one extra resource, and prints the plan that results, and finally shows why plans must be reviewed, by planning a config that lost everything.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def plan(desired, actual):
+    # compare declared resources with what exists and list the changes needed
+    actions = []
+    for name in sorted(desired):
+        if name not in actual:
+            actions.append(("create", name, desired[name]))
+        elif actual[name] != desired[name]:
+            actions.append(("update", name, desired[name]))
+    for name in sorted(actual):
+        if name not in desired:
+            actions.append(("delete", name, None))
+    return actions
+
+def apply(actions, actual):
+    for kind, name, spec in actions:
+        if kind == "delete":
+            del actual[name]
+        else:
+            actual[name] = dict(spec)
+
+rng = random.Random(5)
+sizes = ["small", "medium", "large"]
+checked = 0
+for trial in range(500):
+    names = ["res" + str(i) for i in range(12)]
+    desired = {n: {"size": rng.choice(sizes), "replicas": rng.randint(1, 4)} for n in names if rng.random() < 0.6}
+    actual = {n: {"size": rng.choice(sizes), "replicas": rng.randint(1, 4)} for n in names if rng.random() < 0.6}
+    first = plan(desired, actual)
+    apply(first, actual)
+    assert actual == desired                              # one apply converges
+    assert plan(desired, actual) == []                    # and a second plan is empty (idempotent)
+    checked += 1
+print(checked, "random states: apply made the real state equal the declared one, and a second plan was empty")
+
+# drift: someone edits a resource by hand, and the next plan shows exactly that difference
+desired = {"web": {"size": "medium", "replicas": 3}, "db": {"size": "large", "replicas": 1}}
+actual = {name: dict(spec) for name, spec in desired.items()}
+actual["web"]["replicas"] = 5                             # manual change in the console
+actual["cache"] = {"size": "small", "replicas": 1}        # an unmanaged extra resource
+print("plan after drift:", plan(desired, actual))
+assert plan(desired, actual) == [("update", "web", {"size": "medium", "replicas": 3}), ("delete", "cache", None)]
+
+# why a plan step matters: show the blast radius before touching anything
+big = {"r" + str(i): {"size": "small", "replicas": 1} for i in range(10)}
+empty_by_mistake = {}
+changes = plan(empty_by_mistake, big)
+print("a config that lost all resources would plan", len(changes), "deletions, so review the plan before applying")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Managing infrastructure" rows={[
+  { option: "Console clicking", pros: "Fast for experiments", cons: "Not reproducible; drift is invisible", chooseWhen: "Throwaway learning" },
+  { option: "Imperative scripts", pros: "Flexible; simple at first", cons: "Not safe to rerun; no diff", chooseWhen: "One-off migrations" },
+  { option: "Declarative IaC with plan and apply", pros: "Reviewable, repeatable, detects drift", cons: "State to protect; slower to learn", chooseWhen: "Anything that must be rebuilt or audited" },
+  { option: "Continuous reconciliation", pros: "Drift is corrected automatically", cons: "Manual emergency fixes are overwritten", chooseWhen: "Mature platforms with strong review" }
+]} />
+
+## Pitfalls
+
+- Applying without reading the plan, so a mistake deletes production resources.
+- Editing resources by hand during an incident and never recording it in the code.
+- Keeping state on one laptop, or letting two applies run at once.
+- Putting secrets in the files or the state. Use a secret manager and restrict access.
+- Giant single configurations where one change risks everything. Split by environment and service.
+- Replacing a resource when an in-place update was possible, causing needless downtime.
+
+## What would you choose and why?
+
+An engineer fixed a production outage by changing a load balancer setting in the console. The code still says the old value. What do you do in the next hour, what do you do this week, and how would you keep it from happening again?
+
+## Quiz
+
+<Quiz id="sd-m16-infrastructure-as-code" tags={["iac", "drift"]} questions={[
+  { type: "mcq", q: "What distinguishes declarative from imperative?", options: ["It states the wanted end state and the tool finds the steps", "It runs faster", "It needs no files"], answer: 0, explain: "Rerunning a declarative description does nothing if the world already matches." },
+  { type: "mcq", q: "What should a second plan show right after a successful apply?", options: ["No changes", "The same changes again", "Only deletions"], answer: 0, explain: "Convergence and idempotence mean actual equals declared." },
+  { type: "mcq", q: "What is drift?", options: ["Reality differing from the declared state", "A slow deployment", "A network delay"], answer: 0, explain: "Manual or outside changes make the actual state diverge." },
+  { type: "mcq", q: "Why review the plan?", options: ["It reveals destructive changes before they happen", "It makes apply faster", "It encrypts the state"], answer: 0, explain: "A typo can plan the deletion of important resources." }
+]} />

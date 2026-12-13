@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("448");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("451");
   });
 });
 
@@ -1746,6 +1746,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/computational-geometry/ear-clipping-triangulation/", [
       ["Clip one ear","Cut it off"],
+    ], true],
+    ["/sd/networking-and-apis/webhooks/", [
+      ["Sign, send, retry","Retry on failure"],
+    ], true],
+    ["/sd/observability/infrastructure-as-code/", [
+      ["Plan before apply","Apply and converge"],
+    ], true],
+    ["/sd/databases-2/choosing-a-shard-key/", [
+      ["Even load or one shard","Add a bucket"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
