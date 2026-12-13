@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("451");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("454");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 234 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 237 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1755,6 +1755,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/databases-2/choosing-a-shard-key/", [
       ["Even load or one shard","Add a bucket"],
+    ], true],
+    ["/cp/game-theory-and-counting/lindstrom-gessel-viennot-lemma/", [
+      ["Cancel the crossings","Only disjoint remain"],
+    ], true],
+    ["/cp/math-basics/permutation-ranking-lehmer-codes/", [
+      ["Read the digits","Reverse to unrank"],
+    ], true],
+    ["/cp/dynamic-programming-ii/absorbing-markov-chains/", [
+      ["One step of lookahead","Solve the system"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

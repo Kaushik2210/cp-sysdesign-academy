@@ -1,0 +1,166 @@
+---
+title: "Absorbing Markov Chains: Expected Steps and Hitting Probabilities"
+track: cp
+module: dynamic-programming-ii
+order: 11
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/dynamic-programming-ii/probability-and-expectation-dp"]
+tags: [markov-chain, absorbing-states, expected-value, linear-system, gaussian-elimination]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Absorbing Markov chain"
+    url: https://en.wikipedia.org/wiki/Absorbing_Markov_chain
+  - title: "CP-Algorithms: Gauss method for solving systems of linear equations"
+    url: https://cp-algorithms.com/linear_algebra/linear-system-gauss.html
+---
+
+## Intuition
+
+Many random processes wander between states until they hit a stopping state: a gambler goes broke or wins, a token reaches the exit, a game ends. Probability dynamic programming works when the states form a DAG, so you can compute from the end backwards. When the process can **return to earlier states**, the equations refer to each other in cycles. The fix is to treat them as a **system of linear equations** and solve it.
+
+## The model
+
+Split the states into **transient** states, where the process may stay, and **absorbing** states, where it stops. Let Q[i][j] be the probability of moving from transient state i to transient state j, and R[i] the probability of moving from i straight into some target absorbing state.
+
+## Expected number of steps
+
+Let t(i) be the expected number of steps until absorption from state i. After one step, either you are absorbed, or you are in state j with its own expectation:
+
+t(i) = 1 + the sum over j of Q[i][j] times t(j).
+
+In matrix form, (I - Q) t = 1. Solve it by Gaussian elimination. The matrix I - Q is invertible when absorption is reachable from every transient state.
+
+## Hitting probabilities
+
+Let h(i) be the probability of being absorbed in a chosen target. Then
+
+h(i) = R[i] + the sum over j of Q[i][j] times h(j),
+
+that is, (I - Q) h = R. Same matrix, different right-hand side.
+
+## Cost and exactness
+
+Gaussian elimination is O(n cubed) for n transient states. Use **fractions** for exact answers, or arithmetic modulo a prime when the problem asks for the answer as a residue. For floating point, use partial pivoting. If the chain has structure, such as a path, a **tridiagonal** system solves in O(n).
+
+<ConceptWalkthrough
+  title="One step of lookahead"
+  nodes={[
+    {id: "state", label: "state i", x: 20, y: 50},
+    {id: "next", label: "state j", x: 50, y: 28},
+    {id: "stop", label: "absorbed", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "state", to: "next"},
+    {from: "state", to: "stop"},
+  ]}
+  frames={[
+    {title: "Take one step", note: "From state i the process pays one step, then either moves to another transient state j or is absorbed.", active: ["state", "next", "stop"], values: {state: "t(i)"}},
+    {title: "Write the equation", note: "The expected steps from i equal 1 plus the weighted expected steps of the states it can reach. Each state gives one equation.", active: ["state", "next"], values: {next: "t(j)"}},
+    {title: "Solve the system", note: "Collect the equations into I minus Q times t equals 1, and solve with Gaussian elimination, exactly with fractions.", active: ["state", "next", "stop"], values: {stop: "t = 0"}},
+  ]}
+/>
+
+## Check it
+
+The demo builds the chain for a gambler who wins or loses one unit per round and stops at 0 or at a target of 10. It solves the system exactly with fractions. For the **fair** game it asserts the known closed forms, expected steps s times (10 - s) and win chance s over 10, for every starting amount. For a **biased** game with win probability two fifths it compares the exact answers with a simulation of 40,000 runs, and asserts they agree closely.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from fractions import Fraction
+
+def solve(A, b):
+    n = len(A)
+    M = [[Fraction(v) for v in row] + [Fraction(b[i])] for i, row in enumerate(A)]
+    for col in range(n):
+        piv = next(r for r in range(col, n) if M[r][col] != 0)
+        M[col], M[piv] = M[piv], M[col]
+        M[col] = [v / M[col][col] for v in M[col]]
+        for r in range(n):
+            if r != col and M[r][col] != 0:
+                f = M[r][col]
+                M[r] = [x - f * y for x, y in zip(M[r], M[col])]
+    return [M[i][n] for i in range(n)]
+
+def expected_steps(Q):
+    # Q[i][j]: probability of moving between transient states; others lead to absorption.
+    # expected steps t satisfy t = 1 + Q t, that is (I - Q) t = 1
+    n = len(Q)
+    A = [[Fraction(int(i == j)) - Q[i][j] for j in range(n)] for i in range(n)]
+    return solve(A, [1] * n)
+
+def absorption_probability(Q, R):
+    n = len(Q)
+    A = [[Fraction(int(i == j)) - Q[i][j] for j in range(n)] for i in range(n)]
+    return solve(A, R)
+
+# gambler's ruin: win 1 with probability p, lose 1 otherwise, stop at 0 or N
+N = 10
+p = Fraction(1, 2)
+states = list(range(1, N))
+Q = [[Fraction(0)] * (N - 1) for _ in states]
+R = [Fraction(0)] * (N - 1)
+for i, s in enumerate(states):
+    if s + 1 < N:
+        Q[i][i + 1] = p
+    else:
+        R[i] += p
+    if s - 1 >= 1:
+        Q[i][i - 1] = 1 - p
+t = expected_steps(Q)
+reach_top = absorption_probability(Q, R)
+for i, s in enumerate(states):
+    assert t[i] == s * (N - s)                               # known result for a fair game
+    assert reach_top[i] == Fraction(s, N)
+print("fair gambler's ruin with target 10: expected steps equal s (10 - s) and win chance equals s / 10 for every start")
+
+# a biased game compared with simulation
+p = Fraction(2, 5)
+Q = [[Fraction(0)] * (N - 1) for _ in states]
+R = [Fraction(0)] * (N - 1)
+for i, s in enumerate(states):
+    if s + 1 < N:
+        Q[i][i + 1] = p
+    else:
+        R[i] += p
+    if s - 1 >= 1:
+        Q[i][i - 1] = 1 - p
+exact_steps = expected_steps(Q)[4]
+exact_win = absorption_probability(Q, R)[4]
+rng = random.Random(8)
+runs, total_steps, wins = 40000, 0, 0
+for _ in range(runs):
+    s, steps = 5, 0
+    while 0 < s < N:
+        s += 1 if rng.random() < 0.4 else -1
+        steps += 1
+    total_steps += steps
+    wins += s == N
+print(f"biased game from 5: exact expected steps {float(exact_steps):.3f}, simulated {total_steps / runs:.3f}")
+print(f"biased game from 5: exact win chance {float(exact_win):.4f}, simulated {wins / runs:.4f}")
+assert abs(float(exact_steps) - total_steps / runs) < 0.15
+assert abs(float(exact_win) - wins / runs) < 0.01
+`} />
+
+## Pitfalls
+
+- Setting up the equations for absorbing states themselves. They have no equation, since their expected remaining steps are zero.
+- A transient state from which absorption is impossible. The matrix is then singular, and the expectation is infinite.
+- Floating point without pivoting, which loses accuracy badly.
+- Treating a cyclic process like a DAG and trying to order the states.
+- Modulo arithmetic where a pivot is zero modulo the prime. Search for a nonzero pivot.
+- Confusing expected steps with the probability of absorption. They have different right-hand sides.
+
+## Practice
+
+1. Compute the expected number of coin flips until two heads in a row appear, using states.
+2. Find the expected number of steps for a random walk on a path with a reflecting wall.
+3. Use the fundamental matrix inverse of I minus Q to get the expected visits to each state.
+
+## Quiz
+
+<Quiz id="cp-m19-absorbing-markov-chains" tags={["markov", "expectation"]} questions={[
+  {type: "mcq", q: "Why does a plain DP not work for these chains?", options: ["States can return to earlier states, forming cycles of equations", "There are too many states", "Probabilities are fractions"], answer: 0, explain: "Cyclic dependencies force a simultaneous linear system."},
+  {type: "mcq", q: "What equation defines the expected steps t(i)?", options: ["t(i) = 1 + sum of Q[i][j] times t(j)", "t(i) = sum of Q[i][j]", "t(i) = 1"], answer: 0, explain: "One step is paid, then the process continues from the next state."},
+  {type: "mcq", q: "What do the two systems for expected steps and hitting probability share?", options: ["The same matrix, I minus Q", "The same right-hand side", "Nothing"], answer: 0, explain: "Only the right-hand side differs: ones against the absorption probabilities."},
+  {type: "predict", q: "In the fair gambler game with target 10, what is the expected number of rounds when starting with 3?", options: ["21", "30", "7"], answer: 0, explain: "The formula is s times (10 - s), so 3 times 7 = 21."}
+]} />

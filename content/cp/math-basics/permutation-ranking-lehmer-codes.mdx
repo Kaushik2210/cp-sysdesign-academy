@@ -1,0 +1,188 @@
+---
+title: "Permutation Ranking with Lehmer Codes"
+track: cp
+module: math-basics
+order: 11
+difficulty: medium
+estMinutes: 30
+prerequisites: ["cp/math-basics/combinatorics-basics"]
+tags: [permutations, lehmer-code, factorial-number-system, ranking, fenwick-tree]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms: Finding the k-th permutation and the rank of a permutation"
+    url: https://cp-algorithms.com/combinatorics/generating_combinations.html
+  - title: "Wikipedia: Lehmer code"
+    url: https://en.wikipedia.org/wiki/Lehmer_code
+---
+
+## Intuition
+
+There are n! permutations of n items, listed in dictionary order. Two questions come up often: **what position** does a given permutation have, and **which permutation** sits at a given position? Walking through the list is hopeless for n above 10. The **Lehmer code** answers both quickly.
+
+## The factorial number system
+
+For a permutation p of 0 to n - 1, write for each position i the digit d(i): the number of **unused smaller values** to the right of position i, that is, the number of later entries that are smaller than p(i). This list of digits is the Lehmer code. Digit d(i) is at most n - 1 - i.
+
+The **rank** is
+
+rank = d(0) times (n-1)! + d(1) times (n-2)! + ... + d(n-1) times 0!.
+
+This is a number written in the factorial base, where each digit has its own limit. Each digit counts how many permutations come before p among those sharing the same first i entries.
+
+## Computing the digits fast
+
+Compute d(i) as the number of unused values below p(i). Keep a **Fenwick tree** over values with 1 for unused ones. Query the prefix sum below p(i), then remove p(i). That is O(n log n) for all digits.
+
+## Unranking
+
+To build the permutation at rank r, repeat for i from 0:
+
+1. Divide r by (n-1-i)! to get the digit d and the remainder.
+2. Take the d-th smallest unused value (a k-th element query on the same Fenwick tree, by binary descent), write it down and remove it.
+
+## Neighbours
+
+The **next permutation** has rank plus one. So you can jump to the rank, add a number, and unrank to move k steps along the list without enumerating.
+
+<ConceptWalkthrough
+  title="Read the digits"
+  nodes={[
+    {id: "perm", label: "perm", x: 20, y: 50},
+    {id: "digits", label: "digits", x: 50, y: 28},
+    {id: "rank", label: "rank", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "perm", to: "digits"},
+    {from: "digits", to: "rank"},
+  ]}
+  frames={[
+    {title: "Count smaller to the right", note: "For each position count the unused values below the entry. For 2, 0, 1 the digits are 2, 0, 0.", active: ["perm", "digits"], values: {perm: "2 0 1", digits: "2 0 0"}},
+    {title: "Weight by factorials", note: "Multiply digit i by the factorial of the remaining length. Here 2 times 2 factorial plus 0 plus 0 gives 4.", active: ["digits", "rank"], values: {rank: "4"}},
+    {title: "Reverse to unrank", note: "Divide by factorials to recover each digit, and pick the digit-th smallest unused value each time.", active: ["rank", "perm"], values: {rank: "4", perm: "2 0 1"}},
+  ]}
+/>
+
+## Check it
+
+The demo implements rank and unrank with a Fenwick tree. It asserts that for **every permutation of every size from 1 to 7**, the rank equals the position in the lexicographic order produced by the standard library, and that unranking returns the same permutation. It ranks a random permutation of 2,000 elements, a number of about 19,000 bits, and unranks it exactly. It also checks that the next permutation always has rank plus one.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import random
+
+class Fenwick:
+    def __init__(self, n):
+        self.n, self.t = n, [0] * (n + 1)
+    def add(self, i, v):
+        i += 1
+        while i <= self.n:
+            self.t[i] += v
+            i += i & -i
+    def prefix(self, i):                                    # sum of positions 0..i-1
+        s = 0
+        while i > 0:
+            s += self.t[i]
+            i -= i & -i
+        return s
+    def kth(self, k):                                       # position of the k-th (0-based) remaining item
+        pos, step = 0, 1
+        while step * 2 <= self.n:
+            step *= 2
+        while step:
+            if pos + step <= self.n and self.t[pos + step] <= k:
+                pos += step
+                k -= self.t[pos]
+            step //= 2
+        return pos
+
+def rank(perm):
+    # lexicographic rank of a permutation of 0..n-1, using the factorial number system
+    n = len(perm)
+    fact = [1] * (n + 1)
+    for i in range(1, n + 1):
+        fact[i] = fact[i - 1] * i
+    bit = Fenwick(n)
+    for i in range(n):
+        bit.add(i, 1)
+    r = 0
+    for i, v in enumerate(perm):
+        smaller_unused = bit.prefix(v)                       # unused values below v: the Lehmer digit
+        r += smaller_unused * fact[n - 1 - i]
+        bit.add(v, -1)
+    return r
+
+def unrank(r, n):
+    fact = [1] * (n + 1)
+    for i in range(1, n + 1):
+        fact[i] = fact[i - 1] * i
+    bit = Fenwick(n)
+    for i in range(n):
+        bit.add(i, 1)
+    perm = []
+    for i in range(n):
+        digit, r = divmod(r, fact[n - 1 - i])
+        v = bit.kth(digit)
+        perm.append(v)
+        bit.add(v, -1)
+    return perm
+
+for n in range(1, 8):
+    ordered = list(itertools.permutations(range(n)))         # itertools yields lexicographic order
+    for i, p in enumerate(ordered):
+        assert rank(list(p)) == i
+        assert unrank(i, n) == list(p)
+print("rank and unrank agree with lexicographic order for every permutation of sizes 1 to 7")
+
+rng = random.Random(1)
+n = 2000
+p = list(range(n))
+rng.shuffle(p)
+r = rank(p)
+assert unrank(r, n) == p
+print("a random permutation of", n, "ranks to a number of", r.bit_length(), "bits and unranks back exactly")
+
+# the rank of the next permutation is one larger
+def next_permutation(a):
+    a = a[:]
+    i = len(a) - 2
+    while i >= 0 and a[i] >= a[i + 1]:
+        i -= 1
+    if i < 0:
+        return None
+    j = len(a) - 1
+    while a[j] <= a[i]:
+        j -= 1
+    a[i], a[j] = a[j], a[i]
+    a[i + 1:] = reversed(a[i + 1:])
+    return a
+for _ in range(200):
+    q = list(range(9))
+    rng.shuffle(q)
+    nxt = next_permutation(q)
+    if nxt is not None:
+        assert rank(nxt) == rank(q) + 1
+print("next permutation always has rank + 1")
+`} />
+
+## Pitfalls
+
+- Mixing 0-based and 1-based ranks, which makes everything off by one.
+- Counting smaller values to the **left** instead of unused values. The digit is defined by unused values.
+- Overflow for n above 20 in fixed-width integers. Use big integers or work modulo a prime.
+- Repeated elements. With duplicates the digit weights are multinomial coefficients, not factorials.
+- Using a linear scan for each digit, giving O(n squared). A Fenwick tree makes it O(n log n).
+- Returning the ranking of the inverse permutation by mistake.
+
+## Practice
+
+1. Find the k-th permutation of a string with repeated letters.
+2. Compute the rank of a permutation modulo a prime for n up to 200000.
+3. Count how many permutations lie between two given permutations in the dictionary order.
+
+## Quiz
+
+<Quiz id="cp-m3-lehmer-codes" tags={["permutations", "ranking"]} questions={[
+  {type: "mcq", q: "What is digit d(i) of a Lehmer code?", options: ["The number of unused values smaller than p(i)", "The value p(i)", "The position of p(i)"], answer: 0, explain: "It counts how many permutations with the same prefix come before this one."},
+  {type: "predict", q: "What is the rank of the permutation 2, 0, 1 of the values 0 to 2, counting from 0?", options: ["4", "3", "5"], answer: 0, explain: "The digits are 2, 0, 0, so the rank is 2 times 2 factorial = 4."},
+  {type: "mcq", q: "How do you find the d-th smallest unused value quickly?", options: ["A k-th element descent on a Fenwick tree", "A linear scan every time", "Sorting each time"], answer: 0, explain: "The descent costs O(log n) per step."},
+  {type: "mcq", q: "How does the rank of the next permutation compare?", options: ["It is exactly one larger", "It doubles", "It is unrelated"], answer: 0, explain: "The next permutation is the next entry in dictionary order."}
+]} />

@@ -1,0 +1,190 @@
+---
+title: "The Lindstrom-Gessel-Viennot Lemma: Counting Disjoint Paths"
+track: cp
+module: game-theory-and-counting
+order: 16
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/graphs-ii/matrix-tree-theorem"]
+tags: [lgv-lemma, non-intersecting-paths, determinant, dag, counting]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Lindstrom-Gessel-Viennot lemma"
+    url: https://en.wikipedia.org/wiki/Lindstr%C3%B6m%E2%80%93Gessel%E2%80%93Viennot_lemma
+  - title: "Codeforces blog: LGV lemma for contests"
+    url: https://codeforces.com/blog/entry/48982
+---
+
+## Intuition
+
+Counting **one** path in a grid or a DAG is a simple dynamic program. Counting k **vertex-disjoint** paths at once, where path i goes from source i to sink i and no two paths share a vertex, looks much harder, because the paths interact. The **Lindstrom-Gessel-Viennot (LGV) lemma** says the answer is a **determinant** of single-path counts.
+
+## Statement
+
+Let the graph be acyclic. Choose sources s1 to sk and sinks t1 to tk. Let e(a, b) be the number of paths from a to b. Build the k by k matrix M with M[i][j] = e(si, tj). Then
+
+det(M) = the sum, over every k-tuple of vertex-disjoint paths, of the **sign** of the permutation that matches sources to sinks.
+
+If the geometry guarantees that vertex-disjoint paths can only join source i to sink i, as in a planar grid with sources and sinks ordered along the boundary, every sign is plus, and **det(M) is exactly the number of disjoint path systems**.
+
+## Why it works
+
+Expand the determinant into signed products of path counts. These products include tuples of paths that **intersect**. Take such a tuple, find the smallest intersection vertex and swap the tails of the two paths that meet there. This is a sign-reversing involution: it pairs each intersecting tuple with another one of opposite sign. They cancel, and only the disjoint tuples remain.
+
+## Using it
+
+1. Compute e(a, b) for every source and sink by DP. That takes O(k times the size of the graph).
+2. Build the k by k matrix and take the determinant, with fractions, or modulo a prime.
+3. Check the ordering condition so that only the identity matching is possible. If other matchings can occur, the determinant is a **signed** count of all of them, and you need the sign to cancel by design.
+
+Typical applications: counting tilings and lozenge tilings, non-crossing path families, plane partitions and Young tableaux.
+
+<ConceptWalkthrough
+  title="Cancel the crossings"
+  nodes={[
+    {id: "paths", label: "paths", x: 20, y: 50},
+    {id: "cross", label: "crossing", x: 50, y: 28},
+    {id: "disj", label: "disjoint", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "paths", to: "cross"},
+    {from: "paths", to: "disj"},
+  ]}
+  frames={[
+    {title: "Expand the determinant", note: "The determinant is a signed sum of products of path counts. Each product is a tuple of paths, which may cross.", active: ["paths"], values: {paths: "all"}},
+    {title: "Swap at a crossing", note: "For a tuple that touches itself, swap the tails at the first meeting point. This gives another tuple with the opposite sign.", active: ["paths", "cross"], values: {cross: "cancel"}},
+    {title: "Only disjoint remain", note: "All crossing tuples cancel in pairs. What is left is the signed count of vertex-disjoint tuples, a plain count when the order forces the identity matching.", active: ["disj"], values: {disj: "count"}},
+  ]}
+/>
+
+## Check it
+
+The demo builds a grid DAG with right and down steps and random blocked cells. Sources lie down the left edge and sinks along the bottom edge, so disjoint paths must join the i-th source to the i-th sink. For 80 random grids it compares the determinant of path counts with a **brute-force enumeration** of every tuple of paths, summing signs for the vertex-disjoint ones. All 80 agree, and 39 of them have a nonzero answer, so the check is not vacuous. It then prints a clear-grid example.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import random
+from fractions import Fraction
+
+def det(M):
+    # determinant by Gaussian elimination over fractions
+    n = len(M)
+    a = [[Fraction(v) for v in row] for row in M]
+    sign, result = 1, Fraction(1)
+    for col in range(n):
+        piv = next((r for r in range(col, n) if a[r][col] != 0), None)
+        if piv is None:
+            return 0
+        if piv != col:
+            a[col], a[piv] = a[piv], a[col]
+            sign = -sign
+        result *= a[col][col]
+        for r in range(col + 1, n):
+            f = a[r][col] / a[col][col]
+            a[r] = [x - f * y for x, y in zip(a[r], a[col])]
+    return int(sign * result)
+
+def make_grid(rows, cols, blocked):
+    # a DAG: from each open cell you can step right or down
+    return {(r, c) for r in range(rows) for c in range(cols)} - blocked
+
+def count_paths(cells, src, dst):
+    memo = {}
+    def go(p):
+        if p == dst:
+            return 1
+        if p in memo:
+            return memo[p]
+        total = 0
+        for q in ((p[0], p[1] + 1), (p[0] + 1, p[1])):
+            if q in cells and q[0] <= dst[0] and q[1] <= dst[1]:
+                total += go(q)
+        memo[p] = total
+        return total
+    return go(src) if src in cells else 0
+
+def all_paths(cells, src, dst):
+    out = []
+    def go(p, path):
+        if p == dst:
+            out.append(tuple(path))
+            return
+        for q in ((p[0], p[1] + 1), (p[0] + 1, p[1])):
+            if q in cells and q[0] <= dst[0] and q[1] <= dst[1]:
+                go(q, path + [q])
+    if src in cells:
+        go(src, [src])
+    return out
+
+def lgv(cells, sources, sinks):
+    return det([[count_paths(cells, s, t) for t in sinks] for s in sources])
+
+def brute(cells, sources, sinks):
+    # count tuples of vertex-disjoint paths, summing the sign of the matching permutation
+    total = 0
+    k = len(sources)
+    for perm in itertools.permutations(range(k)):
+        sign = 1
+        for i in range(k):
+            for j in range(i + 1, k):
+                if perm[i] > perm[j]:
+                    sign = -sign
+        options = [all_paths(cells, sources[i], sinks[perm[i]]) for i in range(k)]
+        for combo in itertools.product(*options):
+            seen = set()
+            ok = True
+            for path in combo:
+                if seen & set(path):
+                    ok = False
+                    break
+                seen |= set(path)
+            total += sign if ok else 0
+    return total
+
+rng = random.Random(11)
+checked, nonzero = 0, 0
+for trial in range(80):
+    rows, cols = rng.randint(3, 5), rng.randint(3, 5)
+    blocked = {(r, c) for r in range(rows) for c in range(cols) if rng.random() < 0.12}
+    cells = make_grid(rows, cols, blocked)
+    k = rng.choice([2, 2, 3])
+    # sources down the left edge (lowest first), sinks along the bottom edge (leftmost first):
+    # vertex-disjoint paths must then join the i-th source to the i-th sink
+    sources = sorted(rng.sample(range(rows), k), reverse=True)
+    sinks = sorted(rng.sample(range(cols), k))
+    sources = [(r, 0) for r in sources]
+    sinks = [(rows - 1, c) for c in sinks]
+    value = lgv(cells, sources, sinks)
+    assert value == brute(cells, sources, sinks)
+    nonzero += value != 0
+    checked += 1
+print(checked, "random grids with blocked cells:", nonzero, "have a nonzero count, and in every case the determinant equals the signed count of vertex-disjoint path tuples")
+
+# a worked case: two non-touching paths in a clear 4 x 4 grid
+cells = make_grid(4, 4, set())
+sources, sinks = [(2, 0), (1, 0)], [(3, 2), (3, 3)]
+print("clear grid, two sources down the left, two sinks on the bottom: determinant", lgv(cells, sources, sinks), "enumeration", brute(cells, sources, sinks))
+`} />
+
+## Pitfalls
+
+- A graph with cycles. The lemma needs a directed acyclic graph.
+- Sources and sinks in an order where other matchings are possible. The determinant then mixes signs.
+- Edge-disjoint paths are a different problem. The lemma counts **vertex**-disjoint paths.
+- Overflow, if you compute the determinant over plain integers. Work modulo a prime or with fractions.
+- Forgetting that two paths may not share even a source or sink vertex.
+- Computing path counts with a fresh DP per entry in a large graph. Share work where you can.
+
+## Practice
+
+1. Count pairs of non-crossing monotone paths in a large grid, modulo a prime, with k equal to 2.
+2. Count plane partitions that fit in a box by writing them as non-intersecting paths.
+3. Explain why a swap at the first meeting point is an involution.
+
+## Quiz
+
+<Quiz id="cp-m24-lgv-lemma" tags={["lgv", "determinant"]} questions={[
+  {type: "mcq", q: "What does the LGV determinant count?", options: ["The signed number of vertex-disjoint path tuples", "The number of single paths", "The edge-disjoint paths"], answer: 0, explain: "Crossing tuples cancel in pairs, leaving the disjoint ones with their signs."},
+  {type: "mcq", q: "What does the graph need to be?", options: ["Acyclic", "Undirected", "A tree"], answer: 0, explain: "The tail-swapping argument and the path counts need a directed acyclic graph."},
+  {type: "mcq", q: "When is the determinant a plain count?", options: ["When disjoint paths can only join source i to sink i", "Always", "When k is odd"], answer: 0, explain: "Then every surviving tuple has the identity permutation, which has sign plus."},
+  {type: "mcq", q: "What is the size of the matrix?", options: ["k by k, one row per source", "n by n for n vertices", "k by n"], answer: 0, explain: "Entry (i, j) counts paths from source i to sink j."}
+]} />
