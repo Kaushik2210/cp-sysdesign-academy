@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("463");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("466");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 240 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 243 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1791,6 +1791,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/scalability/cell-based-architecture/", [
       ["Independent copies","Roll out one cell at a time"],
+    ], true],
+    ["/cp/number-theory-ii/jacobi-symbol-and-solovay-strassen/", [
+      ["Flip and reduce","Swap by reciprocity"],
+    ], true],
+    ["/cp/number-theory-ii/brents-cycle-detection/", [
+      ["Doubling windows","A match gives lambda"],
+    ], true],
+    ["/cp/math-basics/pisano-periods/", [
+      ["Reduce the index","Read the answer"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

@@ -1,0 +1,171 @@
+---
+title: "The Jacobi Symbol and Solovay-Strassen Primality"
+track: cp
+module: number-theory-ii
+order: 17
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/number-theory-ii/deterministic-64-bit-miller-rabin"]
+tags: [jacobi-symbol, legendre-symbol, quadratic-reciprocity, euler-criterion, solovay-strassen, primality]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Jacobi symbol"
+    url: https://en.wikipedia.org/wiki/Jacobi_symbol
+  - title: "Wikipedia: Solovay-Strassen primality test"
+    url: https://en.wikipedia.org/wiki/Solovay%E2%80%93Strassen_primality_test
+---
+
+## Intuition
+
+For an odd prime p, the **Legendre symbol** (a / p) says whether a is a **square modulo p**: it is 1 if a is a nonzero square, -1 if it is not, and 0 if p divides a. **Euler's criterion** computes it as a to the power (p - 1) / 2, taken modulo p, which is 1, -1 or 0 modulo p.
+
+The **Jacobi symbol** (a / n) extends this to any **odd** n, by multiplying the Legendre symbols over the prime factors of n, with multiplicity. Its great advantage: it can be computed **without factoring n**, using rules like the Euclidean algorithm, in O(log n) steps.
+
+## The rules
+
+- (a / n) depends only on a modulo n.
+- It is **multiplicative** in a: (ab / n) = (a / n)(b / n).
+- (2 / n) is **-1 when n is 3 or 5 modulo 8**, and 1 when n is 1 or 7 modulo 8.
+- **Quadratic reciprocity**: for odd coprime a and n, swapping them flips the sign **only when both are 3 modulo 4**.
+
+The algorithm: reduce a modulo n, pull out factors of 2 using the rule for 2, then swap a and n using reciprocity, and repeat. When n reaches 1 the answer is the accumulated sign. If the numbers share a factor, the result is 0.
+
+## Caution about meaning
+
+For a **prime** n, (a / n) = 1 means a is a square. For a **composite** n it does not: (a / n) = 1 only means an **even number** of the prime factors say non-square. It is a parity, not a square test.
+
+## Solovay-Strassen primality test
+
+For a prime n and any base a, a to the (n - 1) / 2 is congruent to (a / n) modulo n. For a **composite** n, at least **half** the bases fail this. So test random bases: a single failure proves n composite, and after k rounds, a composite survives with probability at most 2 to the minus k. It is a randomized test and, today, Miller-Rabin is usually preferred, since it has a stronger bound, but the Jacobi symbol is the useful tool and it appears in many algorithms (quadratic residuosity, Lucas tests, and more).
+
+<ConceptWalkthrough
+  title="Flip and reduce"
+  nodes={[
+    {id: "a", label: "a", x: 20, y: 50},
+    {id: "two", label: "pull 2s", x: 50, y: 28},
+    {id: "swap", label: "swap", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "a", to: "two"},
+    {from: "two", to: "swap"},
+    {from: "swap", to: "a"},
+  ]}
+  frames={[
+    {title: "Reduce modulo n", note: "Replace a by a mod n, as in the Euclidean algorithm. The symbol depends only on that residue.", active: ["a"], values: {a: "a mod n"}},
+    {title: "Pull out factors of 2", note: "Each factor 2 contributes the sign for (2 / n): minus when n is 3 or 5 modulo 8.", active: ["a", "two"], values: {two: "2 rule"}},
+    {title: "Swap by reciprocity", note: "Exchange a and n. The sign flips only if both are 3 modulo 4. Repeat until n is 1.", active: ["two", "swap"], values: {swap: "flip?"}},
+  ]}
+/>
+
+## Check it
+
+The demo implements the Jacobi symbol with the rules above, with no factoring. It asserts it equals Euler's criterion for **every a modulo every odd prime below 400**, and equals the product of Legendre symbols over the prime factors for **every odd n below 600**. It then counts, for every odd composite below 1,000, the share of coprime bases that pass the Solovay-Strassen test, and asserts it never exceeds one half. The largest share it finds is about one third. Finally it classifies a prime near a million, the Mersenne prime 2^61 - 1 and two composites correctly with the randomized test.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from math import gcd
+
+def jacobi(a, n):
+    # Jacobi symbol (a / n) for odd n > 0, using only the reciprocity rules (no factoring)
+    assert n > 0 and n % 2 == 1
+    a %= n
+    result = 1
+    while a:
+        while a % 2 == 0:
+            a //= 2
+            if n % 8 in (3, 5):
+                result = -result                      # (2 / n) is -1 when n is 3 or 5 mod 8
+        a, n = n, a                                   # reciprocity: swap, flipping the sign if both are 3 mod 4
+        if a % 4 == 3 and n % 4 == 3:
+            result = -result
+        a %= n
+    return result if n == 1 else 0
+
+def euler_symbol(a, p):
+    # Legendre symbol of a modulo an odd prime p by Euler's criterion: a^((p-1)/2) is 1, -1 or 0 mod p
+    t = pow(a, (p - 1) // 2, p)
+    return 0 if t == 0 else (1 if t == 1 else -1)
+
+def factor(n):
+    out, d = {}, 3
+    while n % 2 == 0:
+        out[2] = out.get(2, 0) + 1
+        n //= 2
+    while d * d <= n:
+        while n % d == 0:
+            out[d] = out.get(d, 0) + 1
+            n //= d
+        d += 2
+    if n > 1:
+        out[n] = out.get(n, 0) + 1
+    return out
+
+primes = [p for p in range(3, 400) if all(p % q for q in range(2, int(p ** 0.5) + 1))]
+for p in primes:
+    for a in range(0, p):
+        assert jacobi(a, p) == euler_symbol(a, p)
+print("for every odd prime below 400 and every a, the Jacobi symbol equals Euler's criterion")
+
+for n in range(3, 600, 2):
+    fs = factor(n)
+    for a in range(0, 2 * n):
+        expect = 1
+        for p, e in fs.items():
+            expect *= (euler_symbol(a, p) if p > 2 else 1) ** e if p != 2 else 1
+        # for odd n, the Jacobi symbol is the product of Legendre symbols over the prime factors, with multiplicity
+        assert jacobi(a, n) == expect, (a, n)
+print("for every odd n below 600 it equals the product of Legendre symbols over the prime factors")
+
+# Solovay-Strassen primality test: for prime n, a^((n-1)/2) == jacobi(a, n) mod n; for composite n at least half of a fail it
+def liars(n):
+    return sum(1 for a in range(1, n) if gcd(a, n) == 1 and pow(a, (n - 1) // 2, n) == jacobi(a, n) % n) 
+
+worst = 0.0
+for n in range(9, 1000, 2):
+    if len(factor(n)) == 1 and factor(n)[min(factor(n))] == 1:
+        continue                                        # skip primes
+    coprime = sum(1 for a in range(1, n) if gcd(a, n) == 1)
+    frac = liars(n) / coprime
+    worst = max(worst, frac)
+    assert frac <= 0.5
+print("over every odd composite below 1000, at most", f"{worst:.3f}", "of the coprime bases are Solovay-Strassen liars (the theorem says at most 0.5)")
+
+rng = random.Random(1)
+def solovay_strassen(n, rounds=20):
+    if n < 3 or n % 2 == 0:
+        return n == 2
+    for _ in range(rounds):
+        a = rng.randrange(2, n)
+        j = jacobi(a, n)
+        if j == 0 or pow(a, (n - 1) // 2, n) != j % n:
+            return False
+    return True
+
+big = [(1000003, True), (1000001, False), (2 ** 61 - 1, True), ((2 ** 31 - 1) * (2 ** 31 - 19), False)]
+for n, expected in big:
+    assert solovay_strassen(n) == expected
+print("the randomized test classifies a prime near 10^6, a Mersenne prime 2^61-1 and two composites correctly")
+`} />
+
+## Pitfalls
+
+- Using the Jacobi symbol with an **even** n. It is defined for odd n only.
+- Reading (a / n) = 1 as "a is a square" when n is composite.
+- Forgetting the sign flip for the factor 2, which depends on n modulo 8.
+- Flipping the sign in the reciprocity step when either number is 1 modulo 4. The flip needs both to be 3 modulo 4.
+- Using Python's negative remainder carelessly. Compare the symbol -1 with n - 1 when testing against a power modulo n.
+- Using a randomized test where a deterministic one is required.
+
+## Practice
+
+1. Count the squares modulo a prime p by using the symbol over all residues.
+2. Use the symbol to decide whether x squared is congruent to a modulo p has a solution before running Tonelli-Shanks.
+3. Find all odd composites below 5,000 for which some base is a strong liar, and compare with Euler liars.
+
+## Quiz
+
+<Quiz id="cp-m17-jacobi-symbol" tags={["quadratic-residues", "primality"]} questions={[
+  {type: "mcq", q: "What is the main advantage of the Jacobi symbol over Euler's criterion?", options: ["It needs no factoring and no modular exponentiation", "It works for even moduli", "It is always 1 or -1"], answer: 0, explain: "Reciprocity lets it run like the Euclidean algorithm."},
+  {type: "mcq", q: "When does swapping a and n flip the sign?", options: ["When both are 3 modulo 4", "When either is even", "Always"], answer: 0, explain: "That is quadratic reciprocity for odd coprime numbers."},
+  {type: "mcq", q: "For a composite n, what does (a / n) = 1 tell you?", options: ["An even number of prime factors say non-square", "a is a square modulo n", "n is prime"], answer: 0, explain: "It is a parity, so it can be 1 for a non-square."},
+  {type: "mcq", q: "How many bases fail the Solovay-Strassen test for a composite n?", options: ["At least half of the coprime ones", "Exactly one", "None"], answer: 0, explain: "So each random round halves the chance a composite slips through."}
+]} />

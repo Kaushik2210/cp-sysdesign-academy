@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 463 lessons there are 762 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 466 lessons there are 765 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 504 trackable steps and 2 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 507 trackable steps and 2 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -35,7 +35,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | --- | --- | --- |
 | 1 How CP works | Complete (4 lessons) | 4 |
 | 2 Language setup, fast I/O | Complete (5, including interactive problems with a local judge) | 5 |
-| 3 Math basics | Complete (11, including sampling, the pigeonhole principle, segmented sieving, compressed subarray GCDs, permutation ranking with Lehmer codes, and Zeckendorf representation with Fibonacci coding) | 12 |
+| 3 Math basics | Complete (13, including sampling, the pigeonhole principle, segmented sieving, compressed subarray GCDs, permutation ranking with Lehmer codes, Zeckendorf representation with Fibonacci coding, and Pisano periods) | 13 |
 | 4 Complexity analysis | Complete (7, including Karatsuba multiplication and Freivalds’ verification) | 7 |
 | 5 Arrays, strings, windows | Complete (5) | 5 |
 | 6 Sorting and binary search | Complete (12, including parallel binary search, dominance counting, CDQ time splits, fractional cascading, pair-sum selection, quickselect, and median of medians) | 12 |
@@ -49,7 +49,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 14 String matching | Partial (5 lessons: KMP, Z-function, Manacher, suffix arrays with LCP, and borders and periods; suffix automaton in module 18 and palindromic tree in module 23) | 5 |
 | 15 Trees and ancestors | Partial (10 lessons: LCA with binary lifting, Euler tours and subtree queries, tree DP and the diameter, rerooting, heavy-light decomposition, centroid decomposition, offline path differences, Tarjan’s offline LCA, strict second-best spanning trees, and Kruskal reconstruction trees; virtual trees and link-cut trees are in module 22) | 10 |
 | 16 Heaps and ordered sets | Partial (heap internals and k-way merge, two heaps and the running median with lazy deletion, order statistics with Fenwick trees, randomized treaps with rank and selection, monotone radix heaps, leftist heaps, indexed min-heaps, dynamic MEX, k shortest walks, offline minimum extraction, and skip lists) | 11 |
-| 17 Number theory II | Partial (extended Euclid and linear congruences, the Chinese remainder theorem for any moduli, binomial coefficients modulo a prime with Lucas and Catalan, deterministic 64-bit Miller–Rabin, Pollard rho factorization, Euler’s totient function, Möbius inversion, Tonelli–Shanks modular square roots, primitive roots, Euclidean floor sums, Gaussian elimination modulo a prime, baby-step giant-step discrete logarithms, continued fractions with the Stern-Brocot tree, Lucy's sublinear prime counting, Dirichlet convolution, and Lucas's and Kummer's theorems on base-p digits) | 16 |
+| 17 Number theory II | Partial (extended Euclid and linear congruences, the Chinese remainder theorem for any moduli, binomial coefficients modulo a prime with Lucas and Catalan, deterministic 64-bit Miller–Rabin, Pollard rho factorization, Euler’s totient function, Möbius inversion, Tonelli–Shanks modular square roots, primitive roots, Euclidean floor sums, Gaussian elimination modulo a prime, baby-step giant-step discrete logarithms, continued fractions with the Stern-Brocot tree, Lucy's sublinear prime counting, Dirichlet convolution, Lucas's and Kummer's theorems on base-p digits, the Jacobi symbol with Solovay-Strassen, and Brent's cycle detection) | 18 |
 | 18 Tries and string automata | Partial (4 lessons: maximum XOR tries, Aho–Corasick, suffix automata, and distinct substring counts by length; see module 23 for palindromic trees, persistent tries, and suffix trees) | 4 |
 | 19 Dynamic programming II | Partial (sum over subsets, broken profile DP for tilings, Knuth's optimisation, the Li Chao tree, the Aliens trick with a concavity proof, SMAWK with leftmost ties, plug DP for frontier connectivity, probability and expectation DP, path counting and optimization on DAGs, bitset subset sums with witnesses, and absorbing Markov chains) | 11 |
 | 20 Matching and assignment | Partial (7 lessons with runnable Python, including minimum DAG path cover, stable matching, and minimum edge cover. One embedded judge problem for weighted assignment.) | 7 |

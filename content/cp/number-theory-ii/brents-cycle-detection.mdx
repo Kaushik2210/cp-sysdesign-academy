@@ -1,0 +1,155 @@
+---
+title: "Brent's Cycle Detection"
+track: cp
+module: number-theory-ii
+order: 18
+difficulty: medium
+estMinutes: 30
+prerequisites: ["cp/number-theory-ii/pollard-rho-factorization"]
+tags: [cycle-detection, brent, floyd, tortoise-and-hare, pollard-rho, constant-memory]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Cycle detection"
+    url: https://en.wikipedia.org/wiki/Cycle_detection
+---
+
+## Intuition
+
+Repeatedly apply a function f to a start value x0. Because the set of values is finite, the sequence **must eventually repeat**, so it has a **tail** of length mu followed by a **cycle** of length lambda. Pollard's rho method, random number generators and linked structures with possible loops all need these two numbers. Storing every visited value costs memory proportional to mu + lambda, which can be huge. **Cycle detection** finds both using **constant memory**.
+
+## Floyd's tortoise and hare
+
+Two pointers start together. The tortoise moves one step, the hare two. If there is a cycle, they meet inside it. To find mu, put the tortoise back at the start and move both one step at a time until they meet again, at the start of the cycle. To find lambda, walk the hare once around the cycle. Total cost is about **3 times (mu + lambda)** evaluations of f, since the hare moves twice per round.
+
+## Brent's improvement
+
+Brent keeps the tortoise **still** and moves only the hare, and **teleports the tortoise** to the hare's position whenever the number of steps taken reaches a power of two. The window doubles each time. When the hare first lands exactly on the tortoise's value, the length of the window walked is lambda.
+
+To find mu, advance a pointer lambda steps from the start, then move a second pointer from the start in step with it until the two meet. Brent evaluates f **less often** than Floyd's method, because only one pointer moves per step (the demo below measures about 18 percent fewer), and it is the better choice when f is expensive, such as modular multiplication with huge numbers in Pollard's rho.
+
+## Uses
+
+- **Pollard rho:** detect the cycle modulo an unknown factor.
+- **Finding repeat structure** in iterated functions, such as hash chains and pseudo-random generators.
+- **Linked-list loops** and functional-graph problems in contests.
+
+<ConceptWalkthrough
+  title="Doubling windows"
+  nodes={[
+    {id: "start", label: "x0", x: 20, y: 50},
+    {id: "hare", label: "hare", x: 50, y: 28},
+    {id: "tort", label: "tortoise", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "start", to: "hare"},
+    {from: "hare", to: "tort"},
+  ]}
+  frames={[
+    {title: "Hare walks, tortoise waits", note: "Only the hare applies f. The tortoise stays at a saved value and we compare each new value with it.", active: ["start", "hare"], values: {hare: "step"}},
+    {title: "Jump at powers of two", note: "When the steps since the last jump reach the window size, the tortoise moves to the hare and the window doubles.", active: ["hare", "tort"], values: {tort: "jump"}},
+    {title: "A match gives lambda", note: "Once the window is at least the cycle length, the hare returns to the tortoise value. The steps counted are the cycle length.", active: ["hare", "tort"], values: {tort: "match"}},
+  ]}
+/>
+
+## Check it
+
+The demo implements brute force with a dictionary, Floyd and Brent. On 150 random maps x to x squared plus c, modulo random moduli up to 200,000, it asserts that **both** return exactly the brute-force tail and cycle lengths. It counts the evaluations of f: Brent used about **18 percent fewer** than Floyd in total (70,004 against 85,861). It then runs Brent on the map modulo 10^9 + 7, which has a tail of 16,224 and a cycle of 29,786, using constant memory.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def brute(f, x0):
+    seen = {}
+    x, i = x0, 0
+    while x not in seen:
+        seen[x] = i
+        x = f(x)
+        i += 1
+    return seen[x], i - seen[x]                         # tail length mu, cycle length lam
+
+class Counter:
+    def __init__(self, f):
+        self.f, self.calls = f, 0
+    def __call__(self, x):
+        self.calls += 1
+        return self.f(x)
+
+def floyd(f, x0):
+    tortoise, hare = f(x0), f(f(x0))
+    while tortoise != hare:
+        tortoise, hare = f(tortoise), f(f(hare))
+    mu, tortoise = 0, x0
+    while tortoise != hare:
+        tortoise, hare = f(tortoise), f(hare)
+        mu += 1
+    lam, hare = 1, f(tortoise)
+    while tortoise != hare:
+        hare = f(hare)
+        lam += 1
+    return mu, lam
+
+def brent(f, x0):
+    power = lam = 1
+    tortoise, hare = x0, f(x0)
+    while tortoise != hare:
+        if power == lam:                                  # the tortoise jumps to the hare, and the window doubles
+            tortoise, power, lam = hare, power * 2, 0
+        hare = f(hare)
+        lam += 1
+    tortoise = hare = x0
+    for _ in range(lam):
+        hare = f(hare)
+    mu = 0
+    while tortoise != hare:
+        tortoise, hare = f(tortoise), f(hare)
+        mu += 1
+    return mu, lam
+
+rng = random.Random(9)
+tot_f = tot_b = 0
+for trial in range(150):
+    m = rng.randrange(50, 200000)
+    c = rng.randrange(1, m)
+    x0 = rng.randrange(m)
+    base = lambda x, m=m, c=c: (x * x + c) % m
+    expected = brute(base, x0)
+    cf, cb = Counter(base), Counter(base)
+    assert floyd(cf, x0) == expected
+    assert brent(cb, x0) == expected
+    tot_f += cf.calls
+    tot_b += cb.calls
+print("on 150 random polynomial maps, both methods give exactly the brute-force tail and cycle lengths")
+print("total function evaluations: Floyd", tot_f, " Brent", tot_b, " ratio", round(tot_b / tot_f, 2))
+assert tot_b < tot_f
+# one large example where storing visited values would be costly
+m = 10 ** 9 + 7
+f = lambda x: (x * x + 7) % m
+cb = Counter(f)
+mu, lam = brent(cb, 2)
+print("modulus 10^9+7: tail", mu, "cycle", lam, "found with", cb.calls, "evaluations and constant memory")
+`} />
+
+The saving varies with the input, so treat the percentage as a measurement of this run, not a constant.
+
+## Pitfalls
+
+- Detecting a repeat of the **value** modulo a small number instead of the true state, which finds cycles that are not real.
+- Off-by-one errors when the tail is empty, where x0 is itself on the cycle.
+- Forgetting to find mu after lambda, if the problem asks for the start of the cycle.
+- Using Floyd with an expensive f and ignoring that Brent evaluates it less.
+- Assuming that a short cycle in a derived quantity, such as the value modulo a factor, means a short cycle of the whole state.
+- Not bounding the iterations when the function might be injective on an infinite domain.
+
+## Practice
+
+1. Find the node where a loop begins in a linked list, in constant memory.
+2. Use Brent in Pollard's rho and compare the number of gcd calls with batching them.
+3. For a functional graph on n nodes, find the cycle length reached from every start using the idea of tails and cycles.
+
+## Quiz
+
+<Quiz id="cp-m18-brent-cycle" tags={["cycle-detection", "pollard-rho"]} questions={[
+  {type: "mcq", q: "What do the tail and cycle lengths describe?", options: ["Steps before the sequence repeats, and the repeating length", "Memory used", "The domain size"], answer: 0, explain: "mu is the tail before the cycle begins, lambda the cycle length."},
+  {type: "mcq", q: "What does Brent's method move in each step?", options: ["Only the hare, with the tortoise teleporting at powers of two", "Both pointers by one", "Both pointers by two"], answer: 0, explain: "That saves evaluations of f compared with the hare moving twice."},
+  {type: "mcq", q: "How much memory do Floyd and Brent need?", options: ["Constant", "Proportional to mu plus lambda", "Proportional to the domain"], answer: 0, explain: "They hold only a few values."},
+  {type: "mcq", q: "How is mu found after lambda is known?", options: ["Advance one pointer lambda steps, then move two pointers together from the start until they meet", "Run again with a larger window", "It cannot be found"], answer: 0, explain: "They meet at the first element of the cycle."}
+]} />
