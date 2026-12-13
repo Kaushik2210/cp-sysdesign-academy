@@ -1,0 +1,145 @@
+---
+title: "Gray Failure: Up for the Pinger, Broken for the Users"
+track: sd
+module: observability
+order: 7
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/observability/slos-error-budgets-and-alerting"]
+tags: [gray-failure, health-checks, outlier-detection, observability, differential-observability]
+type: lesson
+furtherReading:
+  - title: "Huang et al., Gray Failure: The Achilles' Heel of Cloud-Scale Systems"
+    url: https://www.microsoft.com/en-us/research/publication/gray-failure-achilles-heel-cloud-scale-systems/
+---
+
+## Intuition
+
+A **fail-stop** failure is easy: the process dies, the port closes, health checks fail, the load balancer removes it. A **gray failure** is a component that is **partly broken but looks healthy** to the system's own checks. It still answers pings and the health endpoint says OK, yet real requests are slow or fail some of the time.
+
+Typical causes: a disk that is slowly dying, a thread pool exhausted by one stuck dependency, a network path dropping a few percent of packets, a memory leak causing long garbage-collection pauses, a node with a bad route to one downstream service.
+
+## Why the checks miss it
+
+The health check and the real traffic exercise **different paths**. A ping touches the process and a cheap endpoint. A real request also needs the disk, the database and the network path. If those are degraded, the shallow check passes and users suffer. The failure is also **intermittent**, so a single probe often succeeds.
+
+The key idea from the research: the failure is **observer-dependent**. The pinger sees a healthy node while the clients see a broken one. The fix is **differential observability**: compare what different observers see.
+
+## What works
+
+- **Check real work:** deep health checks that run a representative request, such as a small read through the real dependencies.
+- **Use client-side evidence:** every client and load balancer already knows each backend's latency and error rate. Compare each node against its **peers**. A node much slower, or with a higher error rate, than the fleet median is an outlier.
+- **Outlier ejection with limits:** remove outliers temporarily, but never more than a fraction of the fleet, because if the cause is shared, ejecting everything makes things worse.
+- **Retries and hedging** across nodes hide a gray node from users while you fix it.
+- Alert on the **user-visible** signals from your service-level objectives, not only on process-up.
+
+<ConceptWalkthrough title="Ping versus peers" nodes={[
+  {"id":"ping","label":"Ping","x":20,"y":50},
+  {"id":"node","label":"Node","x":50,"y":28},
+  {"id":"peers","label":"Peers","x":80,"y":50},
+]} edges={[
+  {"from":"ping","to":"node"},
+  {"from":"peers","to":"node"},
+]} frames={[
+  {"title":"The ping says healthy","note":"The health check touches a cheap endpoint on the process, so it always succeeds, even though real requests through the disk and network are failing.","active":["ping","node"],"values":{"ping":"ok"}},
+  {"title":"Clients see failures","note":"Real traffic shows a high error rate and slow answers from this node, but nothing in the pinger knows that.","active":["node"],"values":{"node":"sick"}},
+  {"title":"Compare to peers","note":"Comparing this node with the fleet median exposes it as an outlier, so it is ejected for a while.","active":["peers","node"],"values":{"peers":"median"}},
+]} />
+
+## Try it
+
+The demo has 10 backends. Node 4 answers every ping but fails 35 percent of real requests and is slow (about 400 ms) when it does answer, while the others take about 40 ms. It compares three detectors over 20,000 requests: none, a ping-only check, and peer comparison that ejects a node whose median latency is over 3 times the fleet median or whose error rate is over 5 percent, never ejecting more than half the fleet. The ping check changes **nothing** (failures stay near 3.5 percent), and peer comparison removes the bad node after the first window and cuts failures to under 0.1 percent.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+import statistics
+
+rng = random.Random(11)
+NODES, BAD = 10, 4                                      # node 4 is "gray": answers pings, fails real work
+
+def real_request(node):
+    # returns (latency_ms, ok)
+    if node == BAD:
+        if rng.random() < 0.35:
+            return 2000, False                           # times out
+        return rng.gauss(400, 80), True                  # and is slow when it does answer
+    return max(5, rng.gauss(40, 8)), True
+
+def ping(node):
+    return True                                          # the process is up, the port is open, the health endpoint says OK
+
+def run(detector, requests=20000):
+    in_rotation = set(range(NODES))
+    window = {n: [] for n in range(NODES)}               # recent (latency, ok) per node, seen by clients
+    failed, slow, total_latency = 0, 0, 0.0
+    removed_at = None
+    for i in range(requests):
+        pool = sorted(in_rotation)
+        node = rng.choice(pool)
+        latency, ok = real_request(node)
+        window[node].append((latency, ok))
+        window[node] = window[node][-200:]
+        total_latency += latency
+        failed += (not ok)
+        slow += (ok and latency > 200)
+        if i % 500 == 499:
+            if detector == "ping":
+                in_rotation = {n for n in in_rotation if ping(n)}
+            elif detector == "peer":
+                # compare each node to the fleet median of per-node medians and error rates
+                stats = {}
+                for n in in_rotation:
+                    w = window[n]
+                    if len(w) >= 50:
+                        stats[n] = (statistics.median(l for l, _ in w), sum(1 for _, o in w if not o) / len(w))
+                if len(stats) >= 3:
+                    med_lat = statistics.median(s[0] for s in stats.values())
+                    for n, (lat, err) in stats.items():
+                        if (lat > 3 * med_lat or err > 0.05) and len(in_rotation) > NODES // 2:
+                            in_rotation.discard(n)       # eject the outlier (never more than half the fleet)
+                            removed_at = removed_at or i
+    return failed / requests, slow / requests, total_latency / requests, removed_at, BAD in in_rotation
+
+print("10 nodes; node 4 passes every ping but fails 35 percent of real requests and is slow otherwise")
+for name in ("none", "ping", "peer"):
+    fail, slow, mean, removed, still_in = run(name)
+    print(f"{name:5} detector: failed {fail*100:5.2f}%  slow answers {slow*100:5.2f}%  mean latency {mean:6.1f} ms  bad node ejected after {removed} requests" if removed else
+          f"{name:5} detector: failed {fail*100:5.2f}%  slow answers {slow*100:5.2f}%  mean latency {mean:6.1f} ms  bad node never ejected")
+f_none = run("none")[0]
+f_ping = run("ping")[0]
+f_peer = run("peer")[0]
+assert abs(f_none - f_ping) < 0.01 and f_peer < f_none / 4      # pinging changes nothing; comparing peers fixes most of it
+print("health pings leave the failure rate unchanged; comparing nodes against their peers removes most of it")
+`} />
+
+The numbers come from a simulation with one gray node, so treat the sizes as an illustration of the effect.
+
+## Trade-offs
+
+<TradeOffs caption="Detecting partially failed nodes" rows={[
+  { option: "Shallow ping or port check", pros: "Cheap; no side effects", cons: "Misses gray failures entirely", chooseWhen: "Only as a first guard for crashes" },
+  { option: "Deep synthetic check", pros: "Exercises real dependencies", cons: "Can load the dependency; can fail for shared reasons", chooseWhen: "Critical paths, run at modest rates" },
+  { option: "Peer comparison from real traffic", pros: "Sees what users see; no extra load", cons: "Needs enough traffic; tuning thresholds", chooseWhen: "Fleets of similar nodes behind a balancer" },
+  { option: "Hedged or retried requests", pros: "Hides the sick node from users at once", cons: "Adds load; masks the problem unless you alert", chooseWhen: "Latency-sensitive reads" }
+]} />
+
+## Pitfalls
+
+- Treating the health endpoint as the truth about user experience.
+- Ejecting too many nodes at once when the real cause is shared, such as a bad dependency.
+- No cap on ejection, so a noisy metric can empty the pool.
+- Never putting an ejected node back. Re-test it gradually.
+- Averages that hide the problem. Use percentiles and per-node views.
+- Hiding the sick node with retries and then never alerting on it.
+
+## What would you choose and why?
+
+Customers report errors, yet every dashboard of node health is green and the load balancer shows all nodes healthy. How would you find out which node is at fault, what comparison would you run first, and how would you make the system detect this itself next time?
+
+## Quiz
+
+<Quiz id="sd-m11-gray-failure" tags={["health-checks", "outliers"]} questions={[
+  { type: "mcq", q: "What is a gray failure?", options: ["A component that looks healthy to checks but is degraded for real requests", "A crash that removes the node", "A planned maintenance window"], answer: 0, explain: "The observers disagree: the pinger sees health while users see failure." },
+  { type: "mcq", q: "Why does a ping miss it?", options: ["It exercises a cheaper path than real requests", "Pings are encrypted", "Pings are too frequent"], answer: 0, explain: "Disk, dependency or network problems on the real path do not affect the cheap endpoint." },
+  { type: "mcq", q: "What evidence do you compare in peer outlier detection?", options: ["Each node's latency and error rate against the fleet median", "Each node's CPU temperature", "Node names"], answer: 0, explain: "A node far from its peers is suspect even if it passes checks." },
+  { type: "mcq", q: "Why cap how many nodes can be ejected?", options: ["A shared cause could otherwise empty the pool", "To save memory", "Ejection is free"], answer: 0, explain: "If everything looks like an outlier, removing it all makes the outage worse." }
+]} />

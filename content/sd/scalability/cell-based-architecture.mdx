@@ -1,0 +1,127 @@
+---
+title: "Cell-Based Architecture: Capping the Blast Radius"
+track: sd
+module: scalability
+order: 10
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/load-balancing/shuffle-sharding"]
+tags: [cell-based-architecture, blast-radius, isolation, staged-rollout, bulkhead, routing]
+type: lesson
+furtherReading:
+  - title: "AWS Well-Architected: Reducing the scope of impact with cell-based architecture"
+    url: https://docs.aws.amazon.com/wellarchitected/latest/reducing-scope-of-impact-with-cell-based-architecture/reducing-scope-of-impact-with-cell-based-architecture.html
+---
+
+## Intuition
+
+A big service is usually one shared stack: one fleet, one database, one deployment. A single bug, poison request or bad deploy can hit **all** customers at once. In a **cell-based architecture** you run **many independent copies** of the whole stack, called **cells**, each serving a fixed slice of customers. A failure in one cell is **contained** in that cell. The share of customers affected is about **one over the number of cells**.
+
+## The parts
+
+- **Cells:** complete, self-contained stacks, each with its own compute, data and queues. Cells do **not** talk to each other on the request path, and share no state that can fail together.
+- **Cell router (thin layer):** maps a customer to a cell, by a lookup table or a hash of the customer id. It is the one shared component, so it must be **very simple and very reliable**, with no business logic.
+- **Fixed size:** cells are kept to a tested maximum size, so scaling means **adding cells**, not growing them. Each cell is something you have load-tested.
+- **Cell-by-cell deployment:** roll out a change to one cell, watch it for a **bake time**, then continue. A bad build reaches only the first cell.
+
+## How it differs from related ideas
+
+- **Bulkheads** isolate resources inside a service. Cells isolate the **whole stack** including data.
+- **Shuffle sharding** gives each customer a random subset and keeps overlap rare. Cells use **fixed groups**, which are simpler to reason about, but customers in the same cell fail together.
+- Cells are also useful for **regional** and **compliance** placement.
+
+## The costs
+
+- **Capacity:** each cell needs its own headroom and cannot borrow from another, so total spare capacity is higher.
+- **Operational load:** many copies to deploy, monitor and migrate.
+- **Large customers** may exceed a cell, or be uneven, so they may need dedicated cells.
+- **Cross-customer features** such as global search or shared accounts need a separate path.
+
+<ConceptWalkthrough title="Independent copies" nodes={[
+  {"id":"router","label":"Router","x":50,"y":18},
+  {"id":"c1","label":"Cell 1","x":20,"y":70},
+  {"id":"c2","label":"Cell 2","x":50,"y":70},
+  {"id":"c3","label":"Cell 3","x":80,"y":70},
+]} edges={[
+  {"from":"router","to":"c1"},
+  {"from":"router","to":"c2"},
+  {"from":"router","to":"c3"},
+]} frames={[
+  {"title":"The router picks a cell","note":"Each customer maps to one cell by a simple lookup. The router has no business logic, so it rarely fails.","active":["router","c1"],"values":{"router":"lookup"}},
+  {"title":"A cell fails alone","note":"A poison request or bug takes down cell 2. Cells 1 and 3 share nothing with it, so their customers are unaffected.","active":["c2"],"values":{"c2":"down"}},
+  {"title":"Roll out one cell at a time","note":"A new build goes to cell 1 first and bakes. If it is bad, only that cell is harmed and the rollout stops.","active":["c1","c2","c3"],"values":{"c1":"new"}},
+]} />
+
+## Try it
+
+The demo assigns 80,000 users to cells at random and measures how many users share a cell with a random poison user. With 1 cell it is 100 percent, and it falls as 1 over the number of cells: **25 percent with 4, 12.5 percent with 8, 3.1 percent with 32**. A rollout caught after the first cell exposes 100 percent, 12.5 percent or 3.1 percent of users for 1, 8 and 32 cells. The demo also shows the cost: with a spare node per cell, 8 cells need 56 nodes against 49 for one shared pool, and 32 cells need 224 against 193. The sizes are illustrative, based on a base of 6 nodes per cell.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+rng = random.Random(8)
+USERS = 80000
+
+def simulate(cells):
+    assign = [rng.randrange(cells) for _ in range(USERS)]
+    sizes = [assign.count(c) for c in range(cells)]
+    worst = max(sizes) / USERS
+    return sizes, worst
+
+print("users hit when one poison user crashes their whole cell")
+for cells in (1, 4, 8, 16, 32):
+    sizes, worst = simulate(cells)
+    expected = sum(s * s for s in sizes) / USERS / USERS       # expected fraction of users sharing a cell with a random poison user
+    print(f"{cells:2} cells: a poison user takes down {expected*100:6.2f}% of users on average (largest cell {worst*100:5.2f}%)")
+    assert abs(expected - 1 / cells) < 0.01
+
+# staged deployment: roll a bad build out one cell at a time; each stage is watched before the next
+def staged_rollout(cells, detect_after_cells=1):
+    bad_cells = min(cells, detect_after_cells)
+    return bad_cells / cells
+
+print("a bad deploy that is caught after the first cell finishes its bake time")
+for cells in (1, 8, 32):
+    print(f"{cells:2} cells: {staged_rollout(cells)*100:6.2f}% of users ever see the bad build")
+assert staged_rollout(8) == 1 / 8
+
+# capacity cost: each cell needs headroom to survive losing a node, and a cell cannot borrow from another
+def spare_needed(cells, nodes_per_cell_base=6):
+    # a cell sized for its own peak plus one spare node
+    total = cells * (nodes_per_cell_base + 1)
+    shared = cells * nodes_per_cell_base + 1
+    return total, shared
+for cells in (1, 8, 32):
+    cell_total, shared_total = spare_needed(cells)
+    print(f"{cells:2} cells need {cell_total} nodes with a spare per cell; one shared pool needs {shared_total}")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Containing failures" rows={[
+  { option: "One shared stack", pros: "Best utilisation; simplest", cons: "Any fault can hit every customer", chooseWhen: "Small services, early stage" },
+  { option: "Cells (fixed groups)", pros: "Failure and bad deploys limited to one cell; tested size", cons: "Extra capacity and operations; uneven customers", chooseWhen: "Large multi-tenant services with strict availability goals" },
+  { option: "Shuffle sharding", pros: "Even smaller chance of overlap per customer", cons: "Clients must retry across the subset", chooseWhen: "Many customers on a shared fleet" },
+  { option: "Dedicated stack per customer", pros: "Complete isolation", cons: "Highest cost", chooseWhen: "A few critical customers" }
+]} />
+
+## Pitfalls
+
+- A cell router that is complex or stateful, which becomes the new single point of failure.
+- Cells sharing a database, queue or cache. Then they fail together.
+- Deploying to all cells at once, which gives up the main benefit.
+- Letting cells grow past the size you tested.
+- Moving customers between cells without a rehearsed, safe procedure.
+- Putting the whole fleet behind the same configuration or feature flag, which links the cells again.
+
+## What would you choose and why?
+
+Your 300,000-customer service has had two global outages in a year, each caused by one customer or one release. How many cells would you choose, how would you place the largest customers, and how would you change the deployment process?
+
+## Quiz
+
+<Quiz id="sd-m10-cell-architecture" tags={["isolation", "deployment"]} questions={[
+  { type: "mcq", q: "What is a cell?", options: ["A complete independent copy of the service stack serving a slice of customers", "A single server", "A database table"], answer: 0, explain: "Cells share nothing on the request path, so failures stay inside them." },
+  { type: "predict", q: "With 8 equal cells, what share of users does a poison user's cell hold?", options: ["12.5 percent", "50 percent", "1 percent"], answer: 0, explain: "One over 8 is 12.5 percent." },
+  { type: "mcq", q: "Why must the cell router be simple?", options: ["It is the one shared component, so its failure affects everyone", "Routers are slow", "It stores all data"], answer: 0, explain: "A complex router recreates the single point of failure." },
+  { type: "mcq", q: "What is the main cost of cells?", options: ["Extra spare capacity and operational work", "Higher latency inside a request", "Loss of encryption"], answer: 0, explain: "Each cell needs its own headroom and must be deployed and monitored." }
+]} />

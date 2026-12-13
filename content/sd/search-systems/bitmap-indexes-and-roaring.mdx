@@ -1,0 +1,158 @@
+---
+title: "Bitmap Indexes and Roaring Bitmaps"
+track: sd
+module: search-systems
+order: 6
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/search-systems/inverted-indexes-and-text-analysis"]
+tags: [bitmap-index, roaring-bitmaps, compression, filtering, set-operations, olap]
+type: lesson
+furtherReading:
+  - title: "Roaring bitmaps project page"
+    url: https://roaringbitmap.org/
+  - title: "Chambi et al., Better bitmap performance with Roaring bitmaps"
+    url: https://arxiv.org/abs/1402.6407
+---
+
+## Intuition
+
+A filter such as "country is Germany or Japan, and premium, and age 18 to 30" must combine **sets of row ids**. A **bitmap index** stores, for each distinct value of a column, one bit per row: bit i is 1 if row i has that value. Combining conditions becomes **bitwise AND and OR over machine words**, which processes 64 rows per instruction. Counting matches is a **popcount**.
+
+This is the same idea as the posting lists of a search index, stored as bits instead of lists of ids.
+
+## When a plain bitmap is wasteful
+
+A bitmap costs one bit per row **whatever the value's frequency**. For a value that matches 1 row in 1000, almost every bit is zero. A sorted list of row ids costs 4 bytes per match, which is cheaper for rare values, but loses the fast bitwise operations and costs much more for common values.
+
+## Roaring bitmaps
+
+Split the row ids into **chunks of 65,536**. For each chunk pick a representation:
+
+- **Array container:** a sorted array of 16-bit offsets, for chunks with up to 4,096 members. Cost 2 bytes per member.
+- **Bitmap container:** a fixed 8 KB bitmap, for denser chunks.
+- **Run container** (in real Roaring): ranges of consecutive ids, for clustered data.
+
+The break-even is 4,096 members, where an array equals 8 KB. Set operations work chunk by chunk, using the best algorithm for each pair of container types.
+
+## Where it is used
+
+Search engines and analytics systems store filter results and posting lists this way. Bitmap indexes suit **low-cardinality** columns (country, status, flag) and are a poor fit for high-cardinality columns such as ids, and for data with heavy random updates.
+
+<ConceptWalkthrough title="Combine with bitwise ops" nodes={[
+  {"id":"a","label":"DE or JP","x":20,"y":28},
+  {"id":"b","label":"Premium","x":20,"y":72},
+  {"id":"and","label":"AND","x":50,"y":50},
+  {"id":"out","label":"Rows","x":80,"y":50},
+]} edges={[
+  {"from":"a","to":"and"},
+  {"from":"b","to":"and"},
+  {"from":"and","to":"out"},
+]} frames={[
+  {"title":"One bitmap per value","note":"Each value has a bit for every row. OR the Germany and Japan bitmaps to get all rows in either country.","active":["a"],"values":{"a":"OR"}},
+  {"title":"AND the conditions","note":"AND that result with the premium bitmap, and with the age range, which was itself an OR of age bitmaps. This works 64 rows per word.","active":["a","b","and"],"values":{"and":"AND"}},
+  {"title":"Count or list","note":"Popcount gives the number of matches at once. Walk the set bits to list the row ids.","active":["and","out"],"values":{"out":"count"}},
+]} />
+
+## Try it
+
+The demo builds bitmap indexes, as Python integers, over 120,000 rows and answers a three-condition query, asserting the result equals a full scan row by row and the popcount equals the match count. It then models Roaring-style chunking and compares sizes for three value types. A **rare** value (120 rows) costs 14,947 bytes as a plain bitmap, 480 as a sorted id list and 240 chunked. A **common** value (35,605 rows) costs 142,420 bytes as an id list but 16,384 chunked. For a **clustered run** of 50,000 consecutive rows the chunked version is no better than a plain bitmap, which is the case real Roaring handles with run containers, not modelled here.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+rng = random.Random(5)
+N = 120000
+countries = ["US", "DE", "IN", "BR", "JP"]
+rows = [(rng.choice(countries), rng.random() < 0.3, rng.randrange(100)) for _ in range(N)]   # country, premium, age bucket
+
+# one bitmap (a Python integer) per distinct value; bit i set means row i has that value
+def build(values):
+    bitmaps = {}
+    for i, v in enumerate(values):
+        bitmaps[v] = bitmaps.get(v, 0) | (1 << i)
+    return bitmaps
+
+country_idx = build([r[0] for r in rows])
+premium_idx = build([r[1] for r in rows])
+age_idx = build([r[2] for r in rows])
+
+def ids(bitmap):
+    out, i = [], 0
+    while bitmap:
+        low = bitmap & -bitmap
+        i = low.bit_length() - 1
+        out.append(i)
+        bitmap ^= low
+    return out
+
+# query: (country is DE or JP) AND premium AND age in 18..30
+age_range = 0
+for a in range(18, 31):
+    age_range |= age_idx[a]
+hit = (country_idx["DE"] | country_idx["JP"]) & premium_idx[True] & age_range
+scan = [i for i, r in enumerate(rows) if r[0] in ("DE", "JP") and r[1] and 18 <= r[2] <= 30]
+assert ids(hit) == scan
+print("bitmap query matches a full scan:", len(scan), "rows;", "count via popcount:", bin(hit).count("1"))
+
+# memory: a plain bitmap costs N/8 bytes however few rows match; a sorted list costs by count
+CHUNK = 65536
+def roaring(row_ids):
+    # per 65536-row chunk, pick the smaller of: a sorted array of 16-bit offsets or a 65536-bit bitmap
+    chunks = {}
+    for r in row_ids:
+        chunks.setdefault(r // CHUNK, []).append(r % CHUNK)
+    size, kinds = 0, []
+    for c, offs in sorted(chunks.items()):
+        array_bytes = 2 * len(offs)
+        bitmap_bytes = CHUNK // 8
+        if array_bytes <= bitmap_bytes:
+            size += array_bytes
+            kinds.append("array")
+        else:
+            size += bitmap_bytes
+            kinds.append("bitmap")
+    return size, kinds, chunks
+
+def contains(chunks, r):
+    return (r % CHUNK) in chunks.get(r // CHUNK, [])
+
+for label, row_ids in (("rare value (0.1 percent of rows)", sorted(rng.sample(range(N), N // 1000))),
+                       ("common value (30 percent)", sorted(i for i, r in enumerate(rows) if r[1])),
+                       ("clustered run of 50000 rows", list(range(60000, 110000)))):
+    size, kinds, chunks = roaring(row_ids)
+    plain = (max(row_ids) // 8) + 1
+    sample = rng.sample(row_ids, min(100, len(row_ids)))
+    assert all(contains(chunks, r) for r in sample)
+    print(f"{label:34} rows {len(row_ids):6}  plain bitmap {plain:6} bytes  sorted ids {4*len(row_ids):7} bytes  chunked {size:6} bytes {sorted(set(kinds))}")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Representing sets of row ids" rows={[
+  { option: "Plain bitmap", pros: "Fastest AND, OR, count", cons: "Cost proportional to rows, even for rare values", chooseWhen: "Few rows or dense values" },
+  { option: "Sorted id list", pros: "Tiny for rare values", cons: "Large for common values; slower set operations", chooseWhen: "Very selective values" },
+  { option: "Roaring (chunked)", pros: "Small and fast across the whole density range", cons: "More complex; per-chunk overhead", chooseWhen: "General filter and posting-list storage" },
+  { option: "B-tree index", pros: "Good for ranges and high cardinality; handles updates", cons: "Combining several conditions is slower", chooseWhen: "OLTP lookups and range scans" }
+]} />
+
+## Pitfalls
+
+- Bitmap indexes on high-cardinality columns, which create one huge sparse bitmap per value.
+- Frequent single-row updates, which rewrite compressed words.
+- Assuming rows are numbered densely. Deleted rows leave gaps unless ids are reused or compacted.
+- Forgetting that a range condition needs many ORs unless bit-sliced.
+- Comparing sizes on random data only. Real data is clustered, so run containers matter.
+- Using a plain bitmap for a value that matches almost nothing.
+
+## What would you choose and why?
+
+An analytics dashboard filters 500 million events by combinations of country, device, plan and a dozen flags, with sub-second answers. Which index would you use for each column, how would you store the filter results, and what happens when new events keep arriving?
+
+## Quiz
+
+<Quiz id="sd-m06-bitmap-roaring" tags={["indexes", "compression"]} questions={[
+  { type: "mcq", q: "What does a bitmap index store per distinct value?", options: ["One bit per row, set if the row has that value", "A hash of the value", "The first matching row"], answer: 0, explain: "Combining filters is then bitwise AND and OR." },
+  { type: "mcq", q: "How are matches counted quickly?", options: ["Popcount of the result bitmap", "Sorting the rows", "Scanning the table"], answer: 0, explain: "Popcount counts set bits a word at a time." },
+  { type: "mcq", q: "When does a Roaring chunk switch from an array to a bitmap?", options: ["Above 4,096 members, where both take 8 KB", "Never", "Below 10 members"], answer: 0, explain: "An array of 4,096 16-bit offsets takes as much as the fixed bitmap." },
+  { type: "mcq", q: "Which columns suit bitmap indexes?", options: ["Low-cardinality ones such as country or status", "Unique ids", "Free text"], answer: 0, explain: "Few values means few bitmaps, each shared by many rows." }
+]} />

@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("460");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("463");
   });
 });
 
@@ -1782,6 +1782,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/greedy/huffman-coding/", [
       ["Merge the two rarest","Repeat until one remains"],
+    ], true],
+    ["/sd/observability/gray-failure/", [
+      ["Ping versus peers","Compare to peers"],
+    ], true],
+    ["/sd/search-systems/bitmap-indexes-and-roaring/", [
+      ["Combine with bitwise ops","Count or list"],
+    ], true],
+    ["/sd/scalability/cell-based-architecture/", [
+      ["Independent copies","Roll out one cell at a time"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
