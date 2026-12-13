@@ -1,0 +1,133 @@
+---
+title: "Event Time, Windows and Watermarks"
+track: sd
+module: queues-and-streaming
+order: 6
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/queues-and-streaming/stream-processing-basics"]
+tags: [stream-processing, event-time, watermarks, windows, late-data]
+type: lesson
+furtherReading:
+  - title: "Akidau et al., The Dataflow Model"
+    url: https://research.google/pubs/the-dataflow-model-a-practical-approach-to-balancing-correctness-latency-and-cost-in-massive-scale-unbounded-out-of-order-data-processing/
+  - title: "Apache Flink: Timely stream processing"
+    url: https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/
+---
+
+## Intuition
+
+You count clicks per ten-second window. A click happens at time 100 on a phone with a bad connection and reaches your servers at time 118. If you group by **arrival time** (processing time), that click lands in the wrong window, and reruns of the same data give different numbers. If you group by **event time**, the time the click happened, the answer is stable, but you now have a question: **when is a window finished**, given that stragglers may still be on their way?
+
+## Watermarks
+
+A **watermark** is the system's estimate: "no events with event time earlier than W will arrive any more." A common rule is the **latest time seen minus an allowed lateness**. When the watermark passes the end of a window, the window is **closed** and its result is emitted.
+
+The allowed lateness is the knob:
+
+- **Small:** results arrive quickly, but late events find their window closed. They are dropped, sent to a side output, or used to emit a correction.
+- **Large:** results are accurate, but every window waits longer before it is final.
+
+## Handling late data
+
+Choices when an event arrives after its window closed:
+
+- **Drop it** and count it in a metric.
+- **Side output** it to a separate stream for repair jobs.
+- **Update the result** by emitting a correction, which requires downstream consumers that accept updates.
+
+Real systems often emit an early estimate, a result at the watermark, and corrections for stragglers, so users see numbers quickly and converge to the exact value.
+
+<ConceptWalkthrough title="Close the window" nodes={[
+  {"id":"event","label":"Events","x":20,"y":50},
+  {"id":"mark","label":"Mark","x":50,"y":28},
+  {"id":"win","label":"Window","x":80,"y":50},
+]} edges={[
+  {"from":"event","to":"mark"},
+  {"from":"mark","to":"win"},
+]} frames={[
+  {"title":"Events arrive out of order","note":"Events carry their own timestamps but reach the system late and in a different order than they happened.","active":["event"],"values":{"event":"shuffled"}},
+  {"title":"Watermark advances","note":"The watermark follows the latest time seen minus the allowed lateness. It promises that older events are done.","active":["event","mark"],"values":{"mark":"t - lag"}},
+  {"title":"Window closes","note":"Once the watermark passes the end of a window, its result is emitted. Later arrivals for it are late data.","active":["mark","win"],"values":{"win":"emit"}},
+]} />
+
+## Try it
+
+The demo makes 2,000 events at about two per second, where 30 percent are delayed by 1 to 25 seconds. It counts them in ten-second windows and compares against the true counts. The results are an honest trade-off: processing-time windows keep every event but put late ones in the wrong window, and event-time windows with a watermark drop events when the allowed lateness is shorter than the delays, and are exact only once the lateness covers the worst delay.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+rng = random.Random(12)
+WINDOW = 10
+events = []                                              # (event_time, arrival_time)
+for t in range(2000):
+    delay = 0 if rng.random() < 0.7 else rng.randint(1, 25)
+    events.append((t // 2, t // 2 + delay))              # about two events per second
+truth = {}
+for et, _ in events:
+    truth[et // WINDOW] = truth.get(et // WINDOW, 0) + 1
+
+def processing_time_windows():
+    out = {}
+    for et, at in events:
+        out[at // WINDOW] = out.get(at // WINDOW, 0) + 1   # count by when it arrived
+    return out
+
+def event_time_windows(lateness):
+    # a window closes when the watermark (max arrival time minus allowed lateness) passes its end
+    arrivals = sorted(events, key=lambda e: e[1])
+    counts, closed, dropped = {}, set(), 0
+    watermark = -1
+    for et, at in arrivals:
+        watermark = max(watermark, at - lateness)
+        w = et // WINDOW
+        if w in closed:
+            dropped += 1                                   # too late: its window has already been emitted
+            continue
+        counts[w] = counts.get(w, 0) + 1
+        for c in list(counts):
+            if (c + 1) * WINDOW <= watermark:
+                closed.add(c)
+    return counts, dropped
+
+def error(counts):
+    return sum(abs(counts.get(w, 0) - truth[w]) for w in truth)
+
+print("total events:", len(events), " windows:", len(truth))
+pt = processing_time_windows()
+print(f"processing-time windows: counted {sum(pt.values())}, wrong by {error(pt)} (every event is kept, but late ones land in the wrong window)")
+for lateness in (0, 5, 15, 30):
+    counts, dropped = event_time_windows(lateness)
+    print(f"event-time, allowed lateness {lateness:2}: dropped {dropped:4} late events, counted {sum(counts.values())}, wrong by {error(counts)}, extra wait {lateness} seconds")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a notion of time" rows={[
+  { option: "Processing time", pros: "Simplest; lowest latency", cons: "Results depend on delays and replays", chooseWhen: "Operational dashboards where approximate is fine" },
+  { option: "Event time, short lateness", pros: "Fast results; stable windows", cons: "Drops or corrects late data", chooseWhen: "Alerting where speed matters" },
+  { option: "Event time, long lateness", pros: "Accurate results", cons: "Slow to finalise; more state kept", chooseWhen: "Billing and analytics that must be right" },
+  { option: "Early plus corrected results", pros: "Fast first answer and eventual exactness", cons: "Consumers must handle updates", chooseWhen: "User-facing metrics" }
+]} />
+
+## Pitfalls
+
+- Trusting device clocks for event time without checking for skew or absurd values.
+- One idle partition holding back the watermark for the whole job. Mark idle sources.
+- Unbounded state when windows never close because the lateness is huge.
+- Reprocessing historical data with processing-time windows and getting different results.
+- Dropping late events silently. Always count them.
+- Forgetting that the watermark is a heuristic. A very late event can still break the promise.
+
+## What would you choose and why?
+
+A billing pipeline counts API calls per customer per minute and must match invoices exactly, while a dashboard shows the same counts live. How would you set the allowed lateness for each, and what would you do with an event that arrives an hour late?
+
+## Quiz
+
+<Quiz id="sd-m08-event-time-watermarks" tags={["streaming", "watermarks"]} questions={[
+  { type: "mcq", q: "What does a watermark promise?", options: ["Events older than it should no longer arrive", "Every event is delivered exactly once", "Windows are all the same size"], answer: 0, explain: "It is an estimate that lets a window be closed." },
+  { type: "mcq", q: "What does a larger allowed lateness cost?", options: ["Slower results and more state", "Less accuracy", "Nothing"], answer: 0, explain: "Windows stay open longer before they are final." },
+  { type: "mcq", q: "Why are processing-time windows unstable?", options: ["Results depend on arrival delays", "They use too much memory", "They need sorted input"], answer: 0, explain: "A replay arrives with different timing and gives different counts." },
+  { type: "mcq", q: "What is a good way to handle very late events?", options: ["Send them to a side output and count them", "Ignore them without a trace", "Restart the job"], answer: 0, explain: "You keep the data for repair and see how often it happens." }
+]} />

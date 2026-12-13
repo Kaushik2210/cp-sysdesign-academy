@@ -1,0 +1,167 @@
+---
+title: "CRDTs: Replicas That Merge Without Coordination"
+track: sd
+module: distributed-theory
+order: 8
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/distributed-theory/clocks-and-ordering"]
+tags: [crdt, eventual-consistency, g-counter, or-set, merge, convergence]
+type: lesson
+furtherReading:
+  - title: "Shapiro et al., Conflict-free Replicated Data Types"
+    url: https://inria.hal.science/inria-00609399v1/document
+  - title: "crdt.tech: resources on CRDTs"
+    url: https://crdt.tech/
+---
+
+## Intuition
+
+Several replicas accept writes independently, for example phones editing offline or data centres that cannot reach each other. Later they exchange state. If the data type is designed carefully, **any order of merging, with repeats and delays, ends in the same value on every replica**, with no locks, no leader and no conflict resolution code. That is a **conflict-free replicated data type (CRDT)**.
+
+## The merge must be a join
+
+A state-based CRDT defines a merge that is
+
+- **commutative:** merging A into B equals merging B into A,
+- **associative:** grouping does not matter,
+- **idempotent:** merging the same state twice changes nothing.
+
+These are exactly the properties of taking a **maximum** or a **union**. Because of them, duplicated, reordered and delayed messages are harmless, which is why gossip works.
+
+## Three building blocks
+
+- **G-counter (grow-only):** each replica owns one slot and only increments its own. The value is the sum of slots. Merge takes the **maximum per slot**.
+- **PN-counter:** two G-counters, one for increments and one for decrements. The value is the difference.
+- **OR-set (observed-remove set):** every add creates a **unique tag**. A remove deletes only the tags it has **seen**. Merge unions the adds and the removed tags. If one replica removes an element while another concurrently adds it again, the new tag was never seen by the remover, so the **add wins**.
+
+Other designs include last-writer-wins registers, which need clocks (see hybrid logical clocks), and sequence types used by collaborative text editors.
+
+<ConceptWalkthrough title="Merge by maximum" nodes={[
+  {"id":"a","label":"A","x":20,"y":50},
+  {"id":"b","label":"B","x":80,"y":50},
+  {"id":"m","label":"Merged","x":50,"y":78},
+]} edges={[
+  {"from":"a","to":"m"},
+  {"from":"b","to":"m"},
+]} frames={[
+  {"title":"Independent writes","note":"Replica A counts 3 in its own slot while replica B counts 2 in its slot. Neither has seen the other's work.","active":["a","b"],"values":{"a":"3, 0","b":"0, 2"}},
+  {"title":"Exchange state","note":"Each sends its full state. Merge takes the larger value in every slot, so no increment is lost or counted twice.","active":["a","b","m"],"values":{"a":"3, 0","b":"0, 2","m":"3, 2"}},
+  {"title":"Same answer everywhere","note":"Both replicas now hold slots 3 and 2, a total of 5. Merging again, in any order, changes nothing.","active":["m"],"values":{"m":"total 5"}},
+]} />
+
+## Try it
+
+The demo implements a PN-counter and an OR-set. Over 300 random runs on four replicas it applies random updates, merges random pairs in random order, then runs shuffled final gossip rounds. It asserts that every replica ends with the correct counter total and with the **same** set. It also shows an add racing with a remove, and the add survives.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class GCounter:
+    def __init__(self, n):
+        self.counts = [0] * n                          # one slot per replica
+    def inc(self, who):
+        self.counts[who] += 1
+    def value(self):
+        return sum(self.counts)
+    def merge(self, other):
+        self.counts = [max(a, b) for a, b in zip(self.counts, other.counts)]
+
+class PNCounter:
+    def __init__(self, n):
+        self.up, self.down = GCounter(n), GCounter(n)
+    def add(self, who, amount):
+        (self.up if amount > 0 else self.down).counts[who] += abs(amount)
+    def value(self):
+        return self.up.value() - self.down.value()
+    def merge(self, other):
+        self.up.merge(other.up)
+        self.down.merge(other.down)
+
+class ORSet:
+    def __init__(self):
+        self.adds = set()                              # (element, unique tag)
+        self.removed = set()                           # tags that were observed and removed
+    def add(self, element, tag):
+        self.adds.add((element, tag))
+    def remove(self, element):
+        self.removed |= {t for e, t in self.adds if e == element}   # only tags seen locally
+    def value(self):
+        return {e for e, t in self.adds if t not in self.removed}
+    def merge(self, other):
+        self.adds |= other.adds
+        self.removed |= other.removed
+
+rng = random.Random(6)
+N = 4
+for trial in range(300):
+    counters = [PNCounter(N) for _ in range(N)]
+    sets = [ORSet() for _ in range(N)]
+    expected = 0
+    tag = 0
+    for _ in range(40):
+        who = rng.randrange(N)
+        amount = rng.choice([-3, -1, 1, 2, 5])
+        counters[who].add(who, amount)
+        expected += amount
+        element = rng.randrange(6)
+        if rng.random() < 0.65:
+            tag += 1
+            sets[who].add(element, tag)
+        else:
+            sets[who].remove(element)
+        if rng.random() < 0.3:                          # random pairwise sync, in any order, with repeats
+            a, b = rng.sample(range(N), 2)
+            counters[a].merge(counters[b])
+            sets[a].merge(sets[b])
+    for _ in range(3):                                  # final gossip rounds in a shuffled order
+        order = [(a, b) for a in range(N) for b in range(N) if a != b]
+        rng.shuffle(order)
+        for a, b in order:
+            counters[a].merge(counters[b])
+            sets[a].merge(sets[b])
+    assert all(c.value() == expected for c in counters)
+    assert all(s.value() == sets[0].value() for s in sets)
+print("300 random runs: every replica converged to the same counter total and the same set")
+
+# concurrent add and remove: the add wins because the remove never saw its tag
+a, b = ORSet(), ORSet()
+a.add("x", 1)
+b.merge(a)
+b.remove("x")                                           # b removes the copy it saw
+a.add("x", 2)                                           # a adds x again, concurrently
+a.merge(b)
+b.merge(a)
+print("after concurrent remove and re-add, both replicas hold:", sorted(a.value()), sorted(b.value()))
+assert a.value() == b.value() == {"x"}
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Ways to reconcile replicas" rows={[
+  { option: "CRDTs", pros: "No coordination; available offline; merges in any order", cons: "Restricted data types; metadata such as tags and slots grows", chooseWhen: "Counters, sets, presence, collaborative text" },
+  { option: "Last-writer-wins", pros: "Simple; any value type", cons: "Silently drops concurrent updates; needs good clocks", chooseWhen: "Overwrites where losing one is acceptable" },
+  { option: "Consensus (Raft, Paxos)", pros: "One agreed order; strong guarantees", cons: "Needs a majority; slower writes", chooseWhen: "Invariants such as unique names or balances" },
+  { option: "Application-level merge", pros: "Exactly the business rule", cons: "You write and test the merge", chooseWhen: "Shopping carts with domain rules" }
+]} />
+
+## Pitfalls
+
+- Using a counter CRDT for a **limit** such as stock or balance. Concurrent decrements can overshoot, since replicas cannot see each other.
+- Letting tombstones and per-replica slots grow without bound. Plan garbage collection.
+- A merge that is not idempotent, for example adding values instead of taking the maximum.
+- Assuming CRDTs preserve **intent**. The result converges, but it may not be what both users wanted.
+- Reusing a replica id after a restart, which can lose increments.
+- Sending only deltas without a way to recover from lost messages.
+
+## What would you choose and why?
+
+A note-taking app works offline on phones and syncs when online. Which parts of the data would you model as CRDTs, which would need a server to decide, and how would you handle a user deleting a note that another device is still editing?
+
+## Quiz
+
+<Quiz id="sd-m11-crdts" tags={["crdt", "convergence"]} questions={[
+  { type: "mcq", q: "Why is merging by maximum safe to repeat?", options: ["It is idempotent, commutative and associative", "It is the fastest operation", "It needs a leader"], answer: 0, explain: "Duplicates, reordering and delays cannot change the result." },
+  { type: "mcq", q: "How does a G-counter avoid losing increments?", options: ["Each replica increments only its own slot", "All replicas share one slot", "A lock serialises updates"], answer: 0, explain: "Merging by per-slot maximum then keeps every replica's work." },
+  { type: "mcq", q: "What happens when an add races with a remove in an OR-set?", options: ["The add wins, since the remove never saw its tag", "The remove wins", "The set becomes inconsistent"], answer: 0, explain: "A remove only deletes tags it has observed." },
+  { type: "mcq", q: "Which requirement is a poor fit for a CRDT counter?", options: ["Never selling more than the stock", "Counting page views", "Counting likes"], answer: 0, explain: "A limit needs coordination, because concurrent updates cannot see each other." }
+]} />
