@@ -1,0 +1,152 @@
+---
+title: "Columnar Storage: Why Analytics Reads Columns"
+track: sd
+module: storage
+order: 6
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/storage/data-lakes-warehouses"]
+tags: [columnar-storage, olap, compression, run-length-encoding, dictionary-encoding, parquet]
+type: lesson
+furtherReading:
+  - title: "Apache Parquet documentation"
+    url: https://parquet.apache.org/docs/
+  - title: "Abadi et al., The Design and Implementation of Modern Column-Oriented Database Systems"
+    url: https://www.nowpublishers.com/article/Details/DBS-024
+---
+
+## Intuition
+
+A **row store** keeps each record together: all the fields of order 1, then all the fields of order 2. That is ideal for transactional work, such as loading or updating one order. An analytics query is different: "total revenue per country" touches millions of rows but only **two or three columns out of dozens**. A row store must read every byte of every row to get them.
+
+A **column store** keeps each column together: all the countries, then all the prices. A query reads **only the columns it names**, and each column compresses much better because its values are alike.
+
+## Why columns compress well
+
+- **Dictionary encoding:** a column with a few distinct strings, such as device type, stores a small integer code for each value and one table mapping codes to strings. Three devices need 2 bits per value.
+- **Run-length encoding (RLE):** when a column is sorted or has long repeats, store (value, count) pairs. 20,000 country values that are sorted collapse to 8 pairs.
+- **General-purpose compression** works better because neighbouring values are similar.
+- **Delta and bit packing** for integers that grow slowly, such as timestamps and ids.
+
+## The costs
+
+- Reassembling a **whole row** needs reads from every column file, so point lookups and single-row updates are slower.
+- **Writes** are better batched: new data is appended in chunks, or in a small row-oriented buffer that is merged into columns later.
+- Updating or deleting in place is awkward, so these systems often mark deletes and rewrite files in the background.
+
+Formats such as Parquet and ORC lay out data in row groups and column chunks, with statistics for **skipping** whole chunks whose range cannot match a filter.
+
+<ConceptWalkthrough title="Read only what you need" nodes={[
+  {"id":"query","label":"Query","x":20,"y":50},
+  {"id":"cols","label":"Columns","x":50,"y":28},
+  {"id":"skip","label":"Skipped","x":80,"y":50},
+]} edges={[
+  {"from":"query","to":"cols"},
+]} frames={[
+  {"title":"Name the columns","note":"Revenue per country needs the country, price and quantity columns, and nothing else.","active":["query","cols"],"values":{"cols":"3 of 5"}},
+  {"title":"Read compressed chunks","note":"Each needed column is read as a compressed chunk. Similar neighbouring values make dictionaries and runs shrink it a lot.","active":["cols"],"values":{"cols":"packed"}},
+  {"title":"Skip the rest","note":"The other columns are never touched, and row groups whose statistics rule them out are skipped too.","active":["skip"],"values":{"skip":"unread"}},
+]} />
+
+## Try it
+
+The demo creates 20,000 orders with five columns. It compresses the data as rows and as separate columns with the same general-purpose compressor, then runs the same revenue-per-country query in both layouts and asserts the answers match. It compares the bytes a query must read: the whole compressed table for a row store, against only the three needed columns for a column store. It also shows run-length encoding of the sorted country column, and a dictionary for the device column.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+import zlib
+
+rng = random.Random(6)
+N = 20000
+countries = ["US", "DE", "IN", "BR", "JP", "FR", "GB", "CA"]
+rows = []
+for i in range(N):
+    rows.append((i, rng.choice(countries), rng.choice(["web", "ios", "android"]), rng.randint(1, 500) / 10, rng.randint(0, 3)))
+# columns: id, country, device, price, quantity
+
+def row_bytes(rows):
+    return chr(10).join(",".join(str(v) for v in r) for r in rows).encode()
+
+def column_bytes(rows, col):
+    return chr(10).join(str(r[col]) for r in rows).encode()
+
+row_raw = row_bytes(rows)
+print("row layout: raw bytes", len(row_raw), " compressed", len(zlib.compress(row_raw, 6)))
+cols = [column_bytes(rows, c) for c in range(5)]
+names = ["id", "country", "device", "price", "quantity"]
+col_total = 0
+for name, data in zip(names, cols):
+    packed = len(zlib.compress(data, 6))
+    col_total += packed
+    print(f"column {name:9}: raw {len(data):7}  compressed {packed:7}")
+print("all columns compressed:", col_total, "bytes")
+
+# a query that needs two columns: total revenue per country
+def row_store_scan(rows):
+    totals = {}
+    for r in rows:
+        totals[r[1]] = totals.get(r[1], 0) + r[3] * r[4]
+    return totals
+
+def column_store_scan(country_col, price_col, qty_col):
+    totals = {}
+    for c, p, q in zip(country_col, price_col, qty_col):
+        totals[c] = totals.get(c, 0) + p * q
+    return totals
+
+country_col = [r[1] for r in rows]
+price_col = [r[3] for r in rows]
+qty_col = [r[4] for r in rows]
+a, b = row_store_scan(rows), column_store_scan(country_col, price_col, qty_col)
+assert all(abs(a[k] - b[k]) < 1e-6 for k in a)
+print("revenue per country matches in both layouts")
+needed = sum(len(zlib.compress(cols[i], 6)) for i in (1, 3, 4))
+print(f"bytes read to answer it: row store {len(zlib.compress(row_raw, 6))} (reads every column), column store {needed} (reads 3 of 5 columns)")
+
+# run-length encoding on a sorted low-cardinality column
+sorted_country = sorted(country_col)
+runs = []
+for v in sorted_country:
+    if runs and runs[-1][0] == v:
+        runs[-1][1] += 1
+    else:
+        runs.append([v, 1])
+assert [v for v, n in runs for _ in range(n)] == sorted_country
+print("country column sorted:", N, "values stored as", len(runs), "(value, count) runs")
+# dictionary encoding of the device column
+dictionary = {v: i for i, v in enumerate(sorted(set(r[2] for r in rows)))}
+codes = [dictionary[r[2]] for r in rows]
+print("device column dictionary:", dictionary, "-> each value stored in 2 bits instead of a string")
+`} />
+
+Compression gains here are modest, about 10 percent in total, because the data is random. The larger saving comes from **not reading** two of five columns, and real data with sorted or repeated values compresses far more.
+
+## Trade-offs
+
+<TradeOffs caption="Row store or column store" rows={[
+  { option: "Row store", pros: "Fast single-row reads and writes; simple transactions", cons: "Analytics read every column", chooseWhen: "OLTP: orders, accounts, profiles" },
+  { option: "Column store", pros: "Reads only needed columns; compresses well; fast scans", cons: "Slow point updates; whole-row reads touch many files", chooseWhen: "OLAP: reports, dashboards, large aggregates" },
+  { option: "Hybrid (row buffer plus columns)", pros: "Fresh writes and fast scans", cons: "More moving parts; merge work", chooseWhen: "Near-real-time analytics" },
+  { option: "Separate warehouse fed by change capture", pros: "Keeps analytics off the primary database", cons: "Data is delayed; extra pipeline", chooseWhen: "A busy transactional system" }
+]} />
+
+## Pitfalls
+
+- Running analytics scans on the primary transactional database.
+- Selecting every column in a column store. That removes its advantage.
+- Many tiny files, which make metadata and open costs dominate.
+- Dictionary encoding for a column with millions of distinct values.
+- Treating a column store as a good place for frequent single-row updates.
+- Forgetting sort order. Sorting by a commonly filtered column makes both skipping and run-length encoding work better.
+
+## What would you choose and why?
+
+A product team wants live dashboards over a billion event rows, while the same data feeds a payments database that must stay fast. Where would you store each copy, how would the data move, and how fresh could the dashboard honestly be?
+
+## Quiz
+
+<Quiz id="sd-m09-columnar-storage" tags={["olap", "compression"]} questions={[
+  { type: "mcq", q: "Why does a column store read less for a typical analytics query?", options: ["It reads only the columns the query names", "It uses faster disks", "It skips all filters"], answer: 0, explain: "Each column is stored separately, so unused columns are never read." },
+  { type: "mcq", q: "What does run-length encoding store?", options: ["Value and count pairs for repeats", "A hash of each row", "The first row only"], answer: 0, explain: "A sorted column of 20,000 values with 8 distinct ones becomes 8 pairs." },
+  { type: "mcq", q: "What is a weakness of column stores?", options: ["Single-row updates and whole-row reads", "Aggregations", "Compression"], answer: 0, explain: "A row is spread over many column files." },
+  { type: "mcq", q: "When is dictionary encoding a good fit?", options: ["Few distinct values in the column", "Millions of distinct strings", "Unique ids"], answer: 0, explain: "The dictionary stays small and codes use very few bits." }
+]} />

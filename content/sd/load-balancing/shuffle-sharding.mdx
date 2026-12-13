@@ -1,0 +1,124 @@
+---
+title: "Shuffle Sharding: Shrinking the Blast Radius"
+track: sd
+module: load-balancing
+order: 5
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/load-balancing/balancing-algorithms"]
+tags: [shuffle-sharding, blast-radius, isolation, multi-tenant, noisy-neighbour, combinatorics]
+type: lesson
+furtherReading:
+  - title: "AWS Builders' Library: Workload isolation using shuffle-sharding"
+    url: https://aws.amazon.com/builders-library/workload-isolation-using-shuffle-sharding/
+  - title: "Amazon Route 53 infima: shuffle sharding in practice"
+    url: https://aws.amazon.com/blogs/architecture/shuffle-sharding-massive-and-magical-fault-isolation/
+---
+
+## Intuition
+
+A shared service has many customers and many workers. If every customer can use every worker, one customer who sends a poisonous request, or a flood, can take down **all** the workers, and **all** customers with them. The **blast radius** is everything.
+
+**Plain sharding** splits the fleet into fixed groups and assigns each customer to one group. A bad customer now takes down only their group. That is better, but all the customers in that group fail with them: with four groups, a quarter of customers.
+
+**Shuffle sharding** gives each customer their **own random small subset** of workers. Two customers rarely have the same subset, so a bad customer takes down their own workers, and almost nobody else loses **all** of theirs.
+
+## Why it works
+
+With 8 workers and subsets of 2, there are C(8, 2) = **28 possible subsets**. A random other customer has exactly the same pair as the bad customer with probability 1 in 28. Customers who share only **one** worker still have a healthy one, so with retries on another worker in their subset they keep working.
+
+The numbers grow quickly: 100 workers with subsets of 5 give about **75 million** distinct subsets. The chance that two customers share a whole subset is negligible.
+
+## What the clients need
+
+- **Retries across the subset:** a client whose request hits a dead worker tries the next one in its subset. This is what makes partial overlap harmless.
+- **Stable assignment:** derive the subset from the customer id by hashing, so every router agrees without coordination.
+- **Failure detection:** workers killed by a poison request must be taken out of rotation quickly, or the retry will kill the next worker too. Combine it with request-level isolation and limits.
+
+<ConceptWalkthrough title="Small random subsets" nodes={[
+  {"id":"bad","label":"Bad","x":20,"y":50},
+  {"id":"w1","label":"W1","x":50,"y":28},
+  {"id":"w2","label":"W2","x":50,"y":72},
+  {"id":"good","label":"Good","x":80,"y":50},
+]} edges={[
+  {"from":"bad","to":"w1"},
+  {"from":"bad","to":"w2"},
+  {"from":"good","to":"w2"},
+]} frames={[
+  {"title":"Each client has a subset","note":"The bad client is assigned two workers, W1 and W2. Another client is assigned a different pair that shares only W2.","active":["bad","good"],"values":{"bad":"W1 W2","good":"W2 W3"}},
+  {"title":"The poison spreads","note":"The bad client's request crashes both of its workers, W1 and W2.","active":["bad","w1","w2"],"values":{"w1":"down","w2":"down"}},
+  {"title":"Good client still has W3","note":"The good client lost W2 but still has W3, so a retry succeeds. Only a client with the identical pair would be fully down.","active":["good","w2"],"values":{"good":"retry ok"}},
+]} />
+
+## Try it
+
+The demo has 8 workers and 56 clients, each served by 2 workers. For every client in turn it makes that client poisonous, crashing all of its workers, and counts how many **other** clients are left with no healthy worker. With plain sharding in four fixed groups of two workers, a poison client takes out **13 other clients**, always. With shuffle sharding the average is **1.82** and the worst case is 4. It then prints how many distinct subsets bigger fleets allow.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import random
+
+WORKERS, CLIENTS, SHARD_SIZE = 8, 56, 2
+
+def run(assign, poison_clients):
+    # a client's requests go to the workers in its shard; a poison client crashes every worker in its shard
+    dead = set()
+    for c in poison_clients:
+        dead |= set(assign[c])
+    fully_down = [c for c in range(CLIENTS) if c not in poison_clients and set(assign[c]) <= dead]
+    return len(dead), len(fully_down)
+
+rng = random.Random(4)
+# 1. plain sharding: split the workers into 4 fixed groups of two and put 14 clients on each group
+groups = [(0, 1), (2, 3), (4, 5), (6, 7)]
+plain = {c: groups[c % 4] for c in range(CLIENTS)}
+# 2. shuffle sharding: each client gets its own random pair of workers; 28 possible pairs
+pairs = list(itertools.combinations(range(WORKERS), SHARD_SIZE))
+shuffled = {c: rng.choice(pairs) for c in range(CLIENTS)}
+
+print(f"{WORKERS} workers, {CLIENTS} clients, each client served by {SHARD_SIZE} workers")
+for name, assign in (("plain shards", plain), ("shuffle shards", shuffled)):
+    results = []
+    for poison in range(CLIENTS):
+        dead, victims = run(assign, {poison})
+        results.append(victims)
+    print(f"{name:15}: one poison client leaves on average {sum(results) / CLIENTS:5.2f} other clients with no healthy worker (worst case {max(results)})")
+
+# the expected fraction by counting: a shuffle shard shares both workers with the poison client's pair with probability 1 / 28
+total_pairs = len(pairs)
+print("chance that a random other client has exactly the same pair as the poison client:", f"1 in {total_pairs}")
+# bigger fleets: 100 workers, shard size 5
+from math import comb
+for workers, size in ((8, 2), (20, 4), (100, 5)):
+    print(f"{workers:3} workers, shard size {size}: {comb(workers, size):>10} distinct shards, so a client shares its full shard with another at random about once in {comb(workers, size)}")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Isolating customers from each other" rows={[
+  { option: "No isolation (shared pool)", pros: "Best utilisation", cons: "One customer can take down everyone", chooseWhen: "Internal, trusted traffic only" },
+  { option: "Plain sharding (fixed groups)", pros: "Simple; a failure hits one group", cons: "Everyone in the group fails together", chooseWhen: "Few, large, well-known tenants" },
+  { option: "Shuffle sharding", pros: "Tiny chance that two customers fully overlap", cons: "Clients need retries; less pooling efficiency", chooseWhen: "Many customers on a shared fleet" },
+  { option: "Dedicated stacks per customer", pros: "Complete isolation", cons: "Most expensive", chooseWhen: "A few critical tenants with strict needs" }
+]} />
+
+## Pitfalls
+
+- Subsets too large, so every pair of customers overlaps heavily.
+- Subsets of size one, which is plain sharding with random groups.
+- Clients that do not retry, so a single dead worker still breaks them.
+- A poison request that crashes workers faster than failure detection removes them, so the retry spreads the damage.
+- Ignoring that load can become uneven if subsets are not balanced across workers.
+- Forgetting that rare overlaps still happen. Expect that a few customers are affected.
+
+## What would you choose and why?
+
+A search service runs 200 workers for 20,000 customers, and last month one customer's malformed query crashed the whole fleet. What subset size would you choose, how would the router pick subsets, and what else would you add besides shuffle sharding?
+
+## Quiz
+
+<Quiz id="sd-m06-shuffle-sharding" tags={["isolation", "blast-radius"]} questions={[
+  { type: "mcq", q: "What does shuffle sharding give each customer?", options: ["Their own random small subset of workers", "A dedicated data centre", "The whole fleet"], answer: 0, explain: "Different customers get mostly different subsets, which limits overlap." },
+  { type: "predict", q: "With 8 workers and subsets of 2, how many distinct subsets exist?", options: ["28", "16", "56"], answer: 0, explain: "C(8, 2) = 28." },
+  { type: "mcq", q: "Why do clients need to retry?", options: ["A partly overlapping client still has other workers in its subset", "To raise the load", "To test the network"], answer: 0, explain: "Partial overlap is harmless only if the client falls back to a healthy worker." },
+  { type: "mcq", q: "Which statement is true?", options: ["A poison client affects only those clients that share its entire subset", "Everyone sharing one worker is fully down", "Shuffle sharding removes all risk"], answer: 0, explain: "Customers sharing only some workers keep the rest." }
+]} />

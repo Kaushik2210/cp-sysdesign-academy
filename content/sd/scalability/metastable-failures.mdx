@@ -1,0 +1,139 @@
+---
+title: "Metastable Failures: When the Spike Is Gone but the Outage Stays"
+track: sd
+module: scalability
+order: 9
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/scalability/load-shedding-and-bulkheads"]
+tags: [metastable-failure, retry-storm, goodput, load-shedding, stale-work, recovery]
+type: lesson
+furtherReading:
+  - title: "Bronson et al., Metastable Failures in Distributed Systems"
+    url: https://sigops.org/s/conferences/hotos/2021/papers/hotos21-s11-bronson.pdf
+  - title: "Huang et al., Metastable Failures in the Wild"
+    url: https://www.usenix.org/conference/osdi22/presentation/huang-lexiang
+---
+
+## Intuition
+
+Most outages end when their cause ends: the bad deploy is rolled back, the failed disk is replaced. A **metastable failure** does not. A **trigger**, such as a traffic spike, a cache flush or a slow dependency, pushes the system into overload. A **sustaining feedback loop** then keeps it overloaded **even after the trigger has gone**. The system is stuck in a bad stable state and needs an operator to knock it out.
+
+## The usual loop: retries and stale work
+
+1. A short spike makes the queue grow, so requests wait longer than the client timeout.
+2. Clients **time out and retry**, so the arrival rate is now the fresh load **plus** the retries.
+3. The server, working through its queue in order, handles requests whose clients **already gave up**. That work is **wasted**: the answer goes nowhere.
+4. So goodput, the useful work per second, falls to near zero while the server runs at full speed. The queue never drains because retries keep refilling it.
+
+The steady load alone is within capacity. It is the loop that holds the system down.
+
+## What breaks the loop
+
+- **Skip stale work:** check the request's age or deadline when taking it off the queue, and drop it for free if the client is gone. Propagate deadlines through the call chain.
+- **Retry budgets and backoff:** cap retries to a small fraction of fresh traffic, with exponential backoff and jitter.
+- **Load shedding and admission control:** reject early, and cheaply, when the queue is deep, so the queue stays short enough that work finishes in time.
+- **Prefer fresh over old (LIFO) under overload:** the newest requests still have waiting clients.
+- **Circuit breakers** to stop sending traffic to a struggling dependency.
+- **Operational lever:** the ability to shed most traffic fast and ramp back up slowly.
+
+<ConceptWalkthrough title="The loop that keeps going" nodes={[
+  {"id":"spike","label":"Spike","x":20,"y":50},
+  {"id":"queue","label":"Queue","x":50,"y":28},
+  {"id":"retry","label":"Retries","x":80,"y":50},
+]} edges={[
+  {"from":"spike","to":"queue"},
+  {"from":"queue","to":"retry"},
+  {"from":"retry","to":"queue"},
+]} frames={[
+  {"title":"A spike fills the queue","note":"A short burst makes requests wait longer than the client timeout. The trigger is brief and ends.","active":["spike","queue"],"values":{"queue":"long"}},
+  {"title":"Clients retry","note":"Timed-out clients send the request again. Arrivals now include the retries, so the queue is refilled faster than it drains.","active":["queue","retry"],"values":{"retry":"extra"}},
+  {"title":"Wasted work sustains it","note":"The server keeps serving requests whose clients already left. Goodput is near zero and the overload continues without any spike.","active":["queue","retry"],"values":{"queue":"stuck"}},
+]} />
+
+## Try it
+
+The demo simulates a server that handles 100 requests per tick under a steady demand of 80, and one 10-tick spike at 300. Clients time out after 3 ticks and may retry. The server does work on whatever is at the front of the queue. It runs three setups and prints goodput before the spike and long after it. With no retries, the system recovers. With three retries and no protection, goodput falls to **zero** long after the spike and the queue grows beyond 60,000 entries. With the same retries but a cheap check that skips stale requests, it recovers fully.
+
+<CodeRunner language="python" timeoutMs={30000} code={`CAPACITY = 100                                          # requests the server can handle per tick
+TIMEOUT = 3                                             # a client gives up and retries after this many ticks
+
+def simulate(retry_limit, drop_stale, steps=300):
+    queue = []                                          # FIFO of [arrival_tick, client_id]
+    done = set()                                        # clients that already got an answer
+    pending_retries = {}                                # tick -> list of (client_id, tries_used)
+    next_client = 0
+    goodput, queue_len = [], []
+    for t in range(steps):
+        fresh = 300 if 50 <= t < 60 else 80             # steady load is 80 percent of capacity; one short spike
+        for _ in range(fresh):
+            queue.append([t, next_client])
+            pending_retries.setdefault(t + TIMEOUT, []).append((next_client, 0))
+            next_client += 1
+        for client, tries in pending_retries.pop(t, []):
+            if client in done or tries >= retry_limit:
+                continue
+            queue.append([t, client])                    # the client retries: a duplicate request joins the queue
+            pending_retries.setdefault(t + TIMEOUT, []).append((client, tries + 1))
+        budget, good = CAPACITY, 0
+        while queue and budget > 0:
+            arrival, client = queue.pop(0)               # oldest first
+            stale = t - arrival >= TIMEOUT or client in done
+            if stale and drop_stale:
+                continue                                 # cheap check at the front of the queue: skip it for free
+            budget -= 1                                  # the server does the work either way
+            if not stale:
+                done.add(client)
+                good += 1
+        goodput.append(good)
+        queue_len.append(len(queue))
+    return goodput, queue_len
+
+def report(label, retry_limit, drop_stale):
+    goodput, queue_len = simulate(retry_limit, drop_stale)
+    before = sum(goodput[30:50]) / 20
+    after = sum(goodput[200:300]) / 100
+    print(f"{label:38} goodput before {before:5.1f}   long after the spike {after:5.1f}   queue long after {queue_len[-1]:6}")
+    return before, after, queue_len[-1]
+
+print("capacity 100 per tick, steady demand 80, one 10-tick spike of 300 per tick, timeout 3 ticks")
+a = report("no retries, FIFO", 0, False)
+b = report("3 retries, FIFO (no protection)", 3, False)
+c = report("3 retries, skip stale work", 3, True)
+assert a[1] > 70 and b[1] < 20 and b[2] > 1000          # the retry storm keeps the system broken long after the spike
+assert c[1] > 70 and c[2] < 200                         # skipping stale work lets it recover
+print("with retries and no protection, the spike is over but the system stays overloaded: a metastable failure")
+`} />
+
+The model is deliberately simple, one server with a fixed cost per request. Real systems differ, but the shape matches published incidents.
+
+## Trade-offs
+
+<TradeOffs caption="Defences against metastable failure" rows={[
+  { option: "Skip stale work (deadlines)", pros: "Cheap; removes the wasted work directly", cons: "Needs deadlines carried through every hop", chooseWhen: "Any queue where clients time out" },
+  { option: "Retry budgets and backoff", pros: "Stops the retries from multiplying load", cons: "Some failed requests are not retried", chooseWhen: "Clients under your control" },
+  { option: "Load shedding", pros: "Keeps queues short; protects goodput", cons: "Rejects some valid traffic", chooseWhen: "Sudden overload, with a priority scheme" },
+  { option: "Over-provisioning", pros: "Absorbs spikes without a loop", cons: "Costly; delays rather than prevents", chooseWhen: "Spikes are rare and the loop is unlikely" }
+]} />
+
+## Pitfalls
+
+- Measuring throughput instead of goodput. A server can be at 100 percent busy and fully useless.
+- Retrying at every layer, so the load multiplies at each hop.
+- Treating a recovery after the trigger as proof that the system is healthy. Test with a spike, in a safe environment.
+- Auto-scaling that adds capacity slowly, while the loop adds load faster.
+- Caches that empty on restart and cause a thundering herd, a common trigger.
+- No kill switch to cut traffic quickly.
+
+## What would you choose and why?
+
+After a short traffic spike your API stays down for an hour, until an engineer blocks most traffic by hand. How would you tell that it is a metastable failure, what would you change first, and how would you test your fix without causing an outage?
+
+## Quiz
+
+<Quiz id="sd-m10-metastable-failures" tags={["reliability", "retries"]} questions={[
+  { type: "mcq", q: "What defines a metastable failure?", options: ["It persists after the trigger is gone", "It is caused by hardware", "It resolves by itself in seconds"], answer: 0, explain: "A feedback loop sustains the overload without the original trigger." },
+  { type: "mcq", q: "Why does goodput fall while the server is fully busy?", options: ["It spends capacity on requests whose clients already gave up", "Disks are slow", "The network drops packets"], answer: 0, explain: "Stale work produces answers nobody reads." },
+  { type: "mcq", q: "What is the cheapest direct fix for the stale work?", options: ["Drop requests whose deadline has passed when dequeuing them", "Buy bigger servers", "Add more retries"], answer: 0, explain: "It frees the capacity at almost no cost." },
+  { type: "mcq", q: "Which retry policy limits the amplification?", options: ["A retry budget with backoff and jitter", "Retrying immediately forever", "Retrying at every layer"], answer: 0, explain: "It bounds the extra load that failures create." }
+]} />

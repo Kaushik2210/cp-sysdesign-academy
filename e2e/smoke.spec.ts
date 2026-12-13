@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("454");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("457");
   });
 });
 
@@ -1764,6 +1764,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/dynamic-programming-ii/absorbing-markov-chains/", [
       ["One step of lookahead","Solve the system"],
+    ], true],
+    ["/sd/scalability/metastable-failures/", [
+      ["The loop that keeps going","Wasted work sustains it"],
+    ], true],
+    ["/sd/load-balancing/shuffle-sharding/", [
+      ["Small random subsets","Good client still has W3"],
+    ], true],
+    ["/sd/storage/columnar-storage/", [
+      ["Read only what you need","Skip the rest"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
