@@ -1,0 +1,169 @@
+---
+title: "Skip Lists: Randomized Ordered Sets"
+track: cp
+module: heaps-and-ordered-sets
+order: 11
+difficulty: medium
+estMinutes: 35
+prerequisites: ["cp/heaps-and-ordered-sets/randomized-treaps"]
+tags: [skip-list, ordered-set, randomized, data-structure, expected-time]
+type: lesson
+furtherReading:
+  - title: "Pugh, Skip Lists: A Probabilistic Alternative to Balanced Trees"
+    url: https://epaperpress.com/sortsearch/download/skiplist.pdf
+  - title: "Wikipedia: Skip list"
+    url: https://en.wikipedia.org/wiki/Skip_list
+---
+
+## Intuition
+
+A sorted linked list is easy to insert into but slow to search, because you walk every node. A **skip list** adds **express lanes**: a second list that links every second node, a third that links every fourth, and so on. A search rides the top lane as far as it can without overshooting, drops down a lane, and repeats. That takes about log n steps, with no rotations and no rebalancing.
+
+## How it is built
+
+Every node gets a random **height**: it appears in level 1, and with probability one half also in level 2, with probability one quarter in level 3, and so on. Each node stores one forward pointer per level it belongs to. A header node with the maximum height starts every search.
+
+- **Search:** start on the top level at the header. Move forward while the next key is smaller than the target; when it is not, drop one level. At level 1 the next node is the answer or the key is missing.
+- **Insert:** during the search remember, for each level, the last node before the key. Create the new node with a random height and splice it in after those nodes.
+- **Delete:** do the same search and unlink the node on every level it appears.
+
+## Why it is fast
+
+A node reaches level k with probability 2 to the power minus (k - 1), so the expected number of nodes at level k is n over 2 to the (k - 1). The top level has a handful of nodes. On the way down a search takes an **expected constant number of steps per level**, and there are about log n levels, so search, insert and delete cost O(log n) in expectation. The cost is not guaranteed, but the chance of being much worse is tiny.
+
+<ConceptWalkthrough
+  title="Ride the lanes"
+  nodes={[
+    {id: "top", label: "top", x: 20, y: 28},
+    {id: "mid", label: "middle", x: 50, y: 50},
+    {id: "base", label: "base", x: 80, y: 72},
+  ]}
+  frames={[
+    {title: "Start high", note: "Begin on the top lane at the header and move forward while the next key is still smaller than the target. Long jumps skip many nodes.", active: ["top"], values: {top: "jump", mid: "-", base: "-"}},
+    {title: "Drop a lane", note: "When the next key is too big, drop one level and continue from the same node. The lane below has shorter hops.", active: ["top", "mid"], values: {top: "stop", mid: "hop", base: "-"}},
+    {title: "Finish on the base", note: "The base lane links every node. One more step lands on the key or shows it is absent.", active: ["mid", "base"], values: {top: "-", mid: "stop", base: "found"}},
+  ]}
+/>
+
+## Check it
+
+The demo implements a skip list with a model set. It applies 20,000 random inserts, deletes and lookups and asserts every result matches the set and that the final list is sorted. Then it builds lists of 1,000, 8,000 and 30,000 keys and prints the average forward steps for a search.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+MAX_LEVEL = 16
+
+class Node:
+    def __init__(self, key, level):
+        self.key = key
+        self.next = [None] * level                          # one forward pointer per level
+
+class SkipList:
+    def __init__(self, seed):
+        self.rng = random.Random(seed)
+        self.head = Node(None, MAX_LEVEL)
+        self.level = 1
+        self.steps = 0
+
+    def random_level(self):
+        level = 1
+        while level < MAX_LEVEL and self.rng.random() < 0.5:   # each extra level with probability one half
+            level += 1
+        return level
+
+    def find_path(self, key):
+        update = [self.head] * MAX_LEVEL
+        node = self.head
+        for i in range(self.level - 1, -1, -1):
+            while node.next[i] is not None and node.next[i].key < key:
+                node = node.next[i]
+                self.steps += 1
+            update[i] = node                                 # the last node before the key on this level
+        return update
+
+    def contains(self, key):
+        node = self.find_path(key)[0].next[0]
+        return node is not None and node.key == key
+
+    def insert(self, key):
+        update = self.find_path(key)
+        nxt = update[0].next[0]
+        if nxt is not None and nxt.key == key:
+            return False
+        level = self.random_level()
+        self.level = max(self.level, level)
+        node = Node(key, level)
+        for i in range(level):
+            node.next[i] = update[i].next[i]
+            update[i].next[i] = node
+        return True
+
+    def delete(self, key):
+        update = self.find_path(key)
+        node = update[0].next[0]
+        if node is None or node.key != key:
+            return False
+        for i in range(len(node.next)):
+            update[i].next[i] = node.next[i]
+        return True
+
+    def keys(self):
+        out, node = [], self.head.next[0]
+        while node is not None:
+            out.append(node.key)
+            node = node.next[0]
+        return out
+
+rng = random.Random(3)
+sl = SkipList(seed=7)
+model = set()
+for _ in range(20000):
+    key = rng.randint(0, 2000)
+    action = rng.random()
+    if action < 0.5:
+        assert sl.insert(key) == (key not in model)
+        model.add(key)
+    elif action < 0.8:
+        assert sl.delete(key) == (key in model)
+        model.discard(key)
+    else:
+        assert sl.contains(key) == (key in model)
+assert sl.keys() == sorted(model)
+print("20000 random inserts, deletes and lookups match a set; list stays sorted with", len(model), "keys")
+
+for n in (1000, 8000, 30000):
+    s = SkipList(seed=n)
+    keys = rng.sample(range(10 * n), n)
+    for k in keys:
+        s.insert(k)
+    s.steps = 0
+    for k in keys[:1000]:
+        s.contains(k)
+    print(f"n = {n:6}: average forward steps per search {s.steps / 1000:.1f}   (a linked list would need about {n // 2})")
+`} />
+
+The step counts grow like log n, while a plain linked list would need about n over 2.
+
+## Pitfalls
+
+- Using a biased or low-quality random source. Many nodes of equal height destroy the balance.
+- No cap on the height. Cap it at about log2 of the maximum size so memory per node stays small.
+- Forgetting to update the list's current top level after inserting a taller node.
+- Not recording the update path for every level, which breaks splicing.
+- Duplicate keys: decide whether to reject them or store counts, and stay consistent.
+- In contests, a balanced tree or a sorted structure from the standard library is usually faster to write; use a skip list when you need its simple range scans or lock-friendly updates.
+
+## Practice
+
+1. Add rank queries by storing the span length of each forward pointer, and find the k-th smallest.
+2. Implement range iteration from a key by walking the base lane.
+3. Estimate the expected number of pointers per node.
+
+## Quiz
+
+<Quiz id="cp-m16-skip-lists" tags={["skip-list", "ordered-set"]} questions={[
+  {type: "mcq", q: "What is the expected cost of a skip list search?", options: ["O(log n)", "O(n)", "O(1)"], answer: 0, explain: "About log n levels with an expected constant number of steps per level."},
+  {type: "mcq", q: "How is a node's height chosen?", options: ["By coin flips: each extra level with probability one half", "By its key", "By the current size"], answer: 0, explain: "That gives a geometric distribution of heights."},
+  {type: "predict", q: "In a list of 1024 nodes, about how many are expected on level 4?", options: ["64", "128", "512"], answer: 1, explain: "Level 4 needs three successful coin flips, so 1024 divided by 2 cubed is 128."},
+  {type: "mcq", q: "What must an insertion remember during its search?", options: ["The last node before the key on each level", "Only the final node", "The list length"], answer: 0, explain: "Those nodes' pointers are updated to splice in the new node."}
+]} />
