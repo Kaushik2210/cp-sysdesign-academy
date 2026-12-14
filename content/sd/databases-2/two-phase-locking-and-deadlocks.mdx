@@ -1,0 +1,224 @@
+---
+title: "Two-Phase Locking and Deadlock Detection"
+track: sd
+module: databases-2
+order: 11
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/databases-2/mvcc-and-snapshot-isolation"]
+tags: [two-phase-locking, serializability, deadlock, wait-for-graph, locking, transactions]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Two-phase locking"
+    url: https://en.wikipedia.org/wiki/Two-phase_locking
+  - title: "Wikipedia: Deadlock"
+    url: https://en.wikipedia.org/wiki/Deadlock
+---
+
+## Intuition
+
+MVCC lets readers avoid blocking writers by keeping old versions. The older and simpler way to get **serializable** transactions is **locking**. A transaction takes a **shared lock** to read an item and an **exclusive lock** to write it. Many readers can share, but a writer needs the item to itself.
+
+Locking only gives correct results if you follow one more rule. **Two-phase locking (2PL)** says every transaction has a **growing phase**, where it only acquires locks, followed by a **shrinking phase**, where it only releases them. Once a transaction releases any lock, it may never acquire another. Any schedule produced under 2PL is equivalent to some **serial order**, so the transactions behave as if they ran one at a time.
+
+Most databases use **strict 2PL**: hold every exclusive lock until the transaction **commits or aborts**. This also stops other transactions reading uncommitted data and makes rollback simple.
+
+## Why releasing early breaks it
+
+If a transaction lets go of a lock right after using the item, another transaction can slip in between its operations. Each transaction looks fine alone, but the combined result can match **no serial order at all**. The two phases are what rules this out.
+
+## Deadlock
+
+Locks introduce a new problem. Transaction A holds item x and waits for y while B holds y and waits for x. Neither can proceed: a **deadlock**. Systems handle it in one of three ways:
+
+- **Detection:** keep a **wait-for graph** (an edge from each waiting transaction to the one it waits for). A **cycle** is a deadlock. Pick a **victim**, usually the youngest or cheapest, **abort** it, roll back its changes and let it retry.
+- **Prevention:** order lock acquisition globally, or use schemes such as wait-die and wound-wait that compare transaction ages.
+- **Timeouts:** abort anything that waits too long. Simple, but it also aborts transactions that were only slow.
+
+Lock **upgrades** are a classic source: two transactions each hold a shared lock on x and both want to upgrade to exclusive.
+
+<ConceptWalkthrough title="Grow, hold, release" nodes={[
+  {"id":"grow","label":"Grow","x":20,"y":50},
+  {"id":"hold","label":"Hold","x":50,"y":28},
+  {"id":"free","label":"Release","x":80,"y":50},
+]} edges={[
+  {"from":"grow","to":"hold"},
+  {"from":"hold","to":"free"},
+]} frames={[
+  {"title":"Growing phase","note":"The transaction takes shared locks to read and exclusive locks to write. It never releases anything yet.","active":["grow"],"values":{"grow":"lock"}},
+  {"title":"Hold to the end","note":"Strict 2PL keeps every lock until commit, so nobody sees or overwrites its uncommitted work.","active":["hold"],"values":{"hold":"commit"}},
+  {"title":"Release everything","note":"At commit or abort all locks drop at once. If it waited in a cycle, the detector aborted it first and it restarts.","active":["free"],"values":{"free":"drop"}},
+]} />
+
+## Try it
+
+The demo runs **3,000 random workloads** of 2 to 4 transactions over 2 or 3 items. Each step reads one item and writes another, and the final state is compared with the result of **every serial order**. With **no locking**, **1,844** workloads ended in a state that matches no serial order. With locks released **right after use** (not two-phase), **1,818** did. With **strict 2PL**, **none** did. Deadlock detection used a wait-for graph and aborted the youngest transaction: **8,216 deadlocks** occurred across **1,807** workloads, and every workload still finished with a serializable result.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import random
+
+def run_serial(steps, t, st):
+    for src, dst in steps:
+        st[dst] = st[src] * 2 + t + 1
+
+def serial_results(txns, init):
+    out = set()
+    for perm in itertools.permutations(range(len(txns))):
+        st = dict(init)
+        for t in perm:
+            run_serial(txns[t], t, st)
+        out.add(tuple(sorted(st.items())))
+    return out
+
+def run_no_locks(txns, init, rng):
+    st = dict(init)
+    n = len(txns)
+    pc = [0] * n
+    tmp = [0] * n
+    while any(pc[t] < 2 * len(txns[t]) for t in range(n)):
+        t = rng.choice([x for x in range(n) if pc[x] < 2 * len(txns[x])])
+        src, dst = txns[t][pc[t] // 2]
+        if pc[t] % 2 == 0:
+            tmp[t] = st[src]
+        else:
+            st[dst] = tmp[t] * 2 + t + 1
+        pc[t] += 1
+    return tuple(sorted(st.items()))
+
+def run_locking(txns, init, rng, strict=True):
+    st = dict(init)
+    n = len(txns)
+    pc = [0] * n
+    tmp = [0] * n
+    locks = {}                                  # item -> {txn: "S" or "X"}
+    undo = [[] for _ in range(n)]
+    stats = {"deadlocks": 0, "aborts": 0}
+
+    def need(t):
+        src, dst = txns[t][pc[t] // 2]
+        return (src, "S") if pc[t] % 2 == 0 else (dst, "X")
+
+    def blockers(t):
+        item, mode = need(t)
+        others = {h: m for h, m in locks.get(item, {}).items() if h != t}
+        if mode == "S":
+            return [h for h, m in others.items() if m == "X"]
+        return list(others)
+
+    def release(t):
+        for item in list(locks):
+            locks[item].pop(t, None)
+            if not locks[item]:
+                del locks[item]
+
+    def find_cycle():
+        waiting = {t: blockers(t) for t in range(n) if pc[t] < 2 * len(txns[t])}
+        waiting = {t: b for t, b in waiting.items() if b}
+        for start in waiting:
+            seen, node = [], start
+            while node in waiting and node not in seen:
+                seen.append(node)
+                node = waiting[node][0]
+            if node in seen:
+                return seen[seen.index(node):]
+        return None
+
+    for _ in range(100000):
+        live = [t for t in range(n) if pc[t] < 2 * len(txns[t])]
+        if not live:
+            break
+        t = rng.choice(live)
+        if blockers(t):
+            cycle = find_cycle()
+            if cycle:
+                victim = max(cycle)             # abort the youngest transaction
+                stats["deadlocks"] += 1
+                stats["aborts"] += 1
+                for item, old in reversed(undo[victim]):
+                    st[item] = old
+                undo[victim] = []
+                release(victim)
+                pc[victim] = 0
+            continue
+        item, mode = need(t)
+        holders = locks.setdefault(item, {})
+        holders[t] = "X" if (mode == "X" or holders.get(t) == "X") else "S"
+        src, dst = txns[t][pc[t] // 2]
+        if pc[t] % 2 == 0:
+            tmp[t] = st[src]
+        else:
+            undo[t].append((dst, st[dst]))
+            st[dst] = tmp[t] * 2 + t + 1
+        if not strict:
+            # not two-phase: let go of the lock right after using it
+            if holders.get(t) == "S" or pc[t] % 2 == 1:
+                holders.pop(t, None)
+                if not holders:
+                    del locks[item]
+        pc[t] += 1
+        if pc[t] == 2 * len(txns[t]):
+            release(t)
+    else:
+        raise AssertionError("ran out of steps: unresolved deadlock")
+    return tuple(sorted(st.items())), stats
+
+rng = random.Random(4)
+workloads = 3000
+bad_nolock = bad_early = bad_2pl = 0
+dead = aborted = with_deadlock = 0
+for w in range(workloads):
+    items = ["a", "b", "c"][: rng.randint(2, 3)]
+    init = {i: rng.randint(1, 5) for i in items}
+    txns = [[(rng.choice(items), rng.choice(items)) for _ in range(rng.randint(1, 3))] for _ in range(rng.randint(2, 4))]
+    ok = serial_results(txns, init)
+    if run_no_locks(txns, init, rng) not in ok:
+        bad_nolock += 1
+    res, _ = run_locking(txns, init, rng, strict=False)
+    if res not in ok:
+        bad_early += 1
+    res, stats = run_locking(txns, init, rng, strict=True)
+    if res not in ok:
+        bad_2pl += 1
+    dead += stats["deadlocks"]
+    aborted += stats["aborts"]
+    with_deadlock += stats["deadlocks"] > 0
+print("workloads:", workloads, "(2 to 4 transactions on 2 to 3 items, final state compared with every serial order)")
+print("no locking: final state matched NO serial order in", bad_nolock, "workloads")
+print("locks released right after use (not two-phase):", bad_early, "workloads not serializable")
+print("strict two-phase locking:", bad_2pl, "workloads not serializable")
+print("deadlocks found and broken by aborting the youngest:", dead, "in", with_deadlock, "workloads; every workload still finished")
+assert bad_2pl == 0 and bad_nolock > 0 and bad_early > 0 and dead > 0
+`} />
+
+The workloads are tiny and heavily contended, so the deadlock count is far higher than a real system would see. The point is correctness, not rates.
+
+## Trade-offs
+
+<TradeOffs caption="Ways to get serializable transactions" rows={[
+  { option: "Strict two-phase locking", pros: "Simple to reason about; serializable; easy rollback", cons: "Readers block writers; deadlocks; lock waits hurt throughput", chooseWhen: "Write-heavy, contended data where conflicts are common" },
+  { option: "MVCC with snapshot isolation", pros: "Readers never block; high read throughput", cons: "Allows write skew unless made serializable", chooseWhen: "Read-heavy workloads that can accept snapshot semantics" },
+  { option: "Optimistic concurrency control", pros: "No lock waiting; good when conflicts are rare", cons: "Aborts and wasted work under contention", chooseWhen: "Low conflict rates" },
+  { option: "Serial execution per partition", pros: "No locks at all; very fast for short transactions", cons: "Cross-partition transactions are hard; long transactions stall a partition", chooseWhen: "Short, partition-local transactions" }
+]} />
+
+## Pitfalls
+
+- Releasing locks before commit and assuming the result is still serializable.
+- Taking locks in different orders in different code paths, which produces deadlocks.
+- Lock upgrades: read then write the same row without taking the exclusive lock first.
+- Holding locks across a network call or user interaction.
+- Treating a deadlock abort as an error instead of retrying the transaction.
+- Locking too coarsely, such as whole tables, when row locks would do.
+
+## What would you choose and why?
+
+An inventory service updates stock for many products in one order and sees frequent deadlocks during sales. Would you change the lock order, shorten the transactions, switch isolation level or add retries, and how would you tell which fix worked?
+
+## Quiz
+
+<Quiz id="sd-m11-two-phase-locking" tags={["transactions", "locking"]} questions={[
+  { type: "mcq", q: "What does two-phase locking require?", options: ["No lock is acquired after the first one is released", "Only exclusive locks", "Locks are released after every operation"], answer: 0, explain: "A growing phase followed by a shrinking phase." },
+  { type: "mcq", q: "What does strict 2PL add?", options: ["Exclusive locks are held until commit or abort", "No locks at all", "Reads never wait"], answer: 0, explain: "It prevents reading uncommitted data and eases rollback." },
+  { type: "mcq", q: "How does a wait-for graph show a deadlock?", options: ["It contains a cycle", "It has no edges", "It has one node"], answer: 0, explain: "Each transaction in the cycle waits for the next." },
+  { type: "mcq", q: "What is a common way to resolve a detected deadlock?", options: ["Abort one transaction in the cycle and retry it", "Wait forever", "Delete the data"], answer: 0, explain: "Rolling back the victim frees its locks." }
+]} />

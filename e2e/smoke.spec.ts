@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("478");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("481");
   });
 });
 
@@ -1836,6 +1836,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/dynamic-programming/chromatic-number-subset-dp/", [
       ["Cover with independent sets","Take the minimum"],
+    ], true],
+    ["/sd/databases-2/two-phase-locking-and-deadlocks/", [
+      ["Grow, hold, release","Release everything"],
+    ], true],
+    ["/sd/scalability/cuckoo-filters/", [
+      ["Kick to the other bucket","The victim moves"],
+    ], true],
+    ["/sd/consensus-and-coordination/raft-log-compaction-and-snapshots/", [
+      ["State instead of history","Snapshot plus tail"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

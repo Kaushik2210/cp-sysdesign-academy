@@ -1,0 +1,162 @@
+---
+title: "Raft Log Compaction and Snapshots"
+track: sd
+module: consensus-and-coordination
+order: 6
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/consensus-and-coordination/raft-log-replication-and-safety"]
+tags: [raft, snapshots, log-compaction, install-snapshot, state-machine, recovery]
+type: lesson
+furtherReading:
+  - title: "Ongaro and Ousterhout, In Search of an Understandable Consensus Algorithm (Raft)"
+    url: https://raft.github.io/raft.pdf
+---
+
+## Intuition
+
+A replicated state machine appends every command to a **log**. Left alone, the log grows forever: restarting a node means **replaying the whole history**, and a new node must receive all of it. But most of the log is **redundant**. If a key was set a thousand times, only the latest value matters.
+
+A **snapshot** captures the **state** produced by applying the log up to some index, along with that index (and the term of the last entry). Everything **before** that index can be thrown away. The node keeps the snapshot plus the short log **after** it.
+
+## How it works
+
+1. **Each node snapshots on its own**, usually when its log passes a size threshold. No coordination is needed, because snapshotted entries are already **committed and applied**, so they can never change.
+2. After saving the snapshot, the node **discards the log up to the snapshot index**.
+3. **Restart:** load the snapshot, then replay the remaining log entries.
+4. **A slow or new follower:** if the leader has already discarded the entries the follower needs, it cannot send them. It sends **InstallSnapshot** instead: the whole snapshot, after which the follower continues with normal log entries from the next index.
+
+## Details that matter
+
+- **Never snapshot beyond what is applied**, and never beyond what is committed. Otherwise you could throw away entries that may still be rolled back.
+- **Keep a short tail** of recent entries so slightly lagging followers can catch up without a full snapshot.
+- **Taking a snapshot must not stall the node.** Copy-on-write structures or forking the process let the state machine keep serving while it is written.
+- **Snapshot size** depends on the **state**, not on the history. A key-value store with 50 keys has a tiny snapshot however many writes it has seen.
+- Membership configuration must be part of the snapshot, or a restarted node will forget who is in the cluster.
+
+<ConceptWalkthrough title="State instead of history" nodes={[
+  {"id":"log","label":"Long log","x":20,"y":50},
+  {"id":"snap","label":"Snapshot","x":50,"y":28},
+  {"id":"tail","label":"Tail","x":80,"y":50},
+]} edges={[
+  {"from":"log","to":"snap"},
+  {"from":"snap","to":"tail"},
+]} frames={[
+  {"title":"The log keeps growing","note":"Every command is appended and applied to the state machine. Old entries are mostly overwritten history.","active":["log"],"values":{"log":"20000"}},
+  {"title":"Save the state","note":"At an applied, committed index the node writes the state and that index, then drops the entries before it.","active":["log","snap"],"values":{"snap":"index"}},
+  {"title":"Snapshot plus tail","note":"Recovery loads the snapshot and replays only the short tail. A far-behind follower receives the snapshot instead.","active":["snap","tail"],"values":{"tail":"short"}},
+]} />
+
+## Try it
+
+The demo applies **20,000** set and delete commands to a 50-key store and snapshots every 200 entries. The leader log **never held more than 200 entries**, its state equals a replay of the **full history**, and at the end it kept **50** log entries plus a snapshot of **43 keys** covering 19,950 entries. A follower that had been down from the start was caught up with **93 items** (the snapshot plus the tail) instead of **20,000** log entries, and ended in the identical state. Across **300 random crash points**, loading the last snapshot and replaying the tail always reproduced the state from the full history.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def apply(state, cmd):
+    op, k, v = cmd
+    if op == "set":
+        state[k] = v
+    else:
+        state.pop(k, None)
+
+def replay(entries, base=None):
+    st = dict(base or {})
+    for e in entries:
+        apply(st, e)
+    return st
+
+class Node:
+    def __init__(self):
+        self.snap_state, self.snap_index = {}, 0            # state after applying entries 1..snap_index
+        self.log = []                                       # entries snap_index+1 ..
+        self.max_log = 0
+    def last_index(self):
+        return self.snap_index + len(self.log)
+    def append(self, cmd):
+        self.log.append(cmd)
+        self.max_log = max(self.max_log, len(self.log))
+    def state(self):
+        return replay(self.log, self.snap_state)
+    def snapshot(self, upto):
+        assert self.snap_index < upto <= self.last_index()
+        k = upto - self.snap_index
+        self.snap_state = replay(self.log[:k], self.snap_state)
+        self.log = self.log[k:]
+        self.snap_index = upto
+    def install(self, snap_state, snap_index):
+        self.snap_state, self.snap_index, self.log = dict(snap_state), snap_index, []
+
+rng = random.Random(6)
+keys = ["k%d" % i for i in range(50)]
+history = []
+leader = Node()
+every = 200
+for step in range(20000):
+    cmd = ("set", rng.choice(keys), rng.randint(0, 99)) if rng.random() < 0.85 else ("del", rng.choice(keys), 0)
+    history.append(cmd)
+    leader.append(cmd)
+    if len(leader.log) >= every:
+        leader.snapshot(leader.last_index() - every // 4)   # keep a short tail for slightly lagging followers
+assert leader.state() == replay(history)
+print("20,000 commands; leader log never held more than", leader.max_log, "entries (snapshot every", every, "); state equals full-history replay")
+print("log entries retained now:", len(leader.log), "; snapshot covers", leader.snap_index, "entries and holds", len(leader.snap_state), "keys")
+assert leader.max_log <= every
+
+# a follower that was down since the beginning cannot be fed entries the leader threw away
+follower = Node()
+need_from = follower.last_index() + 1
+if need_from <= leader.snap_index:
+    follower.install(leader.snap_state, leader.snap_index)
+    for e in leader.log:
+        follower.append(e)
+sent_snapshot = len(leader.snap_state) + len(leader.log)
+sent_full_log = len(history)
+assert follower.state() == replay(history)
+print("lagging follower caught up by InstallSnapshot plus tail: sent", sent_snapshot, "items instead of", sent_full_log, "log entries; states identical")
+
+# crash anywhere: recover from the last snapshot plus the log, compare with the full history
+for trial in range(300):
+    n = rng.randint(1, 3000)
+    node = Node()
+    cut = 0
+    for e in history[:n]:
+        node.append(e)
+        if len(node.log) >= rng.randint(20, 150):
+            node.snapshot(node.last_index() - rng.randint(0, 10) if node.last_index() - node.snap_index > 10 else node.last_index())
+    assert node.state() == replay(history[:n])
+print("300 random crash points: snapshot plus log tail always reproduces the state from the full history")
+`} />
+
+This models the data flow only. A real implementation also records the term of the last included entry, writes the snapshot to disk atomically, and sends large snapshots in chunks.
+
+## Trade-offs
+
+<TradeOffs caption="Keeping the log bounded" rows={[
+  { option: "Never compact", pros: "Simplest; full audit history", cons: "Unbounded disk; slow restarts; huge catch-up", chooseWhen: "Short-lived or tiny clusters" },
+  { option: "Periodic snapshots", pros: "Bounded log; fast restart; cheap catch-up when state is small", cons: "Snapshot cost and complexity; large state means large transfers", chooseWhen: "Most replicated state machines" },
+  { option: "Leader-driven snapshots", pros: "Followers do not each do the work", cons: "More traffic; leader load; a design that departs from Raft's", chooseWhen: "Large state where followers are weak" },
+  { option: "Log compaction by key", pros: "Keeps the latest value per key without a full state image", cons: "Only fits key-value shaped logs; ordering semantics change", chooseWhen: "Changelog topics and key-based logs" }
+]} />
+
+## Pitfalls
+
+- Snapshotting past the commit or apply index.
+- Discarding the log before the snapshot is safely on disk.
+- Forgetting the cluster membership in the snapshot.
+- Blocking the state machine during a long snapshot.
+- Sending snapshots too often to a follower that keeps falling behind, which can overload the leader.
+- Treating the snapshot as a backup. It lives on the same machine and may be taken at a different point on each node.
+
+## What would you choose and why?
+
+Your replicated configuration store has 2 GB of state and a write rate of 500 per second. How often would you snapshot, how large a tail would you keep, and how would you stop a slow follower from making the leader send 2 GB over and over?
+
+## Quiz
+
+<Quiz id="sd-m06-raft-snapshots" tags={["raft", "snapshots"]} questions={[
+  { type: "mcq", q: "What does a snapshot replace?", options: ["The log entries up to its index", "The whole cluster", "Future writes"], answer: 0, explain: "The state already reflects those entries." },
+  { type: "mcq", q: "When does a leader send InstallSnapshot?", options: ["When a follower needs entries the leader has already discarded", "On every write", "Only at startup"], answer: 0, explain: "The needed log entries no longer exist." },
+  { type: "mcq", q: "Up to which index may a node snapshot?", options: ["Only applied, committed entries", "Any index in the log", "Beyond the last entry"], answer: 0, explain: "Uncommitted entries could still change." },
+  { type: "mcq", q: "What determines snapshot size?", options: ["The size of the state, not the length of the history", "The number of commands ever run", "The number of followers"], answer: 0, explain: "A small key set gives a small snapshot." }
+]} />

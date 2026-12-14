@@ -1,0 +1,206 @@
+---
+title: "Cuckoo Filters: Approximate Membership With Deletion"
+track: sd
+module: scalability
+order: 11
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/scalability/probabilistic-data-structures"]
+tags: [cuckoo-filter, cuckoo-hashing, approximate-membership, fingerprints, deletion, bloom-filter]
+type: lesson
+furtherReading:
+  - title: "Fan et al., Cuckoo Filter: Practically Better Than Bloom"
+    url: https://www.cs.cmu.edu/~dga/papers/cuckoo-conext2014.pdf
+  - title: "Wikipedia: Cuckoo filter"
+    url: https://en.wikipedia.org/wiki/Cuckoo_filter
+---
+
+## Intuition
+
+A **Bloom filter** answers "is this key in the set?" with no false negatives and a tunable chance of false positives, but it **cannot delete** a key, because the bits are shared. A **cuckoo filter** keeps the same promise and adds **deletion**. Instead of setting bits, it stores a short **fingerprint** of each key in a small hash table.
+
+Each key has **two candidate buckets**, and each bucket holds a few fingerprints (typically 4). To insert, put the fingerprint in either bucket if there is room. If both are full, **kick out** a resident fingerprint to its **other** bucket, and repeat. That is cuckoo hashing, with fingerprints in place of keys.
+
+## The trick that makes it work
+
+When a fingerprint is evicted, you do not have the original key, so you cannot recompute its other bucket from it. **Partial-key cuckoo hashing** solves this. The two buckets are **i1 = hash(key)** and **i2 = i1 XOR hash(fingerprint)**. Because XOR undoes itself, from either bucket and the fingerprint you can compute the other. The filter never needs the key again.
+
+## Operations
+
+- **Lookup:** compute the fingerprint and two buckets, answer yes if the fingerprint is in either. At most two bucket reads.
+- **Insert:** place it, or kick residents up to a limit (say 500). If the limit is hit, the filter is **full**.
+- **Delete:** remove one copy of the fingerprint from either bucket. This is only safe for keys that **were really inserted**. Deleting a key that is not present can remove another key's matching fingerprint and create a false negative.
+
+## Accuracy and space
+
+With f-bit fingerprints and buckets of size b, a lookup compares against about 2b stored fingerprints, so the false positive rate is roughly **2b times load over 2 to the f**. The filter can run at around **95 percent load** with b = 4. Longer fingerprints lower the false positive rate and cost more bits per key.
+
+<ConceptWalkthrough title="Kick to the other bucket" nodes={[
+  {"id":"key","label":"Key","x":20,"y":50},
+  {"id":"b1","label":"Bucket 1","x":50,"y":28},
+  {"id":"b2","label":"Bucket 2","x":50,"y":72},
+]} edges={[
+  {"from":"key","to":"b1"},
+  {"from":"key","to":"b2"},
+  {"from":"b1","to":"b2"},
+]} frames={[
+  {"title":"Two candidate buckets","note":"A key hashes to a bucket and, through its fingerprint, to a second one. A short fingerprint is all that is stored.","active":["key","b1","b2"],"values":{"key":"fp"}},
+  {"title":"Both are full","note":"The new fingerprint evicts a resident one from a bucket and takes its place.","active":["b1"],"values":{"b1":"evict"}},
+  {"title":"The victim moves","note":"The evicted fingerprint goes to its other bucket, found by XOR with its own hash, with no need for the original key.","active":["b1","b2"],"values":{"b2":"moved"}},
+]} />
+
+## Try it
+
+The demo builds a filter of **8,192 slots** with 8-bit fingerprints and buckets of 4. The first failed insert happened at a load of **97.3 percent**, and all **7,971** inserted keys were still found afterwards. The measured false positive rate was **2.88 percent**, close to the **3.0 percent** the formula predicts. A Bloom filter with the **same 65,536 bits** reached **2.06 percent**, so at this size the Bloom filter is the **more accurate** one. The cuckoo filter's advantage is **deletion**: after removing half the keys, **48 of 3,985** deleted keys still answered yes, about the false positive rate, while every remaining key was present. The demo also shows a classic bug: a failed insert that does not **undo its evictions** silently **destroys an earlier key**, which turns into a false negative.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import math
+
+def h(data, salt):
+    d = hashlib.blake2b(data.encode(), digest_size=8, salt=salt).digest()
+    return int.from_bytes(d, "big")
+
+class CuckooFilter:
+    def __init__(self, buckets, bsize=4, fbits=8, max_kicks=500, rollback=True):
+        assert buckets & (buckets - 1) == 0
+        self.m, self.b, self.fbits, self.max_kicks = buckets, bsize, fbits, max_kicks
+        self.table = [[] for _ in range(buckets)]
+        self.count = 0
+        self.seed = 1
+        self.rollback = rollback
+    def _fp(self, x):
+        return h(x, b"fp") % ((1 << self.fbits) - 1) + 1          # never zero
+    def _i1(self, x):
+        return h(x, b"ix") % self.m
+    def _alt(self, i, fp):
+        return (i ^ h(str(fp), b"al")) % self.m                   # xor keeps the mapping an involution
+    def insert(self, x):
+        fp, i1 = self._fp(x), self._i1(x)
+        i2 = self._alt(i1, fp)
+        for i in (i1, i2):
+            if len(self.table[i]) < self.b:
+                self.table[i].append(fp)
+                self.count += 1
+                return True
+        i = i1 if self.seed % 2 else i2
+        path = []
+        for _ in range(self.max_kicks):
+            self.seed = (self.seed * 1103515245 + 12345) & 0x7FFFFFFF
+            slot = (self.seed >> 8) % self.b
+            path.append((i, slot))
+            fp, self.table[i][slot] = self.table[i][slot], fp      # evict a resident fingerprint
+            i = self._alt(i, fp)
+            if len(self.table[i]) < self.b:
+                self.table[i].append(fp)
+                self.count += 1
+                return True
+        if self.rollback:
+            # undo every swap in reverse order so the evicted fingerprint is not lost
+            for bi, slot in reversed(path):
+                fp, self.table[bi][slot] = self.table[bi][slot], fp
+        return False
+    def contains(self, x):
+        fp, i1 = self._fp(x), self._i1(x)
+        return fp in self.table[i1] or fp in self.table[self._alt(i1, fp)]
+    def delete(self, x):
+        fp, i1 = self._fp(x), self._i1(x)
+        for i in (i1, self._alt(i1, fp)):
+            if fp in self.table[i]:
+                self.table[i].remove(fp)
+                self.count -= 1
+                return True
+        return False
+
+class Bloom:
+    def __init__(self, bits, k):
+        self.bits, self.k, self.arr = bits, k, bytearray(bits)
+    def add(self, x):
+        for j in range(self.k):
+            self.arr[h(x, b"b%d" % j) % self.bits] = 1
+    def contains(self, x):
+        return all(self.arr[h(x, b"b%d" % j) % self.bits] for j in range(self.k))
+
+naive = CuckooFilter(1 << 11, rollback=False)
+naive_keys = []
+j = 0
+while True:
+    if not naive.insert("member-%d" % j):
+        break
+    naive_keys.append("member-%d" % j)
+    j += 1
+lost = sum(not naive.contains(k) for k in naive_keys)
+print("without rollback, the first failed insert silently destroyed", lost, "earlier key(s): a false negative")
+assert lost >= 1
+
+f = CuckooFilter(1 << 11)
+slots = f.m * f.b
+members = []
+i = 0
+while True:
+    key = "member-%d" % i
+    if not f.insert(key):
+        break
+    members.append(key)
+    i += 1
+load = f.count / slots
+print("cuckoo filter, 8-bit fingerprints, bucket size 4,", slots, "slots: first failed insert at load factor", round(load, 3))
+assert load > 0.9
+assert all(f.contains(k) for k in members)
+print("no false negatives among", len(members), "inserted keys")
+
+trials = 40000
+fp_hits = sum(f.contains("other-%d" % j) for j in range(trials))
+measured = fp_hits / trials
+expected = 1 - (1 - 1 / 255) ** (2 * f.b * load)
+print("false positive rate measured", round(measured, 4), "; formula about", round(expected, 4))
+assert abs(measured - expected) < 0.35 * expected
+
+bits = slots * 8                                              # same memory as the cuckoo filter
+k = max(1, round(bits / len(members) * math.log(2)))
+bl = Bloom(bits, k)
+for key in members:
+    bl.add(key)
+assert all(bl.contains(key) for key in members)
+bl_rate = sum(bl.contains("other-%d" % j) for j in range(trials)) / trials
+print("a Bloom filter with the same", bits, "bits and k =", k, "has false positive rate", round(bl_rate, 4), "(better here; the cuckoo filter's edge is deletion, not accuracy)")
+
+removed = members[: len(members) // 2]
+assert all(f.delete(key) for key in removed)
+still = sum(f.contains(key) for key in removed)
+kept = all(f.contains(key) for key in members[len(members) // 2:])
+print("after deleting half of the keys:", still, "of", len(removed), "deleted keys still answer yes (about the false positive rate); remaining keys all present:", kept)
+assert kept and still / len(removed) < 3 * expected
+`} />
+
+The numbers come from one run with a simple hash function; real implementations tune fingerprint size, bucket size and hashing.
+
+## Trade-offs
+
+<TradeOffs caption="Approximate membership structures" rows={[
+  { option: "Bloom filter", pros: "Very simple; no insert failures; accurate for its size", cons: "No deletion; several memory accesses per lookup", chooseWhen: "Insert-only sets" },
+  { option: "Counting Bloom filter", pros: "Supports deletion", cons: "About four times the memory", chooseWhen: "Deletion needed and memory is plentiful" },
+  { option: "Cuckoo filter", pros: "Supports deletion; at most two bucket reads; good at low false positive targets", cons: "Insert can fail near full; deleting absent keys is unsafe", chooseWhen: "Sets that change over time with deletions" },
+  { option: "Exact hash set", pros: "No false positives", cons: "Stores full keys; much larger", chooseWhen: "Small sets or when errors are unacceptable" }
+]} />
+
+## Pitfalls
+
+- Failing an insert without undoing the evictions, which loses a key.
+- Deleting a key that was never inserted.
+- Inserting the same key many times. Duplicates fill both buckets, so cap the copies.
+- Letting the load factor reach the limit and then treating insert failure as a surprise. Resize or rebuild before that.
+- Using a number of buckets that is not a power of two, which breaks the XOR trick.
+- Assuming a yes answer means present. It only means probably present.
+
+## What would you choose and why?
+
+A crawler needs to remember which URLs it has fetched, expires old entries after 30 days, and can tolerate a small share of wrongly skipped pages. Would you use a Bloom filter, a cuckoo filter or a full store, and how would expiry change your choice?
+
+## Quiz
+
+<Quiz id="sd-m11-cuckoo-filter" tags={["probabilistic", "membership"]} questions={[
+  { type: "mcq", q: "What does a cuckoo filter store for each key?", options: ["A short fingerprint", "The full key", "A counter"], answer: 0, explain: "Fingerprints keep the table small." },
+  { type: "mcq", q: "How is the second bucket found for an evicted fingerprint?", options: ["XOR of the first bucket with the hash of the fingerprint", "By looking up the original key", "At random"], answer: 0, explain: "XOR is its own inverse, so either bucket gives the other." },
+  { type: "mcq", q: "What capability does it add over a Bloom filter?", options: ["Deleting keys", "Zero false positives", "Unlimited inserts"], answer: 0, explain: "Fingerprints can be removed." },
+  { type: "mcq", q: "What happens if a failed insert does not undo its evictions?", options: ["An earlier key can be lost, causing a false negative", "Nothing", "The filter gets faster"], answer: 0, explain: "The last evicted fingerprint is dropped." }
+]} />
