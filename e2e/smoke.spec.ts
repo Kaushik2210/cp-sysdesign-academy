@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("469");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("472");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 243 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 246 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1809,6 +1809,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/security/tokenization-and-pii/", [
       ["Replace the value","Detokenize rarely"],
+    ], true],
+    ["/cp/number-theory-ii/carmichael-numbers/", [
+      ["Korselt check","Each p-1 divides n-1"],
+    ], true],
+    ["/cp/math-basics/wilsons-theorem-and-near-p-factorials/", [
+      ["Pair with inverses","Self-inverse ones remain"],
+    ], true],
+    ["/cp/greedy/simulated-annealing-and-local-search/", [
+      ["Cool and accept","Lower the temperature"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

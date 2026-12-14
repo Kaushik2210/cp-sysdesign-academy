@@ -1,0 +1,183 @@
+---
+title: "Simulated Annealing and Local Search"
+track: cp
+module: greedy
+order: 10
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/greedy/proofs-and-when-greedy-fails"]
+tags: [simulated-annealing, local-search, two-opt, heuristics, tsp, randomized]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Simulated annealing"
+    url: https://en.wikipedia.org/wiki/Simulated_annealing
+  - title: "Wikipedia: 2-opt"
+    url: https://en.wikipedia.org/wiki/2-opt
+---
+
+## Intuition
+
+Some problems have no known fast exact algorithm, and the contest still wants a **good** answer: heuristic and optimisation rounds score by quality. **Local search** starts from any solution and keeps making small changes that improve it. It stops at a **local optimum**, a solution that no small change improves, which may be far from the best.
+
+**Simulated annealing** escapes local optima by sometimes accepting a **worse** move. The chance of doing so is controlled by a **temperature** T. At high T it wanders freely. As T falls toward zero it behaves like pure local search and settles. The name comes from slowly cooling metal.
+
+## The algorithm
+
+1. Start from a valid solution and a high temperature.
+2. Propose a **random small change** (a neighbour).
+3. Let delta be the new cost minus the old cost. If delta is negative, **accept**. Otherwise accept with probability **e to the power minus delta over T**.
+4. Lower T gradually. Remember the **best** solution seen.
+5. Stop at a time or iteration limit.
+
+The ingredients you design are the **neighbour move**, the **cost function** (cheap to update), and the **cooling schedule**. For a tour through points, a standard move is **2-opt**: reverse a segment of the tour.
+
+## When to use it
+
+- Heuristic and marathon-style contest problems, where a score rewards a good, not necessarily perfect, answer.
+- NP-hard problems with small constraints where an exact method is too slow but a near-optimal answer is fine.
+- Not for problems demanding an exact answer or a proof. It gives **no guarantee**, and the result is random.
+
+## Practical tips
+
+- Make the cost change **incremental**: compute only the difference a move causes, not the full cost.
+- Use a fixed **time budget** and a temperature that falls with elapsed time.
+- Seed the search with a decent greedy solution if one exists.
+- Run many restarts when there is time left, and keep the best.
+
+<ConceptWalkthrough
+  title="Cool and accept"
+  nodes={[
+    {id: "sol", label: "tour", x: 20, y: 50},
+    {id: "move", label: "move", x: 50, y: 28},
+    {id: "rule", label: "accept?", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "sol", to: "move"},
+    {from: "move", to: "rule"},
+    {from: "rule", to: "sol"},
+  ]}
+  frames={[
+    {title: "Propose a small change", note: "Pick two positions in the tour and reverse the segment between them. That is a 2-opt move.", active: ["sol", "move"], values: {move: "reverse"}},
+    {title: "Accept better always", note: "If the tour gets shorter, keep it. If it gets longer, keep it with probability e to the minus delta over T.", active: ["move", "rule"], values: {rule: "e^-d/T"}},
+    {title: "Lower the temperature", note: "As T falls, uphill moves become rare and the search settles. Keep the best tour ever seen.", active: ["rule", "sol"], values: {sol: "best"}},
+  ]}
+/>
+
+## Check it
+
+The demo applies the method to tours through random points. On **12 random 8-city instances** it compares annealing with the **exact optimum** from checking every tour, asserting it never beats the optimum (that would be a bug) and recording how often it **matches** it: here 12 of 12, from two short runs each. On a 40-city instance it compares a **nearest-neighbour** tour (6.417), the same tour after **2-opt local search** (6.027), and simulated annealing (5.53). Treat this as one example: with a different random seed or schedule the numbers change, and annealing offers no guarantee.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+import random
+from itertools import permutations
+
+def dist(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+def length(tour, pts):
+    return sum(dist(pts[tour[i]], pts[tour[(i + 1) % len(tour)]]) for i in range(len(tour)))
+
+def exact(pts):
+    n = len(pts)
+    best = None
+    for rest in permutations(range(1, n)):
+        if rest[0] > rest[-1]:
+            continue                                   # a tour and its reverse are the same
+        t = (0,) + rest
+        l = length(t, pts)
+        if best is None or l < best:
+            best = l
+    return best
+
+def nearest_neighbour(pts):
+    left = set(range(1, len(pts)))
+    tour = [0]
+    while left:
+        nxt = min(left, key=lambda j: dist(pts[tour[-1]], pts[j]))
+        tour.append(nxt)
+        left.remove(nxt)
+    return tour
+
+def two_opt(tour, pts):
+    n = len(tour)
+    improved = True
+    while improved:
+        improved = False
+        for i in range(n - 1):
+            for j in range(i + 2, n):
+                a, b = pts[tour[i]], pts[tour[i + 1]]
+                c, d = pts[tour[j]], pts[tour[(j + 1) % n]]
+                if i == 0 and j == n - 1:
+                    continue
+                if dist(a, c) + dist(b, d) < dist(a, b) + dist(c, d) - 1e-12:
+                    tour[i + 1:j + 1] = reversed(tour[i + 1:j + 1])
+                    improved = True
+    return tour
+
+def anneal(pts, rng, iters=30000, t0=None):
+    n = len(pts)
+    tour = list(range(n))
+    rng.shuffle(tour)
+    cur = length(tour, pts)
+    best, best_tour = cur, tour[:]
+    t0 = t0 or cur / n
+    for it in range(iters):
+        temp = t0 * (1 - it / iters) + 1e-9               # cool linearly to zero
+        i, j = sorted(rng.sample(range(n), 2))
+        if j - i < 1:
+            continue
+        cand = tour[:i] + tour[i:j + 1][::-1] + tour[j + 1:]
+        l = length(cand, pts)
+        if l < cur or rng.random() < math.exp((cur - l) / temp):
+            tour, cur = cand, l
+            if cur < best:
+                best, best_tour = cur, tour[:]
+    return best, best_tour
+
+rng = random.Random(12)
+hits, total = 0, 12
+gaps = []
+for trial in range(total):
+    pts = [(rng.random(), rng.random()) for _ in range(8)]
+    opt = exact(pts)
+    got = min(anneal(pts, rng, iters=4000)[0] for _ in range(2))
+    assert got >= opt - 1e-9                              # nothing can beat the exact optimum
+    gaps.append(got / opt - 1)
+    hits += got <= opt + 1e-9
+print("8-city instances: annealing matched the exact optimum on", hits, "of", total, "; worst gap", round(max(gaps) * 100, 2), "percent")
+
+rng = random.Random(5)
+pts = [(rng.random(), rng.random()) for _ in range(40)]
+nn = nearest_neighbour(pts)
+nn_len = length(nn, pts)
+t2 = two_opt(nn[:], pts)
+t2_len = length(t2, pts)
+sa_len = min(anneal(pts, rng, iters=60000)[0] for _ in range(2))
+print("40 random cities: nearest neighbour", round(nn_len, 3), " + 2-opt", round(t2_len, 3), " simulated annealing", round(sa_len, 3))
+assert t2_len <= nn_len + 1e-9
+print("2-opt local search improves the greedy tour; annealing can escape local minima but gives no guarantee")
+`} />
+
+## Pitfalls
+
+- Recomputing the full cost for every move. It makes the search too slow to cool properly.
+- Starting at too low a temperature, which is just local search, or too high a temperature for too long.
+- Forgetting to store the **best** solution, since the current one can be worse.
+- Using a move that cannot reach every solution, so the search is trapped in a region.
+- Testing on one seed. Compare over many instances and seeds.
+- Using it where an exact algorithm exists and is fast enough.
+
+## Practice
+
+1. Apply annealing to graph colouring, with a move that recolours one vertex and a cost equal to the conflicts.
+2. Add an incremental cost update to the tour example, so a 2-opt move costs O(1) instead of O(n).
+3. Compare linear and geometric cooling schedules on the same 40-city instance over 20 seeds.
+
+## Quiz
+
+<Quiz id="cp-m10-simulated-annealing" tags={["heuristics", "local-search"]} questions={[
+  {type: "mcq", q: "Why does simulated annealing sometimes accept worse moves?", options: ["To escape local optima", "To make the code shorter", "To use more memory"], answer: 0, explain: "A purely improving search gets stuck."},
+  {type: "mcq", q: "What happens as the temperature falls to zero?", options: ["It behaves like pure local search", "It accepts every move", "It restarts"], answer: 0, explain: "Uphill moves become very unlikely."},
+  {type: "mcq", q: "What does it guarantee?", options: ["Nothing: the result is random and may be suboptimal", "The exact optimum", "Optimal in polynomial time"], answer: 0, explain: "It is a heuristic."},
+  {type: "mcq", q: "What is a 2-opt move?", options: ["Reversing a segment of the tour", "Swapping two random cities in place always", "Removing a city"], answer: 0, explain: "It replaces two edges with two others."}
+]} />
