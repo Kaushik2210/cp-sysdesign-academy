@@ -1,0 +1,183 @@
+---
+title: "Fair Queueing: Stopping One Tenant from Starving the Rest"
+track: sd
+module: queues-and-streaming
+order: 7
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/queues-and-streaming/backpressure-retries-and-dlq"]
+tags: [fair-queueing, deficit-round-robin, multi-tenant, noisy-neighbour, scheduling, quotas]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Deficit round robin"
+    url: https://en.wikipedia.org/wiki/Deficit_round_robin
+  - title: "Wikipedia: Fair queuing"
+    url: https://en.wikipedia.org/wiki/Fair_queuing
+---
+
+## Intuition
+
+A shared queue in front of a shared worker pool is first come, first served. If one tenant sends a **flood**, its jobs sit in front of everyone else's. Quiet tenants wait behind the flood and see timeouts, although they sent very little. This is the **noisy neighbour** problem.
+
+**Fair queueing** keeps a **separate queue per tenant** and chooses which queue to serve next by a fairness rule. A flood fills only the flooder's own queue.
+
+## Deficit round robin (DRR)
+
+Round robin over queues is unfair if jobs differ in size: a tenant sending big jobs gets more work done per turn. **Deficit round robin** fixes this cheaply:
+
+1. Visit each non-empty queue in turn.
+2. Add a **quantum** (scaled by the tenant's **weight**) to that queue's **deficit counter**.
+3. Serve jobs from the queue while the next job's cost fits within the deficit, subtracting each cost.
+4. Leftover deficit carries over to the next round. An **empty queue's deficit is reset to zero**, so idle tenants cannot hoard credit.
+
+The cost is O(1) per job, and weights let you give a paying customer a larger share.
+
+## Properties
+
+- **Work-conserving:** if only one tenant has work, it may use the whole capacity. Fairness matters only under contention.
+- **Max-min fair:** a tenant asking for less than its fair share gets everything it asks for. The leftover is split among the heavy tenants.
+- **Bounded queues per tenant:** a flood can only fill and overflow its **own** queue, so you reject or shed the flooder's excess rather than everyone's.
+
+## Related tools
+
+Fair queueing divides capacity **inside** a service. **Rate limits** cap each tenant at the **edge**, and **bulkheads** reserve separate pools. They combine well: limits shape the load, and fair queueing shares what remains.
+
+<ConceptWalkthrough title="A queue per tenant" nodes={[
+  {"id":"a","label":"Flood","x":20,"y":28},
+  {"id":"b","label":"Quiet","x":20,"y":72},
+  {"id":"rr","label":"Scheduler","x":50,"y":50},
+  {"id":"work","label":"Workers","x":80,"y":50},
+]} edges={[
+  {"from":"a","to":"rr"},
+  {"from":"b","to":"rr"},
+  {"from":"rr","to":"work"},
+]} frames={[
+  {"title":"Separate queues","note":"Each tenant has its own bounded queue. The flood fills only its own and overflows there.","active":["a","b"],"values":{"a":"full","b":"short"}},
+  {"title":"Grant credit by weight","note":"Each visit adds a quantum to the queue deficit. A job runs only if its cost fits the deficit, so big jobs cannot cheat.","active":["rr"],"values":{"rr":"deficit"}},
+  {"title":"Everyone is served","note":"Quiet tenants get all they ask for. The flooder receives the capacity that is left, with no one else harmed.","active":["rr","work"],"values":{"work":"fair"}},
+]} />
+
+## Try it
+
+The demo has a server doing 100 units of work per tick, for 400 ticks. Tenant A offers 500 units per tick, B and C offer 20 each, and D sends occasional big jobs of cost 10. A first-come queue (with a bounded buffer that drops the newest) serves **only about 18 percent of every tenant's offered work**, so the quiet tenants lose four fifths of theirs, and A takes 91.8 percent of the capacity. With **deficit round robin** and equal weights, B, C and D are served in full with a 95th-percentile wait of 0 ticks. A gets the rest, 56 percent of the capacity, which is only 11 percent of what it asked for.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections import deque
+import random
+
+CAPACITY = 100           # work units the server can do per tick
+TICKS = 400
+
+def make_load(rng):
+    # tenant A floods (500 jobs of cost 1 per tick); B and C send modestly; D sends a few large jobs
+    arrivals = []
+    for t in range(TICKS):
+        jobs = []
+        jobs += [("A", 1)] * 500
+        jobs += [("B", 1)] * 20
+        jobs += [("C", 1)] * 20
+        if t % 5 == 0:
+            jobs += [("D", 10)] * 2
+        rng.shuffle(jobs)
+        arrivals.append(jobs)
+    return arrivals
+
+def fifo(arrivals):
+    q = deque()
+    done = {k: 0 for k in "ABCD"}
+    wait = {k: [] for k in "ABCD"}
+    for t, jobs in enumerate(arrivals):
+        for tenant, cost in jobs:
+            q.append((tenant, cost, t))
+        budget = CAPACITY
+        while q and q[0][1] <= budget:
+            tenant, cost, t0 = q.popleft()
+            budget -= cost
+            done[tenant] += cost
+            wait[tenant].append(t - t0)
+        if len(q) > 5000:                        # a bounded buffer: the newest arrivals are dropped
+            while len(q) > 5000:
+                q.pop()
+    return done, wait
+
+def drr(arrivals, weights, quantum=10):
+    queues = {k: deque() for k in "ABCD"}
+    deficit = {k: 0 for k in "ABCD"}
+    done = {k: 0 for k in "ABCD"}
+    wait = {k: [] for k in "ABCD"}
+    for t, jobs in enumerate(arrivals):
+        for tenant, cost in jobs:
+            if len(queues[tenant]) < 1500:        # per-tenant bounded queue: a flood only fills its own queue
+                queues[tenant].append((cost, t))
+        budget = CAPACITY
+        progress = True
+        while budget > 0 and progress:
+            progress = False
+            for k in "ABCD":
+                q = queues[k]
+                if not q:
+                    deficit[k] = 0
+                    continue
+                deficit[k] += quantum * weights[k]
+                while q and q[0][0] <= deficit[k] and q[0][0] <= budget:
+                    cost, t0 = q.popleft()
+                    deficit[k] -= cost
+                    budget -= cost
+                    done[k] += cost
+                    wait[k].append(t - t0)
+                    progress = True
+    return done, wait
+
+rng = random.Random(3)
+arrivals = make_load(rng)
+offered = {k: sum(c for jobs in arrivals for (tn, c) in jobs if tn == k) for k in "ABCD"}
+print("offered work per tenant:", offered, " capacity per tick:", CAPACITY)
+
+def report(name, done, wait):
+    total = sum(done.values())
+    shares = {k: round(done[k] / total * 100, 1) for k in "ABCD"}
+    asked = {k: round(min(1.0, done[k] / offered[k]) * 100, 1) for k in "ABCD"}
+    p = {k: (sorted(wait[k])[int(len(wait[k]) * 0.95)] if wait[k] else None) for k in "ABCD"}
+    print(f"{name:12} share of work done {shares}")
+    print(f"{'':12} fraction of each tenant's offered work served {asked}  p95 wait (ticks) {p}")
+
+d1, w1 = fifo(arrivals)
+report("FIFO", d1, w1)
+d2, w2 = drr(arrivals, {"A": 1, "B": 1, "C": 1, "D": 1})
+report("DRR equal", d2, w2)
+assert d1["B"] / offered["B"] < 0.5 and d2["B"] / offered["B"] > 0.9 and d2["C"] / offered["C"] > 0.9
+assert d2["A"] / sum(d2.values()) < 0.7
+print("the flood starves the modest tenants under FIFO, while deficit round robin serves them in full and caps the flooder")
+`} />
+
+The load is synthetic: shapes and numbers will differ in a real system, but the starvation effect and its fix carry over.
+
+## Trade-offs
+
+<TradeOffs caption="Sharing a worker pool between tenants" rows={[
+  { option: "Single FIFO queue", pros: "Simplest; no per-tenant state", cons: "One flood starves everyone", chooseWhen: "A single trusted tenant" },
+  { option: "Per-tenant rate limits only", pros: "Cheap, at the edge", cons: "Wastes capacity when others are idle; no fairness inside", chooseWhen: "Clear per-tenant quotas" },
+  { option: "Fair queueing (DRR)", pros: "Work-conserving; fair under contention; weights", cons: "Per-tenant queues and bookkeeping", chooseWhen: "Shared pools with many tenants" },
+  { option: "Dedicated pools per tenant", pros: "Hard isolation", cons: "Idle capacity; cost", chooseWhen: "A few large or regulated tenants" }
+]} />
+
+## Pitfalls
+
+- A quantum smaller than the largest job, which makes a big job wait many rounds.
+- Not resetting the deficit of an empty queue, so a tenant saves credit and then bursts.
+- Unbounded per-tenant queues, which move the memory problem instead of solving it.
+- Weights that are not tied to what customers pay for or are promised.
+- Fairness by request count when requests have very different costs. Use cost estimates.
+- Forgetting priority inside a tenant, so its urgent jobs wait behind its own bulk jobs.
+
+## What would you choose and why?
+
+Your background-job platform serves 2,000 customers from one worker pool, and when a customer imports a million rows everyone else's jobs get delayed by hours. How would you divide the capacity, how would you weight the customers, and what would you tell the importing customer?
+
+## Quiz
+
+<Quiz id="sd-m08-fair-queueing" tags={["multi-tenant", "scheduling"]} questions={[
+  { type: "mcq", q: "What problem does fair queueing address?", options: ["One tenant's flood delaying everyone behind it in a shared queue", "Slow disks", "Lost messages"], answer: 0, explain: "Per-tenant queues stop a flood from sitting in front of quiet tenants." },
+  { type: "mcq", q: "Why does deficit round robin keep a deficit counter?", options: ["So tenants with large jobs do not get more work per turn", "To count retries", "To save memory"], answer: 0, explain: "A job runs only when its cost fits the accumulated credit." },
+  { type: "mcq", q: "Why reset the deficit when a queue is empty?", options: ["An idle tenant should not hoard credit and burst later", "To free memory", "It is required by the network"], answer: 0, explain: "Otherwise saved credit could starve others." },
+  { type: "mcq", q: "What does work-conserving mean here?", options: ["Idle capacity is given to whoever has work", "Every tenant gets exactly equal shares always", "No job is ever dropped"], answer: 0, explain: "A lone tenant may use all the capacity." }
+]} />

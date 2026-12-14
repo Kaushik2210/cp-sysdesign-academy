@@ -1,0 +1,147 @@
+---
+title: "Star Schemas and Dimensional Modelling"
+track: sd
+module: storage
+order: 7
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/storage/data-lakes-warehouses"]
+tags: [star-schema, dimensional-modelling, fact-table, dimension-table, olap, denormalization]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Star schema"
+    url: https://en.wikipedia.org/wiki/Star_schema
+  - title: "Wikipedia: Slowly changing dimension"
+    url: https://en.wikipedia.org/wiki/Slowly_changing_dimension
+---
+
+## Intuition
+
+Transactional databases are **normalized** so that each fact is stored once and updates are safe. Analytics asks different questions: "revenue by country and product category for each month". A **star schema** is the standard shape for this. In the middle is one large **fact table**, with one narrow row per event, such as an order line. Around it sit small **dimension tables** that describe the context: customer, product, date, store.
+
+The fact table holds **numbers to add up** (quantity, price, amount) and **foreign keys** to the dimensions. The dimensions hold the **descriptive attributes** you group and filter by (country, category, brand). A query joins the fact table to the few dimensions it needs, filters, and aggregates. The diagram is a star, with the fact in the centre.
+
+## Why it is shaped this way
+
+- **Facts are huge and rarely change.** Keeping them narrow, only keys and measures, keeps them small and fast to scan, especially in a column store.
+- **Dimensions are small and descriptive.** They can fit in memory, so the joins are cheap.
+- **Redundant descriptions are not repeated per fact.** A wide, fully denormalized table repeats a customer's country and a product's title on every row.
+- **One change touches one row.** Moving a customer to a new country edits a single dimension row.
+
+## Design decisions
+
+- **Grain:** decide exactly what one fact row means (one order line, one click) before anything else. Mixing grains causes wrong totals.
+- **Surrogate keys** for dimensions, independent of source-system ids.
+- **Slowly changing dimensions:** if a customer moves, do you overwrite the old country (type 1), or add a new row with validity dates so history stays correct (type 2)?
+- **Date dimension:** a table of dates with weekday, month, holiday flags makes time queries simple.
+- **Snowflaking:** normalizing the dimensions further saves a little space and costs more joins. Most teams keep stars flat.
+
+<ConceptWalkthrough title="Fact in the middle" nodes={[
+  {"id":"fact","label":"Facts","x":50,"y":50},
+  {"id":"cust","label":"Customer","x":20,"y":22},
+  {"id":"prod","label":"Product","x":80,"y":22},
+  {"id":"date","label":"Date","x":50,"y":82},
+]} edges={[
+  {"from":"fact","to":"cust"},
+  {"from":"fact","to":"prod"},
+  {"from":"fact","to":"date"},
+]} frames={[
+  {"title":"One narrow fact table","note":"One row per order line: three keys and the numbers to add up. This is the table with billions of rows.","active":["fact"],"values":{"fact":"keys, qty"}},
+  {"title":"Small dimensions","note":"Customer, product and date tables describe the context. They are small enough to join in memory.","active":["cust","prod","date"],"values":{"cust":"country"}},
+  {"title":"Join, group, add","note":"A query joins the fact to the dimensions it needs, groups by their attributes and sums the measures.","active":["fact","cust","prod"],"values":{"fact":"sum"}},
+]} />
+
+## Try it
+
+The demo builds a star with 40,000 order lines, 2,000 customers and 500 products, and the same data as one **wide** table that repeats every attribute on each row. It runs "revenue by country and category" on both and asserts the answers are **identical**. The wide table is 8.1 times larger raw (about 7.5 MB against 0.9 MB) and about 2.1 times larger compressed, since compression removes much of the repetition. Moving one customer to a new country edits **1 row** in the star and **15 rows** in the wide table, and both layouts still agree afterwards.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+import zlib
+
+rng = random.Random(21)
+countries = ["US", "DE", "IN", "BR", "JP", "FR", "GB", "CA"]
+categories = ["books", "toys", "games", "tools", "food"]
+
+# dimension tables
+customers = {i: {"name": "customer-%05d" % i, "country": rng.choice(countries), "segment": rng.choice(["retail", "pro"])} for i in range(2000)}
+products = {i: {"title": "product-%04d-with-a-long-descriptive-title" % i, "category": rng.choice(categories), "brand": "brand-%02d" % rng.randrange(40)} for i in range(500)}
+# fact table: one narrow row per order line
+facts = [(rng.randrange(2000), rng.randrange(500), rng.randint(1, 5), rng.randint(5, 200)) for _ in range(40000)]   # customer_id, product_id, qty, unit_price
+
+# query: revenue per country per category, via the star join
+def star_query():
+    out = {}
+    for cid, pid, qty, price in facts:
+        key = (customers[cid]["country"], products[pid]["category"])
+        out[key] = out.get(key, 0) + qty * price
+    return out
+
+# the same data fully denormalised: every fact row repeats every dimension attribute
+wide = [{"customer": customers[c]["name"], "country": customers[c]["country"], "segment": customers[c]["segment"],
+         "title": products[p]["title"], "category": products[p]["category"], "brand": products[p]["brand"],
+         "qty": q, "price": pr} for c, p, q, pr in facts]
+
+def wide_query():
+    out = {}
+    for r in wide:
+        key = (r["country"], r["category"])
+        out[key] = out.get(key, 0) + r["qty"] * r["price"]
+    return out
+
+a, b = star_query(), wide_query()
+assert a == b
+print("revenue per country and category is identical in the star and the wide table (", len(a), "groups )")
+
+def sz(rows):
+    return len(chr(10).join(str(r) for r in rows).encode())
+star_bytes = sz(facts) + sz(list(customers.values())) + sz(list(products.values()))
+wide_bytes = sz(wide)
+print("raw size: star schema", star_bytes, "bytes; wide table", wide_bytes, "bytes; ratio", round(wide_bytes / star_bytes, 1))
+print("compressed: star", len(zlib.compress(chr(10).join(str(r) for r in facts + list(customers.values()) + list(products.values())).encode(), 6)),
+      " wide", len(zlib.compress(chr(10).join(str(r) for r in wide).encode(), 6)))
+
+# the update problem: change a customer's country
+cid = 17
+customers[cid]["country"] = "NZ"                              # one row changes in the star
+touched_wide = 0
+for r, f in zip(wide, facts):
+    if f[0] == cid:
+        r["country"] = "NZ"
+        touched_wide += 1
+print("moving one customer to a new country edits 1 row in the star and", touched_wide, "rows in the wide table")
+assert star_query() == wide_query()
+print("both layouts still agree after the update")
+`} />
+
+Sizes are measured on synthetic random data in Python text form, so they show the direction, not what a real warehouse would store.
+
+## Trade-offs
+
+<TradeOffs caption="Shaping analytical data" rows={[
+  { option: "Normalized (3NF) tables", pros: "Safe updates; no redundancy", cons: "Many joins for every analytical query", chooseWhen: "Transactional systems" },
+  { option: "Star schema", pros: "Few joins; readable; small facts; easy to update descriptions", cons: "Needs modelling and load pipelines", chooseWhen: "Warehouses and BI reporting" },
+  { option: "One wide table", pros: "No joins at all; simple for engines that compress well", cons: "Large; one change rewrites many rows; stale copies", chooseWhen: "Column stores with fixed, read-mostly data" },
+  { option: "Snowflake schema", pros: "Less duplication in dimensions", cons: "More joins; harder to read", chooseWhen: "Very large dimensions with deep hierarchies" }
+]} />
+
+## Pitfalls
+
+- A fact table with an unclear grain, which makes totals double count.
+- Joining two fact tables directly, which multiplies rows. Aggregate each first, or join through shared dimensions.
+- Overwriting dimension rows when history matters, so old reports change.
+- Putting measures in dimensions, or descriptive text in facts.
+- Using natural keys from the source, which break when the source changes.
+- Skipping the date dimension and parsing dates in every query.
+
+## What would you choose and why?
+
+Finance wants monthly revenue by region and customer segment, and always as of the segment the customer had **at the time of the order**. How would you model it, which kind of slowly changing dimension would you use, and how would you handle late-arriving corrections?
+
+## Quiz
+
+<Quiz id="sd-m07-star-schema" tags={["warehouse", "modelling"]} questions={[
+  { type: "mcq", q: "What does a fact table hold?", options: ["Foreign keys and numeric measures, one row per event", "Descriptive attributes only", "User passwords"], answer: 0, explain: "Descriptions live in the dimensions." },
+  { type: "mcq", q: "What is the grain of a fact table?", options: ["What exactly one row represents", "Its file size", "The number of dimensions"], answer: 0, explain: "A clear grain prevents double counting." },
+  { type: "mcq", q: "Why is updating a customer's country easy in a star?", options: ["It is stored once in the customer dimension", "It is stored in every fact row", "Facts are immutable so it cannot change"], answer: 0, explain: "One dimension row changes instead of every fact row." },
+  { type: "mcq", q: "What does a type 2 slowly changing dimension do?", options: ["Adds a new row with validity dates so history is preserved", "Overwrites the old value", "Deletes the old customer"], answer: 0, explain: "Old facts still point to the attribute values that were true at the time." }
+]} />

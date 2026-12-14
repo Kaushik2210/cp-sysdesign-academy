@@ -1,0 +1,145 @@
+---
+title: "Tokenization and Data Minimization for PII"
+track: sd
+module: security
+order: 7
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/security/tls-encryption-and-key-management"]
+tags: [tokenization, pii, data-minimization, hmac, deterministic-tokens, privacy]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Tokenization (data security)"
+    url: https://en.wikipedia.org/wiki/Tokenization_(data_security)
+  - title: "OWASP Cryptographic Storage Cheat Sheet"
+    url: https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html
+---
+
+## Intuition
+
+Most systems that handle **personal data** (emails, phone numbers, card numbers, diagnoses) copy it everywhere: databases, logs, analytics, caches, backups. Every copy is something that can leak. Two habits shrink the problem:
+
+1. **Data minimization:** do not collect or keep what you do not need, and keep it only as long as you need it.
+2. **Tokenization:** replace a sensitive value with a **token** that is useless on its own, and keep the real value in **one tightly controlled place**.
+
+Systems that only need to **refer to** a person, not to know their email, hold the token. A breach of those systems leaks nothing sensitive.
+
+## Kinds of token
+
+- **Random token with a vault:** a fresh random value for each input, with a **vault** (a locked-down service) mapping tokens back. Nothing about the token reveals the value. Matching the same person across datasets needs a vault lookup.
+- **Deterministic token:** the same input always gives the same token, for example a **keyed hash (HMAC)** of the value with a secret key. Different systems can **join and group** on tokens without ever seeing the values. But equal inputs give equal tokens, which leaks equality and **frequency**.
+- **Format-preserving tokens** keep the shape (for example 16 digits) so old systems keep working.
+
+## The traps
+
+- **Frequency analysis:** if a column has few distinct values, such as a diagnosis, and an attacker knows roughly how common each value is, the **most common token** is probably the **most common value**. Deterministic tokens are unsafe for low-entropy fields.
+- **Unkeyed hashes are not tokens.** A plain hash of a phone number can be reversed by **trying every possible number**, because the input space is small. A **keyed** hash with a secret key held in a key-management service resists this, as long as the key stays secret.
+- **The vault and the key are the crown jewels.** Restrict and audit access, rotate keys, and keep them out of application logs and out of the same place as the data.
+
+<ConceptWalkthrough title="Replace the value" nodes={[
+  {"id":"app","label":"App","x":20,"y":50},
+  {"id":"tok","label":"Token","x":50,"y":28},
+  {"id":"vault","label":"Vault","x":80,"y":50},
+]} edges={[
+  {"from":"app","to":"tok"},
+  {"from":"tok","to":"vault"},
+]} frames={[
+  {"title":"Tokenize at the edge","note":"As soon as the email arrives, replace it with a token. Downstream systems only ever see the token.","active":["app","tok"],"values":{"tok":"a91f3c"}},
+  {"title":"Only the vault knows","note":"The mapping lives in one locked-down service with strict access and audit logs. Analytics and logs never hold the real value.","active":["tok","vault"],"values":{"vault":"mapping"}},
+  {"title":"Detokenize rarely","note":"A few approved services, such as sending an email, ask the vault for the real value, with logging.","active":["vault","app"],"values":{"vault":"audit"}},
+]} />
+
+## Try it
+
+The demo uses an HMAC from the standard library. Two datasets tokenized separately with the **deterministic** scheme still **join** on their 2 shared emails. With **random** tokens they share nothing, as expected. It then tokenizes a diagnosis column with five values of known popularity and a **frequency attack**: matching the most common token to the most common value, and so on. It re-identifies **100 percent** of the rows without the key. This works because the attacker is assumed to know the value popularity, and because the counts happen to be all different, which real data may not give. Random tokens give 1,000 distinct values for 1,000 rows, so there is nothing to count. Finally an **unkeyed hash** of a phone number is reversed by trying 20,000 candidates, while the same enumeration finds nothing for the keyed token.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import hmac
+import random
+
+rng = random.Random(4)
+KEY = b"demo-key-held-in-a-key-management-service"
+
+def det_token(value):
+    # deterministic token: the same input always gives the same token, so equality and joins still work
+    return hmac.new(KEY, value.encode(), hashlib.sha256).hexdigest()[:16]
+
+vault = {}
+def random_token(value):
+    # random token: a fresh unrelated token each time; the vault holds the mapping
+    tok = "%016x" % rng.getrandbits(64)
+    vault[tok] = value
+    return tok
+
+# 1. deterministic tokens keep joins working
+emails_a = ["ann@example.com", "bo@example.com", "cy@example.com"]
+emails_b = ["cy@example.com", "ann@example.com", "dee@example.com"]
+ta = {det_token(e): e for e in emails_a}
+tb = {det_token(e): e for e in emails_b}
+shared = set(ta) & set(tb)
+assert {ta[t] for t in shared} == set(emails_a) & set(emails_b)
+print("two datasets tokenized separately still join on", len(shared), "shared people, without exposing emails")
+
+# 2. random tokens do not
+ra = {random_token(e): e for e in emails_a}
+rb = {random_token(e): e for e in emails_b}
+assert not (set(ra) & set(rb))
+print("random tokens never match across datasets:", len(set(ra) & set(rb)), "shared")
+
+# 3. the weakness of deterministic tokens on low-entropy fields: frequency analysis
+population = ["flu"] * 500 + ["cold"] * 300 + ["asthma"] * 120 + ["rare-condition"] * 30 + ["other"] * 50
+rng.shuffle(population)
+tokens = [det_token(v) for v in population]
+public_frequencies = sorted(set(population), key=lambda v: -population.count(v))            # an attacker knows how common each is
+seen = sorted(set(tokens), key=lambda t: -tokens.count(t))
+guess = dict(zip(seen, public_frequencies))
+correct = sum(1 for t, v in zip(tokens, population) if guess[t] == v)
+print("frequency attack on deterministic tokens of a diagnosis column re-identifies", round(correct / len(population) * 100, 1), "percent of rows without the key")
+assert correct / len(population) > 0.99
+
+rtokens = [random_token(v) for v in population]
+# random tokens: every token is unique, so counts reveal nothing
+assert len(set(rtokens)) == len(rtokens)
+print("random tokens give", len(set(rtokens)), "distinct values for", len(rtokens), "rows, so frequency analysis has nothing to count")
+
+# 4. an unkeyed hash is not tokenization: a small input space can be enumerated
+phones = ["%010d" % n for n in range(0, 20000)]                                          # a tiny slice of a number space
+plain_hash = hashlib.sha256(phones[12345].encode()).hexdigest()[:16]
+cracked = [p for p in phones if hashlib.sha256(p.encode()).hexdigest()[:16] == plain_hash]
+assert cracked == [phones[12345]]
+print("an unkeyed hash of a phone number was reversed by enumerating 20000 candidates:", cracked == [phones[12345]])
+keyed = det_token(phones[12345])
+assert [p for p in phones if hashlib.sha256(p.encode()).hexdigest()[:16] == keyed] == []
+print("the same enumeration without the key finds nothing for the keyed token")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Protecting identifiers" rows={[
+  { option: "Store the raw value everywhere", pros: "Simplest", cons: "Every copy is a leak risk and a compliance burden", chooseWhen: "Almost never" },
+  { option: "Random tokens with a vault", pros: "Tokens reveal nothing; one place to protect", cons: "Needs a vault round trip; joins need a lookup", chooseWhen: "Sensitive fields such as card numbers and national ids" },
+  { option: "Deterministic keyed tokens", pros: "Joins and counts work on tokens", cons: "Leaks equality and frequency; key compromise exposes mappings", chooseWhen: "High-entropy ids used for joining across datasets" },
+  { option: "Encryption of the field", pros: "Reversible by key holders; no vault", cons: "Key management; reads must decrypt", chooseWhen: "Data that must be recovered by the owning service" }
+]} />
+
+## Pitfalls
+
+- Using a plain hash of an email or phone number as a token.
+- Deterministic tokens on low-cardinality fields.
+- Storing the key next to the data it protects.
+- Tokenizing in one system while the raw value still sits in logs, backups and caches.
+- Forgetting that tokens linked across datasets can still re-identify people, so treat them as personal data.
+- Keeping data forever. Deletion rules matter as much as tokenization.
+
+## What would you choose and why?
+
+Your analytics team wants to count unique users across three systems and analyze purchases by diagnosis category, without handling emails or health data. Which fields would you tokenize, which tokens would be random and which deterministic, and who would be allowed to detokenize?
+
+## Quiz
+
+<Quiz id="sd-m07-tokenization-pii" tags={["privacy", "pii"]} questions={[
+  { type: "mcq", q: "What is the main goal of tokenization?", options: ["Keep sensitive values out of most systems by holding only a useless token", "Make data smaller", "Speed up queries"], answer: 0, explain: "Only the vault holds the real value." },
+  { type: "mcq", q: "What is a risk of deterministic tokens?", options: ["Equal inputs give equal tokens, leaking frequency", "They cannot be stored", "They are too long"], answer: 0, explain: "A frequency attack can match common tokens to common values." },
+  { type: "mcq", q: "Why is an unkeyed hash of a phone number weak?", options: ["Attackers can try every possible number", "Hashes are reversible by formula", "It is too slow"], answer: 0, explain: "The input space is small enough to enumerate." },
+  { type: "mcq", q: "Where should the HMAC key be kept?", options: ["In a key-management service, away from the tokenized data", "In the same table", "In application logs"], answer: 0, explain: "If the key leaks, deterministic tokens can be checked against guesses." }
+]} />

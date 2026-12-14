@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("466");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("469");
   });
 });
 
@@ -1800,6 +1800,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/math-basics/pisano-periods/", [
       ["Reduce the index","Read the answer"],
+    ], true],
+    ["/sd/queues-and-streaming/fair-queueing/", [
+      ["A queue per tenant","Everyone is served"],
+    ], true],
+    ["/sd/storage/star-schemas/", [
+      ["Fact in the middle","Join, group, add"],
+    ], true],
+    ["/sd/security/tokenization-and-pii/", [
+      ["Replace the value","Detokenize rarely"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
