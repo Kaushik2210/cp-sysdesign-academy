@@ -1,0 +1,158 @@
+---
+title: "Erasure Coding: Durability Without Three Copies"
+track: sd
+module: storage
+order: 8
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/storage/durability-backups-tiering"]
+tags: [erasure-coding, reed-solomon, durability, replication, storage-overhead, repair]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Erasure code"
+    url: https://en.wikipedia.org/wiki/Erasure_code
+  - title: "Wikipedia: Reed-Solomon error correction"
+    url: https://en.wikipedia.org/wiki/Reed%E2%80%93Solomon_error_correction
+---
+
+## Intuition
+
+The simplest way to survive disk failures is to keep **three full copies** of everything. It costs **3 times** the storage. **Erasure coding** gets similar protection for much less. Split the data into **k data shards**, compute **m parity shards** from them, and store all k + m on different disks or machines. **Any k of the k + m shards** are enough to rebuild the data. So it survives the loss of any m shards, at a storage cost of (k + m) over k.
+
+With k = 4 and m = 2: 6 shards, any 4 rebuild the data, 1.5 times the storage, and any 2 losses are tolerated. Three-way replication also tolerates 2 losses but costs 3 times.
+
+## How parity works
+
+The simplest code: **one parity shard** that is the XOR of the data shards. If one shard is lost, XOR the rest to recover it. **Reed-Solomon** generalises this with polynomial algebra over a finite field: treat the k data values as polynomial coefficients, evaluate the polynomial at k + m points to get k + m shards. Any k evaluations determine the polynomial, so **any k shards** recover the data. Solving for it is Gaussian elimination, or an equivalent faster method.
+
+Production systems use fields with 256 elements so every byte is a field element. The demo uses the prime field with 257 elements for clarity, which makes shard values range up to 256.
+
+## The trade-offs
+
+- **Storage:** much lower than replication for the same fault tolerance.
+- **Repair cost:** rebuilding one lost shard must **read k shards**, not one copy. That is more network and disk traffic, and slower repair, which can matter for durability.
+- **Read latency:** reading needs at least k shards or a decode if some are missing, so small reads are costlier. Many systems keep hot data replicated and erasure-code cold data.
+- **Small writes:** changing a little data means recomputing parity. It suits write-once data such as objects, backups and logs.
+- **Placement:** shards must land on **independent failure domains** (different disks, racks, zones), or one failure removes several.
+
+<ConceptWalkthrough title="Any four of six" nodes={[
+  {"id":"data","label":"Data","x":20,"y":50},
+  {"id":"shards","label":"6 shards","x":50,"y":28},
+  {"id":"back","label":"Rebuild","x":80,"y":50},
+]} edges={[
+  {"from":"data","to":"shards"},
+  {"from":"shards","to":"back"},
+]} frames={[
+  {"title":"Encode into shards","note":"Four data pieces become six shards: the four data values plus two parity values computed from them.","active":["data","shards"],"values":{"shards":"4 + 2"}},
+  {"title":"Lose any two","note":"Two disks fail, whichever two. Four shards survive, which is the minimum needed.","active":["shards"],"values":{"shards":"4 left"}},
+  {"title":"Rebuild from any four","note":"Solve the equations from the four survivors. The data comes back exactly, at a storage cost of 1.5 times, not 3.","active":["shards","back"],"values":{"back":"exact"}},
+]} />
+
+## Try it
+
+The demo implements a Reed-Solomon style code with 4 data and 2 parity shards over the field of 257 elements. For **every one of the 15 ways to lose 2 of 6 shards**, repeated on 200 random inputs (3,000 cases), the data is rebuilt **exactly**. Losing 3 shards leaves 3, below the 4 required. It then compares durability, assuming each shard is independently lost with probability 0.02 before repair: three-way replication loses data with probability about **8.0e-06** at 3.00 times the storage, a 4+2 code about **1.5e-04** at 1.50 times, and an 8+3 code about **4.7e-05** at 1.38 times. A Monte Carlo run gives about 1.4e-04 for the 4+2 code, close to the formula. So a **short code is less durable than three copies** here. You pay for the lower storage with a wider code and a fast repair process.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import random
+
+P = 257                                    # a prime larger than any byte, so bytes are field elements
+
+def inv(a):
+    return pow(a, P - 2, P)
+
+def solve(matrix, rhs):
+    # solve matrix * x = rhs over GF(P) by Gaussian elimination (matrix is square)
+    n = len(matrix)
+    m = [row[:] + [rhs[i]] for i, row in enumerate(matrix)]
+    for col in range(n):
+        piv = next(r for r in range(col, n) if m[r][col] % P)
+        m[col], m[piv] = m[piv], m[col]
+        iv = inv(m[col][col])
+        m[col] = [x * iv % P for x in m[col]]
+        for r in range(n):
+            if r != col and m[r][col]:
+                f = m[r][col]
+                m[r] = [(x - f * y) % P for x, y in zip(m[r], m[col])]
+    return [m[i][n] for i in range(n)]
+
+K, M = 4, 2                                 # 4 data shards, 2 parity shards: any 4 of the 6 rebuild the data
+N = K + M
+# row i of the generator is the evaluation point i+1 raised to powers 0..K-1 (a Vandermonde matrix: any K rows are independent)
+gen = [[pow(i + 1, j, P) for j in range(K)] for i in range(N)]
+
+def encode(data):
+    return [sum(g * d for g, d in zip(row, data)) % P for row in gen]
+
+def decode(shards, present):
+    rows = [gen[i] for i in present[:K]]
+    vals = [shards[i] for i in present[:K]]
+    return solve(rows, vals)
+
+rng = random.Random(2)
+cases = 0
+for _ in range(200):
+    data = [rng.randrange(256) for _ in range(K)]
+    shards = encode(data)
+    for lost in itertools.combinations(range(N), M):
+        present = [i for i in range(N) if i not in lost]
+        assert decode(shards, present) == data
+        cases += 1
+print("every one of", cases, "ways to lose 2 of 6 shards (15 patterns x 200 random inputs) rebuilt the data exactly")
+
+# losing 3 shards cannot be repaired: only 3 independent equations for 4 unknowns
+print("losing 3 of 6 leaves", N - 3, "shards, below the", K, "needed, so data is lost")
+
+# storage overhead and durability under independent failures
+from math import comb
+def loss_prob(n, need, p):
+    # probability that fewer than need shards survive when each is lost independently with probability p
+    return sum(comb(n, s) * (1 - p) ** s * p ** (n - s) for s in range(need))
+
+p = 0.02
+print("each shard lost with probability", p, "before repair")
+print("3 replicas:     storage 3.00x, chance all copies lost", f"{loss_prob(3, 1, p):.2e}")
+print("RS(4+2) coding: storage 1.50x, chance of losing data  ", f"{loss_prob(6, 4, p):.2e}")
+print("RS(8+3) coding: storage 1.38x, chance of losing data  ", f"{loss_prob(11, 8, p):.2e}")
+
+# check the formula against a Monte Carlo run
+trials, lost_data = 400000, 0
+for _ in range(trials):
+    survivors = sum(1 for _ in range(6) if rng.random() > p)
+    lost_data += survivors < 4
+print("simulated RS(4+2) loss rate:", f"{lost_data / trials:.2e}", "versus formula", f"{loss_prob(6, 4, p):.2e}")
+assert abs(lost_data / trials - loss_prob(6, 4, p)) < 2e-4
+print("repair cost: rebuilding one lost shard reads", K, "shards, against reading 1 copy under replication")
+`} />
+
+The failure model is independent shard loss with a fixed probability. Real failures are correlated and repair changes the numbers, so use this to compare shapes, not to predict durability.
+
+## Trade-offs
+
+<TradeOffs caption="Protecting data against disk loss" rows={[
+  { option: "Three-way replication", pros: "Simple; cheap repair (copy one); fast reads", cons: "3 times the storage", chooseWhen: "Hot data, small objects, latency-sensitive reads" },
+  { option: "Erasure coding (k + m)", pros: "About 1.3 to 1.5 times the storage for strong tolerance", cons: "Repair reads k shards; costlier small reads and updates", chooseWhen: "Large, cold or write-once data such as objects and backups" },
+  { option: "Hybrid (replicate hot, code cold)", pros: "Fast for hot data, cheap for cold", cons: "Two systems and a migration policy", chooseWhen: "Data that cools with age" },
+  { option: "RAID parity inside one machine", pros: "Handles a few disk failures locally", cons: "Does not survive a machine or rack failure", chooseWhen: "Local disk protection only" }
+]} />
+
+## Pitfalls
+
+- Placing several shards of one object in the same failure domain.
+- Ignoring repair traffic. After a failure, many shards must be read to rebuild.
+- Slow repair, which leaves a longer window for further failures and hurts durability.
+- Erasure coding small, frequently updated objects.
+- Assuming independent failures when disks from one batch fail together.
+- Forgetting that decoding costs CPU, and a degraded read is slower.
+
+## What would you choose and why?
+
+Your photo store keeps 2 PB of mostly read-once images and pays for three copies. How would you choose k and m, how would you place the shards, and what happens to read latency and repair traffic when a rack fails?
+
+## Quiz
+
+<Quiz id="sd-m08-erasure-coding" tags={["durability", "storage"]} questions={[
+  { type: "mcq", q: "In a 4 + 2 erasure code, how many shards are needed to rebuild the data?", options: ["Any 4 of the 6", "All 6", "Exactly the 4 data shards"], answer: 0, explain: "Any k shards determine the data." },
+  { type: "predict", q: "What is the storage overhead of a 4 + 2 code?", options: ["1.5 times", "3 times", "2 times"], answer: 0, explain: "6 shards store 4 shards of data." },
+  { type: "mcq", q: "What is the main cost compared with replication?", options: ["Repair must read k shards, and small reads and updates are costlier", "It uses more storage", "It cannot survive failures"], answer: 0, explain: "Rebuilding one shard needs several others." },
+  { type: "mcq", q: "Why should shards go to different failure domains?", options: ["So one failure does not remove several shards of the same object", "To make reads slower", "To save space"], answer: 0, explain: "Losing more than m shards loses the data." }
+]} />

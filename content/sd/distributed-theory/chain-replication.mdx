@@ -1,0 +1,187 @@
+---
+title: "Chain Replication: Strong Consistency in a Line"
+track: sd
+module: distributed-theory
+order: 9
+difficulty: hard
+estMinutes: 35
+prerequisites: ["sd/databases-2/replication"]
+tags: [chain-replication, replication, strong-consistency, linearizability, fault-tolerance]
+type: lesson
+furtherReading:
+  - title: "van Renesse and Schneider, Chain Replication for Supporting High Throughput and Availability"
+    url: https://www.usenix.org/legacy/event/osdi04/tech/full_papers/renesse/renesse.pdf
+---
+
+## Intuition
+
+Most replicated stores use a **primary** that sends each write to every backup and waits for acknowledgements. **Chain replication** arranges the replicas in a **line**. Clients send **writes to the head**. Each node applies the write and **forwards it to its successor**. The **tail** applies it last and sends the acknowledgement to the client. Clients send **reads to the tail**.
+
+Because a write is acknowledged only after it has passed through **every** replica, the tail holds exactly the **committed** writes. Reading from the tail therefore returns the latest acknowledged value: the result is **strongly consistent** (linearizable) with a very simple rule.
+
+## Why it is attractive
+
+- **Strong consistency without quorum voting:** no majority logic on the read path.
+- **Less work at the head:** it sends one copy of each write to one successor, instead of one copy to every backup, so the load is spread along the chain.
+- **Simple invariant:** each node's log is a **prefix of its predecessor's**. So the head has everything, the tail has the committed part.
+
+## Failures
+
+A separate **coordinator** (a small consensus-based service) detects failures and reconfigures the chain.
+
+- **Head fails:** the next node becomes head. Writes that were only at the old head and never forwarded were never acknowledged, so nothing promised is lost.
+- **Tail fails:** the previous node becomes the tail. It holds a superset of the old tail's log, so the extra entries now count as committed.
+- **Middle node fails:** its predecessor links to its successor and resends any entries the successor lacks.
+- **New node:** copies state from the tail and joins at the end.
+
+## Costs
+
+- **Write latency grows with chain length**, since the write makes one hop per node.
+- **Reads are served by one node**, the tail, so read throughput is not scaled by adding replicas (variants such as CRAQ let other nodes serve reads of clean data).
+- **One slow node slows every write**, since all writes pass through it.
+- Needs a **reliable coordinator** and a failure detector.
+
+<ConceptWalkthrough title="Write down, read at the end" nodes={[
+  {"id":"head","label":"Head","x":20,"y":50},
+  {"id":"mid","label":"Middle","x":50,"y":28},
+  {"id":"tail","label":"Tail","x":80,"y":50},
+]} edges={[
+  {"from":"head","to":"mid"},
+  {"from":"mid","to":"tail"},
+]} frames={[
+  {"title":"Writes enter at the head","note":"The client sends the write to the head. The head applies it and forwards it. Nothing is acknowledged yet.","active":["head"],"values":{"head":"apply"}},
+  {"title":"The tail acknowledges","note":"The write passes the middle and reaches the tail. Only when the tail applies it does the client hear that it is committed.","active":["mid","tail"],"values":{"tail":"ack"}},
+  {"title":"Reads go to the tail","note":"The tail holds exactly the committed writes, so a read there returns the latest acknowledged value. The head may hold writes not yet committed.","active":["tail"],"values":{"tail":"read"}},
+]} />
+
+## Try it
+
+The demo models a chain of up to four nodes where writes enter at the head and move **one hop at a time** in separate steps, so entries are genuinely in flight. In 500 random runs it also crashes **any** node (head, middle or tail) and adds new nodes at the end by copying the tail. It checks every read from the tail against the latest acknowledged write: **5,959 reads, none missed an acknowledged write**, and no acknowledged entry was ever missing from the tail. Reading from the **head** instead returned a not-yet-committed write in **2,994** of those 5,959 reads, which is why reads must go to the tail.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Node:
+    def __init__(self, name):
+        self.name = name
+        self.log = []                         # ordered entries (seq, key, value)
+
+class Chain:
+    def __init__(self, n):
+        self.nodes = [Node("n%d" % i) for i in range(n)]
+        self.seq = 0
+        self.acked = {}                       # key -> (seq, value): what clients were told is committed
+        self.acked_entries = []               # every acknowledged entry, in order
+
+    def write(self, key, value):
+        self.seq += 1                         # the write enters at the head only; it travels down the chain in later steps
+        self.nodes[0].log.append((self.seq, key, value))
+        self.ack_from_tail()                  # a one-node chain is its own tail, so the write commits at once
+
+    def step(self, rng):
+        # move one pending entry one hop: some node forwards its next unforwarded entry to its successor
+        options = [i for i in range(len(self.nodes) - 1) if len(self.nodes[i].log) > len(self.nodes[i + 1].log)]
+        if options:
+            i = rng.choice(options)
+            nxt = self.nodes[i + 1]
+            nxt.log.append(self.nodes[i].log[len(nxt.log)])
+        self.ack_from_tail()
+
+    def ack_from_tail(self):
+        # the tail applies an entry and that is the moment the client is told "committed"
+        for e in self.nodes[-1].log[len(self.acked_entries):]:
+            self.acked_entries.append(e)
+            self.acked[e[1]] = (e[0], e[2])
+
+    def read_tail(self, key):
+        for seq, k, v in reversed(self.nodes[-1].log):
+            if k == key:
+                return seq, v
+        return None
+
+    def read_head(self, key):
+        for seq, k, v in reversed(self.nodes[0].log):
+            if k == key:
+                return seq, v
+        return None
+
+    def crash(self, i):
+        # remove node i; its predecessor resends whatever the successor is missing
+        del self.nodes[i]                     # each node's log is a prefix of its predecessor's, so no committed entry is lost
+        self.ack_from_tail()                  # if the tail crashed, the new tail holds entries that now count as committed
+
+    def add_tail(self, name):
+        n = Node(name)
+        n.log = list(self.nodes[-1].log)      # state transfer from the current tail
+        self.nodes.append(n)
+
+rng = random.Random(6)
+tail_violations = head_dirty = head_reads = reads = lost_acked = 0
+for run in range(500):
+    c = Chain(4)
+    keys = ["k%d" % i for i in range(4)]
+    for step in range(80):
+        r = rng.random()
+        if r < 0.35:
+            c.write(rng.choice(keys), rng.randrange(1000))
+        elif r < 0.75:
+            c.step(rng)
+        elif r < 0.9:
+            k = rng.choice(keys)
+            reads += 1
+            want = c.acked.get(k)
+            got = c.read_tail(k)
+            if want is not None and got != want:
+                tail_violations += 1
+            head_reads += 1
+            h = c.read_head(k)
+            if h is not None and h != c.acked.get(k) and h[0] > (c.acked.get(k) or (0,))[0]:
+                head_dirty += 1               # the head shows a write that is not committed yet
+        elif r < 0.96 and len(c.nodes) > 1:
+            c.crash(rng.randrange(len(c.nodes)))
+        else:
+            if len(c.nodes) < 4:
+                c.add_tail("new")
+        # durability: every acknowledged entry must still be in the log of every live node eventually; check the tail now
+        tail_entries = set(c.nodes[-1].log)
+        if any(e not in tail_entries for e in c.acked_entries):
+            lost_acked += 1
+print("500 random runs with writes, hops, crashes of any node and node additions")
+print("reads served by the tail:", reads, "; reads that missed an acknowledged write:", tail_violations)
+print("moments when an acknowledged write was missing from the tail:", lost_acked)
+print("reads from the head that returned a not-yet-committed write:", head_dirty, "of", head_reads)
+assert tail_violations == 0 and lost_acked == 0 and head_dirty > 0
+print("tail reads were always consistent with acknowledgements, while head reads can expose writes that are not committed")
+`} />
+
+This is a simplified model: it does not simulate message loss, a coordinator's own failures, or concurrent clients, so it shows the core invariant, not the whole protocol.
+
+## Trade-offs
+
+<TradeOffs caption="Replication layouts" rows={[
+  { option: "Primary with backups", pros: "Familiar; the primary orders writes", cons: "The primary sends every write to all backups", chooseWhen: "Few replicas, simple operations" },
+  { option: "Chain replication", pros: "Strong consistency; load spread along the chain; simple invariant", cons: "Write latency grows with length; reads at one node; needs a coordinator", chooseWhen: "Write-heavy, strongly consistent stores of small replication factor" },
+  { option: "Quorum replication", pros: "Tolerates slow nodes; any replica can serve", cons: "Stronger consistency needs careful read and write quorums", chooseWhen: "Availability over latency, wide-area deployments" },
+  { option: "Consensus log (Raft or Paxos)", pros: "General; handles leader changes safely", cons: "More messages and complexity", chooseWhen: "Replicating arbitrary state machines" }
+]} />
+
+## Pitfalls
+
+- Reading from the head or a middle node and expecting strong consistency.
+- Acknowledging a write before the tail has applied it.
+- Forgetting that a crash during a write can leave different nodes with different prefixes. The reconfiguration must resend the missing entries.
+- No coordinator, or one that can itself split in two, which could create two chains.
+- A chain across wide-area links, where write latency adds up.
+- Adding a node without a full state transfer from the tail.
+
+## What would you choose and why?
+
+You are storing 50 TB of small objects that need strong consistency, with a read-to-write ratio of 1 to 1, in three data centres. Would you use chains, quorums or a consensus log, how long would each chain be, and what would the coordinator do when a node is slow but not dead?
+
+## Quiz
+
+<Quiz id="sd-m09-chain-replication" tags={["replication", "consistency"]} questions={[
+  { type: "mcq", q: "Where do clients send reads in chain replication?", options: ["To the tail", "To the head", "To any node"], answer: 0, explain: "The tail holds exactly the committed writes." },
+  { type: "mcq", q: "Who acknowledges a write?", options: ["The tail, after every node has applied it", "The head immediately", "A majority"], answer: 0, explain: "Acknowledging at the tail means all replicas have it." },
+  { type: "mcq", q: "What happens when the head fails?", options: ["The next node becomes head; unforwarded writes were never acknowledged", "All writes are lost", "The chain stops"], answer: 0, explain: "Nothing promised to a client is lost." },
+  { type: "mcq", q: "What is a cost of long chains?", options: ["Write latency grows with the number of hops", "Reads become inconsistent", "Writes need a quorum"], answer: 0, explain: "Each write travels through every node." }
+]} />

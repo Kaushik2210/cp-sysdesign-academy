@@ -1,0 +1,148 @@
+---
+title: "Shadow Traffic and Replay Testing"
+track: sd
+module: observability
+order: 8
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/observability/safe-deployments-canaries-and-feature-flags"]
+tags: [shadow-traffic, dark-launch, replay-testing, differential-testing, safe-deployment, migration]
+type: lesson
+furtherReading:
+  - title: "Martin Fowler: Dark Launching"
+    url: https://martinfowler.com/bliki/DarkLaunching.html
+  - title: "Martin Fowler: Canary Release"
+    url: https://martinfowler.com/bliki/CanaryRelease.html
+---
+
+## Intuition
+
+A **canary** sends a small share of **real** users to the new version, so a bug in the new version **hurts those users**. **Shadow traffic** (also called a dark launch or traffic mirroring) copies real requests to the new version **in addition** to the old one. The old version still answers the user. The new version's response is **compared with the old one and thrown away**. You learn how the new code behaves on real inputs with **no customer impact**.
+
+It is especially useful when you **rewrite** or **migrate** a component whose behaviour must stay the same: a new pricing engine, a new database, a new search backend, a rewritten service.
+
+## How it works
+
+1. **Mirror** a sample of production requests to the new system, usually asynchronously, so it cannot slow the real response.
+2. **Compare** the new answer with the old one (a **diff**), and log mismatches with the request.
+3. **Investigate** each class of mismatch: a bug in the new code, a bug in the old code, or acceptable noise.
+4. Repeat until the mismatch rate is understood and near zero, then use a canary and a gradual rollout.
+
+## Making it safe and useful
+
+- **No side effects:** the shadow must not charge cards, send emails or write to shared data. Use a sandbox, stub the outputs, or only shadow **read-only** paths.
+- **Normalise noise:** timestamps, random ids and ordering differences make everything look different. **Strip or canonicalise** those fields, and check by comparing the old code with itself, which should give zero diffs.
+- **Sample and cap the load:** the shadow doubles the work, so mirror only a share and keep it from slowing the primary.
+- **Compare behaviour, not just status codes,** and group the diffs so a human can review them.
+- **Capture and replay:** the same idea offline. Record real traffic and replay it against the new version later, which also lets you repeat tests deterministically.
+
+## Limits
+
+It catches wrong **answers** and crashes. It does not show **user reactions**, and it cannot test **write** paths easily. Load on dependencies is real, so shadow traffic can disturb a shared database. Follow it with a canary.
+
+<ConceptWalkthrough title="Answer and compare" nodes={[
+  {"id":"user","label":"User","x":20,"y":50},
+  {"id":"old","label":"Old","x":50,"y":28},
+  {"id":"new","label":"New","x":50,"y":72},
+  {"id":"diff","label":"Diff","x":80,"y":50},
+]} edges={[
+  {"from":"user","to":"old"},
+  {"from":"user","to":"new"},
+  {"from":"old","to":"diff"},
+  {"from":"new","to":"diff"},
+]} frames={[
+  {"title":"Mirror the request","note":"The old system answers the user as usual. A copy of the request is sent to the new system on the side.","active":["user","old","new"],"values":{"new":"copy"}},
+  {"title":"Compare quietly","note":"The new answer is never shown to the user. A diff service compares it with the old answer and records mismatches.","active":["old","new","diff"],"values":{"diff":"compare"}},
+  {"title":"Fix before exposure","note":"Group the mismatches, fix the new code, and repeat. Only a quiet diff earns a canary.","active":["diff"],"values":{"diff":"quiet"}},
+]} />
+
+## Try it
+
+The demo compares an old pricing function with a rewrite over **20,000** synthetic orders. The rewrite has two planted bugs. It uses a greater-than-or-equal test at the 100 discount threshold instead of greater-than, and it rounds shipping and total **separately**. The shadow comparison finds **425 mismatches (2.125 percent)**. Of these, **423** come from orders whose total is exactly 100, and **2** are a one-cent rounding difference, a second bug nobody planted a test for. A 1 percent canary on this sample would have shown 4 customers a wrong price, and shadow traffic shows none. The demo also shows the noise problem: comparing the old code with **itself** gives 1,000 of 1,000 spurious diffs until the timestamp field is dropped, then 0.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+rng = random.Random(14)
+
+def price_old(order):
+    # the current production rule
+    total = sum(item["qty"] * item["price"] for item in order["items"])
+    if total > 100:
+        total = total * 0.9                       # 10 percent off big orders
+    return round(total + order["shipping"], 2)
+
+def price_new(order):
+    # a rewrite with a subtle bug: the discount threshold uses >= and shipping is rounded separately
+    total = sum(item["qty"] * item["price"] for item in order["items"])
+    if total >= 100:
+        total = total * 0.9
+    return round(total, 2) + round(order["shipping"], 2)
+
+def make_order():
+    items = [{"qty": rng.randint(1, 4), "price": rng.choice([5, 9.99, 12.5, 20, 25, 33.33, 50])} for _ in range(rng.randint(1, 5))]
+    return {"items": items, "shipping": rng.choice([0, 4.99, 7.5]), "ts": rng.random()}
+
+orders = [make_order() for _ in range(20000)]
+# in production the old code answers; the new code receives a COPY and its answer is discarded
+mismatch = []
+for o in orders:
+    a, b = price_old(o), price_new(o)
+    if abs(a - b) > 0.005:
+        mismatch.append(o)
+rate = len(mismatch) / len(orders)
+print("shadow comparison over", len(orders), "orders:", len(mismatch), "mismatches (", round(rate * 100, 3), "percent )")
+
+def total_of(o):
+    return sum(i["qty"] * i["price"] for i in o["items"])
+
+at_threshold = [o for o in mismatch if total_of(o) == 100]
+rounding = [o for o in mismatch if total_of(o) != 100]
+print("mismatches caused by the >= versus > threshold (order total exactly 100):", len(at_threshold))
+print("mismatches caused by rounding shipping and total separately (a cent off):", len(rounding), "- a second, subtler bug the comparison also found")
+assert len(at_threshold) + len(rounding) == len(mismatch) and all(abs(price_old(o) - price_new(o)) < 0.0101 for o in rounding)
+
+# a canary that sends 1 percent of real traffic to the new code would show customers the wrong price
+canary_victims = sum(1 for o in mismatch if rng.random() < 0.01)
+print("customers shown a wrong price by a 1 percent canary in this sample:", canary_victims, "; by shadow traffic: 0")
+
+# nondeterministic fields must be normalised before diffing, or every request looks different
+def response(o, stamp):
+    return {"price": price_old(o), "generated_at": stamp}
+noisy = sum(1 for o in orders[:1000] if response(o, rng.random()) != response(o, rng.random()))
+clean = sum(1 for o in orders[:1000] if {k: v for k, v in response(o, rng.random()).items() if k != "generated_at"} != {k: v for k, v in response(o, rng.random()).items() if k != "generated_at"})
+print("diffs seen when comparing the same code to itself: raw", noisy, "of 1000; after dropping the timestamp field", clean)
+assert noisy > 900 and clean == 0
+`} />
+
+The data is random and the number of canary victims varies with the random draw.
+
+## Trade-offs
+
+<TradeOffs caption="Testing a replacement on real traffic" rows={[
+  { option: "Staging tests only", pros: "No production risk", cons: "Synthetic inputs miss real edge cases", chooseWhen: "Early development" },
+  { option: "Shadow traffic", pros: "Real inputs; zero user impact; finds edge cases", cons: "Doubles some load; needs side-effect isolation and a diff tool", chooseWhen: "Rewrites and migrations with read-only or sandboxed paths" },
+  { option: "Canary release", pros: "Measures real user outcomes", cons: "Real users see any bug", chooseWhen: "After shadow comparison is quiet" },
+  { option: "Record and replay", pros: "Repeatable; can run at any speed", cons: "Recorded traffic ages; stateful systems are hard to replay", chooseWhen: "Regression suites built from production traffic" }
+]} />
+
+## Pitfalls
+
+- Shadowing a path with side effects such as payments, emails or writes.
+- Comparing responses without removing timestamps, ids and ordering noise.
+- Letting the shadow slow the real request, by calling it synchronously.
+- Ignoring mismatches that are bugs in the **old** system. Decide which is right.
+- Mirroring all traffic and overloading the new system or its dependencies.
+- Declaring success from a small sample that never touches rare inputs.
+
+## What would you choose and why?
+
+You are replacing the search ranking service that serves all of your product pages. How would you set up shadow comparison, what would you compare when the results are lists whose order may legitimately differ, and what mismatch rate would you accept before starting a canary?
+
+## Quiz
+
+<Quiz id="sd-m08-shadow-traffic" tags={["deployments", "testing"]} questions={[
+  { type: "mcq", q: "What happens to the new version's response in shadow traffic?", options: ["It is compared with the old response and discarded", "It is shown to half the users", "It replaces the old response"], answer: 0, explain: "Users only ever see the old system's answer." },
+  { type: "mcq", q: "Why compare the old system with itself first?", options: ["To find noise such as timestamps that causes false diffs", "To test the network", "To warm the cache"], answer: 0, explain: "A correct comparison should give zero diffs for identical code." },
+  { type: "mcq", q: "What is the main danger of shadowing?", options: ["Side effects such as charging a card twice", "It makes users slower always", "It needs no storage"], answer: 0, explain: "Mirror only safe or sandboxed paths." },
+  { type: "mcq", q: "How does it differ from a canary?", options: ["Shadow users never see the new answer, a canary's users do", "A canary has no users", "They are identical"], answer: 0, explain: "Shadowing has no customer impact." }
+]} />
