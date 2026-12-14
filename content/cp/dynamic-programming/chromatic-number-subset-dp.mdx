@@ -1,0 +1,175 @@
+---
+title: "Chromatic Number by Subset DP"
+track: cp
+module: dynamic-programming
+order: 11
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/dynamic-programming/bitmask-dp"]
+tags: [graph-coloring, chromatic-number, subset-dp, independent-sets, greedy-coloring, np-hard]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Graph coloring"
+    url: https://en.wikipedia.org/wiki/Graph_coloring
+  - title: "Wikipedia: Petersen graph"
+    url: https://en.wikipedia.org/wiki/Petersen_graph
+---
+
+## Intuition
+
+A **proper colouring** gives each vertex a colour so that adjacent vertices differ. The **chromatic number** is the fewest colours needed. Scheduling exams with no clashes, assigning radio frequencies, and register allocation all reduce to it. Finding it is **NP-hard**, but for **small graphs**, up to about 16 to 20 vertices, a subset DP solves it exactly.
+
+## The DP
+
+A colour class is an **independent set**: no two of its vertices are adjacent. So a colouring with k colours is a partition of the vertices into k independent sets.
+
+1. Compute **ind[mask]**, whether the vertex set mask is independent. It is, if ind[mask without its lowest vertex] is true and that lowest vertex has no neighbour in the rest. This takes O(2 to the n) time.
+2. Let **best[mask]** be the fewest independent sets needed to cover mask. Then best[0] = 0, and for each mask choose an independent subset **sub that contains the lowest vertex of mask** (to avoid counting the same partition in different orders) and take best[mask without sub] + 1.
+3. The answer is best[all vertices].
+
+Enumerating all submasks of all masks costs **O(3 to the n)**. A faster method with inclusion-exclusion reaches O(2 to the n times n), useful for larger n.
+
+## Bounds and heuristics
+
+- **Greedy colouring** in a fixed order never uses more than **max degree + 1** colours, but can use far more than the optimum, depending on the order.
+- A **clique** of size k forces at least k colours, and a graph with no odd cycle is 2-colourable (bipartite).
+- The Petersen graph has no triangles, yet needs 3 colours.
+
+<ConceptWalkthrough
+  title="Cover with independent sets"
+  nodes={[
+    {id: "set", label: "all", x: 20, y: 50},
+    {id: "ind", label: "indep", x: 50, y: 28},
+    {id: "rest", label: "rest", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "set", to: "ind"},
+    {from: "ind", to: "rest"},
+    {from: "rest", to: "set"},
+  ]}
+  frames={[
+    {title: "Pick a colour class", note: "Choose an independent set that contains the lowest uncovered vertex. It will share one colour.", active: ["set", "ind"], values: {ind: "colour"}},
+    {title: "Recurse on the rest", note: "Remove that set. The remaining vertices need best[rest] more colours.", active: ["ind", "rest"], values: {rest: "best"}},
+    {title: "Take the minimum", note: "Over all such choices, best of the set is the smallest best of the rest plus one.", active: ["rest", "set"], values: {set: "min"}},
+  ]}
+/>
+
+## Check it
+
+The demo implements the subset DP with bit masks. It compares the result with an **exhaustive search over all colourings** on **250 random graphs of up to 7 vertices**, and asserts the greedy colouring never beats it and the chromatic number never exceeds max degree + 1. It also builds a **crown graph** of 12 vertices, which needs only 2 colours, where greedy colouring in a bad vertex order uses 6, and in a good order uses 2. Finally it verifies that the Petersen graph has chromatic number 3.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import random
+
+def chromatic_number(n, adj):
+    # dp over subsets: independent[mask] is True if mask has no internal edge;
+    # best[mask] = least number of independent sets that cover mask
+    ind = [True] * (1 << n)
+    for mask in range(1, 1 << n):
+        low = (mask & -mask).bit_length() - 1
+        rest = mask & (mask - 1)
+        ind[mask] = ind[rest] and not (adj[low] & rest)
+    INF = 99
+    best = [INF] * (1 << n)
+    best[0] = 0
+    for mask in range(1, 1 << n):
+        low = mask & -mask
+        sub = mask
+        while sub:
+            if sub & low and ind[sub] and best[mask ^ sub] + 1 < best[mask]:
+                best[mask] = best[mask ^ sub] + 1
+            sub = (sub - 1) & mask
+    return best[(1 << n) - 1]
+
+def brute_chromatic(n, edges):
+    for k in range(1, n + 1):
+        for col in itertools.product(range(k), repeat=n):
+            if col[0] != 0:
+                continue
+            if all(col[u] != col[v] for u, v in edges):
+                return k
+    return n
+
+def greedy_colors(n, adj_list, order):
+    col = {}
+    for v in order:
+        used = {col[u] for u in adj_list[v] if u in col}
+        c = 0
+        while c in used:
+            c += 1
+        col[v] = c
+    return max(col.values()) + 1 if col else 0
+
+rng = random.Random(10)
+checked = 0
+for trial in range(250):
+    n = rng.randint(1, 7)
+    p = rng.random()
+    edges = [(u, v) for u in range(n) for v in range(u + 1, n) if rng.random() < p]
+    adj = [0] * n
+    adj_list = [[] for _ in range(n)]
+    for u, v in edges:
+        adj[u] |= 1 << v
+        adj[v] |= 1 << u
+        adj_list[u].append(v)
+        adj_list[v].append(u)
+    chi = chromatic_number(n, adj)
+    assert chi == brute_chromatic(n, edges)
+    assert greedy_colors(n, adj_list, range(n)) >= chi                # greedy never beats the optimum
+    max_deg = max((len(a) for a in adj_list), default=0)
+    assert chi <= max_deg + 1                                         # Brooks-style bound: greedy gives at most max degree + 1
+    checked += 1
+print("the subset DP matches brute force on", checked, "random graphs with up to 7 vertices; greedy never goes below it and chi <= max degree + 1")
+
+# a graph where greedy order matters: a crown graph needs 2 colours but a bad order uses many
+k = 6
+n = 2 * k
+adj_list = [[] for _ in range(n)]
+adj = [0] * n
+edges = []
+for i in range(k):
+    for j in range(k):
+        if i != j:
+            u, v = i, k + j
+            edges.append((u, v))
+            adj_list[u].append(v)
+            adj_list[v].append(u)
+            adj[u] |= 1 << v
+            adj[v] |= 1 << u
+bad_order = [x for i in range(k) for x in (i, k + i)]
+print("crown graph on", n, "vertices: optimal", chromatic_number(n, adj), "colours; greedy in a bad order uses", greedy_colors(n, adj_list, bad_order), "; in a good order", greedy_colors(n, adj_list, list(range(k)) + list(range(k, n))))
+assert chromatic_number(n, adj) == 2 and greedy_colors(n, adj_list, bad_order) > 2
+
+# the Petersen graph needs 3 colours
+pet_edges = [(i, (i + 1) % 5) for i in range(5)] + [(5 + i, 5 + (i + 2) % 5) for i in range(5)] + [(i, i + 5) for i in range(5)]
+adj = [0] * 10
+for u, v in pet_edges:
+    adj[u] |= 1 << v
+    adj[v] |= 1 << u
+print("Petersen graph chromatic number:", chromatic_number(10, adj))
+assert chromatic_number(10, adj) == 3
+`} />
+
+## Pitfalls
+
+- Enumerating submasks without requiring the lowest vertex, which multiplies the work by the number of orderings.
+- Computing independence by scanning all pairs for every mask, instead of using the previous mask.
+- Using this for n beyond about 20, where memory for 2 to the n states and time for 3 to the n both explode.
+- Assuming greedy colouring is optimal because it uses few colours on one input.
+- Forgetting the empty graph, with chromatic number 0, and the edgeless graph, with 1.
+- Mixing up independent sets and cliques when taking the complement graph.
+
+## Practice
+
+1. Count the proper colourings with exactly k colours using inclusion-exclusion over independent sets.
+2. Find the chromatic number of a graph with 18 vertices using the faster inclusion-exclusion formula.
+3. Decide whether a graph is 3-colourable by backtracking with the most constrained vertex first.
+
+## Quiz
+
+<Quiz id="cp-m11-chromatic-subset-dp" tags={["graph-coloring", "bitmask-dp"]} questions={[
+  {type: "mcq", q: "What is a colour class in a proper colouring?", options: ["An independent set of vertices", "A clique", "A connected component"], answer: 0, explain: "No two vertices of the same colour are adjacent."},
+  {type: "mcq", q: "Why force the chosen subset to contain the lowest vertex of the mask?", options: ["To count each partition once instead of in every order", "To make the set larger", "It is required by the graph"], answer: 0, explain: "Otherwise the same partition is reached many times."},
+  {type: "mcq", q: "What is the time of the plain subset DP?", options: ["O(3 to the n)", "O(n squared)", "O(n log n)"], answer: 0, explain: "It enumerates every submask of every mask."},
+  {type: "mcq", q: "How many colours does greedy colouring need at most?", options: ["Max degree plus 1", "Exactly the chromatic number", "Two"], answer: 0, explain: "A vertex always has a free colour among max degree + 1."}
+]} />

@@ -1,0 +1,182 @@
+---
+title: "Flows with Lower Bounds and Circulations"
+track: cp
+module: graphs-ii
+order: 18
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/graphs/maximum-flow"]
+tags: [circulation, lower-bounds, max-flow, feasibility, demands, reductions]
+type: lesson
+furtherReading:
+  - title: "CP-Algorithms: Flows with demands"
+    url: https://cp-algorithms.com/graph/flow_with_demands.html
+  - title: "Wikipedia: Circulation problem"
+    url: https://en.wikipedia.org/wiki/Circulation_problem
+---
+
+## Intuition
+
+Ordinary max-flow lets each edge carry anything from **0 up to its capacity**. Many problems need an edge to carry **at least** some amount: a road that must be used by at least 2 vehicles, a job that needs at least 3 workers. Each edge now has a **lower bound** low and an **upper bound** high. The question changes from "how much can flow" to "**does any valid flow exist**", and if so, find one. A flow that conserves at every vertex and respects all the bounds, with no designated source or sink, is a **feasible circulation**.
+
+## The reduction
+
+Remove the lower bounds by **forcing them out of the way**:
+
+1. For every edge u to v with bounds [low, high], keep an edge of capacity **high - low**. The remaining capacity is what is optional.
+2. The forced amount low leaves u and arrives at v regardless. Track each vertex's **excess**: the sum of the lower bounds entering it minus those leaving it.
+3. Add a **super source S** and **super sink T**. A vertex with positive excess has more forced inflow than outflow, so it must send the surplus on: add an edge **S to v** with capacity equal to its excess. A vertex with negative excess needs extra inflow: add **v to T** with that capacity.
+4. Run max-flow from S to T. A feasible circulation exists **if and only if the flow saturates every edge out of S**, so the flow value equals the total of the positive excesses.
+
+To recover the actual flow on an edge, add its lower bound back to the flow found on the reduced edge.
+
+## Variants
+
+- **With a source and sink** and a requirement of a given amount: add an edge from the sink back to the source with a wide range, then test feasibility, then find the maximum or minimum flow by adjusting that return edge.
+- **Vertex demands:** a vertex that must absorb or emit a fixed amount is handled in the same way as the excess.
+- Assignment problems with **minimum coverage**, such as each worker needing at least one job.
+
+<ConceptWalkthrough
+  title="Peel off the minimums"
+  nodes={[
+    {id: "s", label: "S", x: 20, y: 50},
+    {id: "v", label: "v", x: 50, y: 28},
+    {id: "t", label: "T", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "s", to: "v"},
+    {from: "v", to: "t"},
+  ]}
+  frames={[
+    {title: "Subtract the lower bounds", note: "Each edge keeps only its optional part, high minus low. The forced amount is treated as already flowing.", active: ["v"], values: {v: "high-low"}},
+    {title: "Record the excess", note: "A vertex with more forced inflow than outflow gets an edge from S for the surplus. One with a deficit gets an edge to T.", active: ["s", "v", "t"], values: {s: "excess"}},
+    {title: "Saturate the source edges", note: "Run max-flow from S to T. If it saturates every edge out of S, a valid circulation exists.", active: ["s", "t"], values: {t: "full?"}},
+  ]}
+/>
+
+## Check it
+
+The demo builds the reduction with a Dinic max-flow and compares it with an **exhaustive search over every assignment** of flow values within the bounds on **1,500 random small graphs** (2 to 5 vertices, 2 to 6 edges, bounds up to 4). The two always agree: 309 instances were feasible and 1,191 were not, so the test exercises both answers. It also shows a directed triangle that must carry 2 to 5 units per edge is feasible, and the same triangle with one edge forced to carry exactly 1, while the next edge needs at least 2, is not.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import random
+from collections import deque
+
+class Dinic:
+    def __init__(self, n):
+        self.n = n
+        self.g = [[] for _ in range(n)]
+    def add(self, u, v, c):
+        self.g[u].append([v, c, len(self.g[v])])
+        self.g[v].append([u, 0, len(self.g[u]) - 1])
+    def maxflow(self, s, t):
+        flow = 0
+        while True:
+            level = [-1] * self.n
+            level[s] = 0
+            q = deque([s])
+            while q:
+                u = q.popleft()
+                for v, c, _ in self.g[u]:
+                    if c > 0 and level[v] < 0:
+                        level[v] = level[u] + 1
+                        q.append(v)
+            if level[t] < 0:
+                return flow
+            it = [0] * self.n
+            def dfs(u, f):
+                if u == t:
+                    return f
+                while it[u] < len(self.g[u]):
+                    e = self.g[u][it[u]]
+                    v, c, r = e
+                    if c > 0 and level[v] == level[u] + 1:
+                        d = dfs(v, min(f, c))
+                        if d:
+                            e[1] -= d
+                            self.g[v][r][1] += d
+                            return d
+                    it[u] += 1
+                return 0
+            while True:
+                f = dfs(s, 10 ** 9)
+                if not f:
+                    break
+                flow += f
+
+def feasible_circulation(n, edges):
+    # edges: (u, v, low, high). Reduce to max flow with a super source and sink.
+    S, T = n, n + 1
+    d = Dinic(n + 2)
+    excess = [0] * n
+    for u, v, lo, hi in edges:
+        d.add(u, v, hi - lo)
+        excess[v] += lo
+        excess[u] -= lo
+    need = 0
+    for v in range(n):
+        if excess[v] > 0:
+            d.add(S, v, excess[v])
+            need += excess[v]
+        elif excess[v] < 0:
+            d.add(v, T, -excess[v])
+    return d.maxflow(S, T) == need
+
+def brute_feasible(n, edges):
+    # try every assignment of flow values within the bounds and test conservation
+    ranges = [range(lo, hi + 1) for _, _, lo, hi in edges]
+    for vals in itertools.product(*ranges):
+        bal = [0] * n
+        for (u, v, _, _), x in zip(edges, vals):
+            bal[u] -= x
+            bal[v] += x
+        if all(b == 0 for b in bal):
+            return True
+    return False
+
+rng = random.Random(3)
+agree = yes = 0
+for trial in range(1500):
+    n = rng.randint(2, 5)
+    m = rng.randint(2, 6)
+    edges = []
+    for _ in range(m):
+        u, v = rng.sample(range(n), 2)
+        lo = rng.randint(0, 2)
+        hi = lo + rng.randint(0, 2)
+        edges.append((u, v, lo, hi))
+    a, b = feasible_circulation(n, edges), brute_feasible(n, edges)
+    assert a == b, (n, edges)
+    agree += 1
+    yes += a
+print("flow with lower bounds: the reduction agrees with brute force on", agree, "random instances;", yes, "were feasible and", agree - yes, "were not")
+cycle = [(0, 1, 2, 5), (1, 2, 2, 5), (2, 0, 2, 5)]
+print("a directed triangle that must carry 2 to 5 units on each edge is feasible:", feasible_circulation(3, cycle))
+assert feasible_circulation(3, cycle)
+print("the same triangle with one edge forced to exactly 1 but another to at least 2:", feasible_circulation(3, [(0, 1, 1, 1), (1, 2, 2, 5), (2, 0, 2, 5)]))
+assert not feasible_circulation(3, [(0, 1, 1, 1), (1, 2, 2, 5), (2, 0, 2, 5)])
+`} />
+
+## Pitfalls
+
+- Reducing the capacity but forgetting to add the **excess edges** from S and to T.
+- Computing the excess with the wrong sign. The vertex receiving forced flow has positive excess and sends it out.
+- Checking only that max-flow is positive. Feasibility needs it to **equal the total demand**.
+- Forgetting to add the lower bound back when reporting the real flow on each edge.
+- Lower bound larger than the upper bound, which is infeasible immediately.
+- Using this when the bounds are real numbers with tiny differences, where exact capacities are needed.
+
+## Practice
+
+1. Schedule workers over days when each day needs at least a given number of workers and each worker can work at most a number of days.
+2. Find the minimum feasible flow from a source to a sink by first finding a feasible flow, then pushing flow back from the sink.
+3. Decide if a graph can be oriented so that every vertex has in-degree between given bounds.
+
+## Quiz
+
+<Quiz id="cp-m18-flow-lower-bounds" tags={["flows", "circulation"]} questions={[
+  {type: "mcq", q: "What capacity does an edge keep after removing its lower bound?", options: ["high minus low", "high", "low"], answer: 0, explain: "Only the optional part remains to be routed."},
+  {type: "mcq", q: "When does a feasible circulation exist?", options: ["When the max-flow from S to T saturates all edges out of S", "When the max-flow is positive", "When every lower bound is zero"], answer: 0, explain: "Every forced surplus must be routed away."},
+  {type: "mcq", q: "What does a vertex with positive excess get?", options: ["An edge from S with capacity equal to the excess", "An edge to T", "Nothing"], answer: 0, explain: "It has forced inflow that must be passed on."},
+  {type: "mcq", q: "How do you find the real flow on an edge?", options: ["Add the lower bound back to the reduced flow", "Subtract the lower bound", "It equals the capacity"], answer: 0, explain: "The forced part was removed from the reduced edge."}
+]} />

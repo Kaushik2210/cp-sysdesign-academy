@@ -1,0 +1,173 @@
+---
+title: "Borůvka's Algorithm for Minimum Spanning Trees"
+track: cp
+module: graphs-ii
+order: 17
+difficulty: medium
+estMinutes: 30
+prerequisites: ["cp/graphs/minimum-spanning-tree"]
+tags: [boruvka, minimum-spanning-tree, union-find, parallel-algorithms, tie-breaking]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Borůvka's algorithm"
+    url: https://en.wikipedia.org/wiki/Bor%C5%AFvka%27s_algorithm
+---
+
+## Intuition
+
+Kruskal's algorithm sorts all edges and adds them one at a time. Prim's algorithm grows one tree. **Borůvka's algorithm** is the oldest minimum spanning tree method (1926) and works in **rounds** over all the components at once:
+
+1. Start with every vertex as its own component.
+2. **In each round**, for every component find the **cheapest edge leaving it**.
+3. Add all those edges at the same time, which merges components.
+4. Repeat until a single component remains.
+
+The key fact is the **cut property**: the cheapest edge leaving **any** component belongs to some minimum spanning tree. So every edge chosen in a round is safe.
+
+## Why it is fast
+
+Every component picks an edge, and each picked edge joins it to another component. So every component is merged with at least one other, and the number of components **at least halves** in each round. After at most about log2 of n rounds, one component remains. Each round scans all the edges once, so the total time is **O(m log n)**, the same as sorting-based methods, with no sorting and a very regular structure.
+
+## When it is the right tool
+
+- **Parallel and distributed** settings: each component's cheapest-edge search is independent, so the rounds map directly onto many workers.
+- As the first phase of faster algorithms, which run a few Borůvka rounds to shrink the graph.
+- **Problems that ask for the process itself**: the number of rounds, or an MST on a graph defined implicitly, where you can find a component's cheapest outgoing edge by a data structure query but cannot list all the edges.
+
+## The tie-breaking trap
+
+The cut property assumes edges can be compared strictly. If several edges have **equal weight**, picking cheapest edges independently can select **a cycle**. In a triangle with three equal edges, each component may choose a different edge and together they form a cycle. The fix is a **consistent tie-break**, such as comparing (weight, edge index), so all components agree on one total order. Using a union-find structure when adding the chosen edges, and skipping those that no longer join different components, is a second safeguard.
+
+<ConceptWalkthrough
+  title="Round of cheapest edges"
+  nodes={[
+    {id: "a", label: "A", x: 20, y: 28},
+    {id: "b", label: "B", x: 20, y: 72},
+    {id: "c", label: "C", x: 80, y: 28},
+    {id: "d", label: "D", x: 80, y: 72},
+  ]}
+  edges={[
+    {from: "a", to: "b"},
+    {from: "a", to: "c"},
+    {from: "b", to: "d"},
+    {from: "c", to: "d"},
+  ]}
+  frames={[
+    {title: "Every part picks its cheapest", note: "Each component looks at the edges leaving it and marks the cheapest one, using a fixed tie-break.", active: ["a", "b", "c", "d"], values: {a: "min", d: "min"}},
+    {title: "Add all chosen edges", note: "All the marked edges join at once, unless one would join two parts that are already connected.", active: ["a", "b"], values: {b: "joined"}},
+    {title: "Components halve", note: "At least half of the components disappear each round, so about log n rounds finish the job.", active: ["c", "d"], values: {d: "half"}},
+  ]}
+/>
+
+## Check it
+
+The demo implements Borůvka with a union-find structure and an (weight, index) tie-break. On **400 random connected graphs with deliberately tied weights** (weights drawn from 1 to 20), its total weight and edge count equal Kruskal's every time, and the number of rounds never exceeds the bit length of n; the worst observed ratio of rounds to that bound was 0.75. It shows a triangle of equal weights producing a tree of 2 edges, and a graph of 5,000 vertices and about 25,000 edges that finishes in 6 rounds with the same weight as Kruskal.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class DSU:
+    def __init__(self, n):
+        self.p = list(range(n))
+    def find(self, x):
+        while self.p[x] != x:
+            self.p[x] = self.p[self.p[x]]
+            x = self.p[x]
+        return x
+    def union(self, a, b):
+        a, b = self.find(a), self.find(b)
+        if a == b:
+            return False
+        self.p[a] = b
+        return True
+
+def kruskal(n, edges):
+    d, total, used = DSU(n), 0, 0
+    for w, u, v in sorted(edges):
+        if d.union(u, v):
+            total += w
+            used += 1
+    return total, used
+
+def boruvka(n, edges):
+    # edges are (weight, u, v) with DISTINCT weights, or ties broken by the edge index
+    d = DSU(n)
+    total, used, rounds = 0, 0, 0
+    comps = n
+    while comps > 1:
+        cheapest = {}
+        for idx, (w, u, v) in enumerate(edges):
+            a, b = d.find(u), d.find(v)
+            if a == b:
+                continue
+            for c in (a, b):
+                if c not in cheapest or (w, idx) < (edges[cheapest[c]][0], cheapest[c]):
+                    cheapest[c] = idx
+        if not cheapest:
+            break                                         # the graph is disconnected
+        rounds += 1
+        for idx in set(cheapest.values()):
+            w, u, v = edges[idx]
+            if d.union(u, v):
+                total += w
+                used += 1
+                comps -= 1
+    return total, used, rounds
+
+rng = random.Random(8)
+max_rounds_ratio = 0
+for trial in range(400):
+    n = rng.randint(2, 60)
+    # a connected random graph: a random spanning path plus extra edges; WEIGHTS CAN TIE on purpose
+    edges = []
+    order = list(range(n))
+    rng.shuffle(order)
+    for i in range(n - 1):
+        edges.append((rng.randint(1, 20), order[i], order[i + 1]))
+    for _ in range(rng.randint(0, 3 * n)):
+        u, v = rng.randrange(n), rng.randrange(n)
+        if u != v:
+            edges.append((rng.randint(1, 20), u, v))
+    kt, ku = kruskal(n, edges)
+    bt, bu, rounds = boruvka(n, edges)
+    assert kt == bt and ku == bu == n - 1
+    assert rounds <= max(1, n.bit_length())                # components at least halve each round
+    max_rounds_ratio = max(max_rounds_ratio, rounds / max(1, n.bit_length()))
+print("on 400 random connected graphs with tied weights, Boruvka's tree weight equals Kruskal's every time")
+print("rounds never exceeded log2(n) rounded up; the worst ratio of rounds to that bound was", round(max_rounds_ratio, 2))
+
+# tie-breaking matters: without a consistent rule, ties can create a cycle
+triangle = [(1, 0, 1), (1, 1, 2), (1, 0, 2)]
+print("a triangle of equal weights: Boruvka with an index tie-break gives weight", boruvka(3, triangle)[0], "using", boruvka(3, triangle)[1], "edges")
+assert boruvka(3, triangle)[:2] == (2, 2)
+# a bigger run showing the round count
+n = 5000
+edges = [(rng.randint(1, 10 ** 6), i, i + 1) for i in range(n - 1)] + [(rng.randint(1, 10 ** 6), rng.randrange(n), rng.randrange(n)) for _ in range(20000)]
+edges = [e for e in edges if e[1] != e[2]]
+bt, bu, rounds = boruvka(n, edges)
+assert bt == kruskal(n, edges)[0]
+print("n = 5000, m =", len(edges), ": Boruvka finished in", rounds, "rounds (log2 n is about", n.bit_length(), ") with the same weight as Kruskal")
+`} />
+
+## Pitfalls
+
+- No tie-break, which can add a cycle when weights are equal.
+- Forgetting to re-check connectivity when adding the chosen edges. Two components may choose each other's edge, and the same edge should be added once.
+- Looping forever on a **disconnected** graph. Stop when no component has an outgoing edge, and report a forest.
+- Scanning the edge list again in every round when the graph is huge, instead of contracting components and dropping internal edges.
+- Believing the number of rounds is always log n. It is at most that, and often much fewer.
+- Using it as a replacement for Kruskal in ordinary problems, where Kruskal is shorter.
+
+## Practice
+
+1. Compute an MST on points in the plane where an edge's weight is the distance, finding each component's cheapest outgoing edge with a k-d tree.
+2. Count how many edges are chosen in each round for a path graph with increasing weights.
+3. Show that without a tie-break, Borůvka can fail on a cycle of four equal edges.
+
+## Quiz
+
+<Quiz id="cp-m22-boruvka" tags={["mst", "union-find"]} questions={[
+  {type: "mcq", q: "What does Borůvka's algorithm do in each round?", options: ["Every component adds its cheapest outgoing edge", "It sorts all edges", "It grows one tree from a root"], answer: 0, explain: "All components act at once, which merges them."},
+  {type: "mcq", q: "Why are there at most about log n rounds?", options: ["Each round at least halves the number of components", "Each round removes one vertex", "The edges are sorted"], answer: 0, explain: "Every component merges with at least one other."},
+  {type: "mcq", q: "What can go wrong with tied edge weights?", options: ["Components may choose edges that form a cycle", "The algorithm is faster", "Nothing"], answer: 0, explain: "Use a consistent tie-break such as the edge index."},
+  {type: "mcq", q: "What makes it suit parallel machines?", options: ["Each component's cheapest-edge search is independent", "It needs no edges", "It uses a single thread"], answer: 0, explain: "The work in a round splits across components."}
+]} />
