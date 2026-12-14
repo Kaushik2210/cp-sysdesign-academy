@@ -1,0 +1,166 @@
+---
+title: "Counting Linear Extensions of a Partial Order"
+track: cp
+module: dynamic-programming
+order: 12
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/dynamic-programming/bitmask-dp"]
+tags: [linear-extensions, topological-orders, partial-order, bitmask-dp, hook-length-formula]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Linear extension"
+    url: https://en.wikipedia.org/wiki/Linear_extension
+---
+
+## Intuition
+
+A **partial order** says only some pairs of items must come in a given order: task A before task B, course 1 before course 2. A **linear extension** is a complete ordering of all items that respects every such constraint. In graph terms, it is a **topological order** of the DAG, and we want to **count** them.
+
+Counting topological orders is **#P-hard** in general, but for up to about 20 elements a **bitmask DP over downsets** works well.
+
+## The DP
+
+A set S of items can be the **first** items placed only if it is a **downset**: whenever an item is in S, everything it must follow is also in S. Let ways[S] be the number of orders of the items in S that respect the constraints.
+
+1. ways[empty set] = 1.
+2. From S, you may place any item v **not in S** whose required predecessors are **all in S**. Then ways[S plus v] += ways[S].
+3. The answer is ways[all items].
+
+Only downsets are ever reached, so the work is the **number of downsets** times n, which can be **far less than 2 to the n** when the order has many constraints.
+
+## Special structures
+
+- **No constraints:** n! orders.
+- **A single chain:** exactly 1.
+- **A rooted forest** (each item must follow its parent): **n! divided by the product of all subtree sizes**. This is the **hook length formula** for trees.
+- **Two independent chains** of a and b items: the binomial coefficient C(a + b, a), since you only choose which positions the first chain takes.
+
+<ConceptWalkthrough
+  title="Grow a downset"
+  nodes={[
+    {id: "empty", label: "Empty", x: 18, y: 50},
+    {id: "part", label: "Downset", x: 50, y: 28},
+    {id: "all", label: "All", x: 82, y: 50},
+  ]}
+  edges={[
+    {from: "empty", to: "part"},
+    {from: "part", to: "all"},
+  ]}
+  frames={[
+    {title: "Start with nothing placed", note: "There is exactly one way to arrange no items.", active: ["empty"], values: {empty: "1"}},
+    {title: "Add any ready item", note: "An item is ready when everything it must follow is already placed. Each choice adds its count to the next set.", active: ["empty", "part"], values: {part: "+ways"}},
+    {title: "Read the full set", note: "When every item is placed, the stored count is the number of valid orders.", active: ["all"], values: {all: "answer"}},
+  ]}
+/>
+
+## Check it
+
+The demo counts with the downset DP and compares with **brute force over all permutations** on **300 random partial orders** of up to 7 elements. It confirms 8 free elements give 8 factorial, a chain gives 1, and the hook length formula matches the DP on **100 random rooted forests**. Finally, two interleaved chains of 8 items give 12,870, equal to C(16, 8), while the DP visits only **81 downsets** instead of all 65,536 masks.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import math
+import random
+
+def count_dp(n, pred):
+    # pred[v] is a bitmask of elements that must come before v
+    ways = [0] * (1 << n)
+    ways[0] = 1
+    for mask in range(1 << n):
+        if not ways[mask]:
+            continue
+        for v in range(n):
+            if not mask >> v & 1 and pred[v] & mask == pred[v]:
+                ways[mask | 1 << v] += ways[mask]
+    return ways[(1 << n) - 1]
+
+def count_brute(n, pred):
+    total = 0
+    for perm in itertools.permutations(range(n)):
+        seen = 0
+        ok = True
+        for v in perm:
+            if pred[v] & seen != pred[v]:
+                ok = False
+                break
+            seen |= 1 << v
+        total += ok
+    return total
+
+rng = random.Random(16)
+for trial in range(300):
+    n = rng.randint(1, 7)
+    pred = [0] * n
+    for v in range(n):
+        for u in range(v):                       # edges only go from smaller to larger index, so there is no cycle
+            if rng.random() < 0.3:
+                pred[v] |= 1 << u
+    assert count_dp(n, pred) == count_brute(n, pred)
+print("the subset DP over downsets matches brute force on 300 random partial orders of up to 7 elements")
+
+# extreme cases
+n = 8
+print("no constraints, 8 elements:", count_dp(n, [0] * n), "= 8! =", math.factorial(8))
+assert count_dp(n, [0] * n) == math.factorial(8)
+chain = [0] + [1 << (v - 1) for v in range(1, n)]
+print("a single chain of 8:", count_dp(n, chain))
+assert count_dp(n, chain) == 1
+
+# a rooted forest (each element must come after its parent): n! divided by the product of subtree sizes
+for trial in range(100):
+    n = rng.randint(2, 10)
+    parent = [-1] + [rng.randrange(v) if rng.random() < 0.8 else -1 for v in range(1, n)]
+    pred = [0 if p < 0 else 1 << p for p in parent]
+    size = [1] * n
+    for v in range(n - 1, 0, -1):
+        if parent[v] >= 0:
+            size[parent[v]] += size[v]
+    formula = math.factorial(n)
+    for s in size:
+        formula //= s
+    assert count_dp(n, pred) == formula
+print("for 100 random forests the hook length formula n! / product of subtree sizes equals the DP count")
+
+# how the work grows: states reachable are only downsets, far fewer than 2^n for tall posets
+n = 16
+pred = [0] * n
+for v in range(n):
+    if v >= 2:
+        pred[v] = 1 << (v - 2)
+reach = 0
+frontier = {0: 1}
+for _ in range(n):
+    nxt = {}
+    for mask, w in frontier.items():
+        for v in range(n):
+            if not mask >> v & 1 and pred[v] & mask == pred[v]:
+                nxt[mask | 1 << v] = nxt.get(mask | 1 << v, 0) + w
+    reach += len(frontier)
+    frontier = nxt
+print("two interleaved chains of 8: linear extensions", frontier[(1 << n) - 1], "= C(16,8) =", math.comb(16, 8), "; downsets visited:", reach + len(frontier), "of", 1 << n, "masks")
+assert frontier[(1 << n) - 1] == math.comb(16, 8)
+`} />
+
+## Pitfalls
+
+- Looping over all 2 to the n masks without skipping those with zero ways. That is correct but slow for tall orders.
+- Forgetting that the constraints must form a DAG. A cycle gives 0 orders.
+- Overflowing counts. For n = 20 the number can reach 20 factorial, so use big integers or a modulus.
+- Applying the forest formula when an item has two required predecessors.
+- Counting each order once per route to the same set. Add ways, do not add 1.
+- Using a bitmask for more than about 22 items without a plan for memory.
+
+## Practice
+
+1. Count valid course schedules where each course has prerequisites, modulo 1,000,000,007.
+2. Count orders of a poset made of two chains with one cross constraint.
+3. Compute the probability that a random permutation is a linear extension.
+
+## Quiz
+
+<Quiz id="cp-m12-linear-extensions" tags={["bitmask-dp", "topological-order"]} questions={[
+  {type: "mcq", q: "What is a linear extension?", options: ["A full ordering that respects every constraint", "A partial ordering", "The longest chain"], answer: 0, explain: "It is a topological order of the DAG."},
+  {type: "mcq", q: "Which item may be placed next from set S?", options: ["One not in S whose predecessors are all in S", "Any item", "The smallest index"], answer: 0, explain: "All its requirements must already be placed."},
+  {type: "mcq", q: "How many orders does a rooted forest have?", options: ["n! divided by the product of subtree sizes", "n", "2 to the n"], answer: 0, explain: "This is the hook length formula for forests."},
+  {type: "mcq", q: "How many linear extensions do two independent chains of 3 and 2 items have?", options: ["10", "5", "120"], answer: 0, explain: "C(5, 3) = 10."}
+]} />

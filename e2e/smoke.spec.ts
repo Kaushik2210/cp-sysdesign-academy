@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("481");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("484");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 249 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 252 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1845,6 +1845,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/consensus-and-coordination/raft-log-compaction-and-snapshots/", [
       ["State instead of history","Snapshot plus tail"],
+    ], true],
+    ["/cp/graphs-ii/push-relabel-max-flow/", [
+      ["Excess flows downhill","Relabel when stuck"],
+    ], true],
+    ["/cp/graphs-ii/chordal-graphs-and-perfect-elimination/", [
+      ["Search, reverse, verify","Check every later neighbourhood"],
+    ], true],
+    ["/cp/dynamic-programming/counting-linear-extensions/", [
+      ["Grow a downset","Read the full set"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
