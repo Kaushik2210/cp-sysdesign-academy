@@ -1,0 +1,156 @@
+---
+title: "Manhattan Minimum Spanning Tree"
+track: cp
+module: computational-geometry
+order: 15
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/graphs/minimum-spanning-tree", "cp/range-queries/fenwick-trees"]
+tags: [manhattan-distance, minimum-spanning-tree, fenwick-tree, geometry, octants]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Rectilinear minimum spanning tree"
+    url: https://en.wikipedia.org/wiki/Rectilinear_minimum_spanning_tree
+---
+
+## Intuition
+
+Connect n points with minimum total **Manhattan distance**, the sum of the differences in x and y. The complete graph has about n squared over 2 edges, too many for large n. But almost all of them can **never** be in the tree.
+
+## The octant property
+
+Split the directions around a point into **eight** 45-degree wedges. Within one wedge, two other points are closer to **each other** than the farther one is to the centre. So the farther edge is never needed, and each point only needs its **nearest neighbour in each wedge**. Edges work both ways, so **four** wedges are enough.
+
+That leaves at most **4n edges**. Run Kruskal on them.
+
+## Finding the neighbours
+
+For one wedge the condition is: x at least as large, and y - x at least as large. Among those, pick the smallest **x + y**. Sort by x from large to small and keep a **Fenwick tree of minima** indexed by y - x. The other wedges are the same code after swapping or negating coordinates. Total time is O(n log n).
+
+<ConceptWalkthrough
+  title="Keep the nearest per wedge"
+  nodes={[
+    {id: "p", label: "Point", x: 18, y: 50},
+    {id: "near", label: "Near", x: 52, y: 30},
+    {id: "far", label: "Far", x: 82, y: 70},
+  ]}
+  edges={[
+    {from: "p", to: "near"},
+    {from: "near", to: "far"},
+    {from: "p", to: "far"},
+  ]}
+  frames={[
+    {title: "Look in one wedge", note: "Two other points lie in the same 45 degree wedge as seen from this point.", active: ["p", "near", "far"], values: {p: "centre"}},
+    {title: "Drop the long edge", note: "The far point is closer to the near one than to the centre, so that edge is never needed.", active: ["near", "far"], values: {far: "skip"}},
+    {title: "Keep one edge", note: "Only the nearest point of the wedge is linked. Four wedges give at most four edges each.", active: ["p", "near"], values: {near: "keep"}},
+  ]}
+/>
+
+## Check it
+
+The demo compares the result with **Prim's algorithm on all pairs** for **3,000 random point sets**, including duplicates and ties: the tree weight is always the same. For 3,000 points it keeps **11,724** candidate edges instead of **4,498,500** pairs.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def distance(a, b):
+    return abs(a[0] - b[0]) + abs(a[1] - b[1])
+
+def candidate_edges(points):
+    n = len(points)
+    edges = []
+    pts = [list(p) for p in points]
+    for turn in range(4):
+        order = sorted(range(n), key=lambda i: (pts[i][0], pts[i][1]), reverse=True)
+        ranks = {v: r for r, v in enumerate(sorted({p[1] - p[0] for p in pts}, reverse=True))}
+        tree = [(10 ** 18, -1)] * (len(ranks) + 1)          # Fenwick tree of minimum x + y
+        for i in order:
+            x, y = pts[i]
+            r = ranks[y - x] + 1
+            best, k = (10 ** 18, -1), r
+            while k:
+                best = min(best, tree[k])
+                k -= k & -k
+            if best[1] >= 0:
+                edges.append((distance(points[i], points[best[1]]), i, best[1]))
+            k = r
+            while k < len(tree):
+                tree[k] = min(tree[k], (x + y, i))
+                k += k & -k
+        for p in pts:                                       # rotate or mirror for the next octant
+            if turn % 2 == 0:
+                p[0], p[1] = p[1], p[0]
+            else:
+                p[0] = -p[0]
+    return edges
+
+def kruskal(n, edges):
+    parent = list(range(n))
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    total = used = 0
+    for w, a, b in sorted(edges):
+        a, b = find(a), find(b)
+        if a != b:
+            parent[a] = b
+            total += w
+            used += 1
+    assert used == n - 1
+    return total
+
+def prim(points):
+    n = len(points)
+    best = [distance(points[0], p) for p in points]
+    seen = [False] * n
+    seen[0] = True
+    total = 0
+    for _ in range(n - 1):
+        i = min((j for j in range(n) if not seen[j]), key=lambda j: best[j])
+        seen[i] = True
+        total += best[i]
+        for j in range(n):
+            best[j] = min(best[j], distance(points[i], points[j]))
+    return total
+
+rng = random.Random(12)
+for trial in range(3000):
+    n = rng.randint(2, 30)
+    size = rng.choice((3, 10, 1000))                      # small grids give ties and duplicate points
+    points = [(rng.randint(-size, size), rng.randint(-size, size)) for _ in range(n)]
+    edges = candidate_edges(points)
+    assert len(edges) <= 4 * n
+    assert kruskal(n, edges) == prim(points), points
+print("3000 random point sets: the tree from the candidate edges has the same weight as Prim on all pairs")
+
+points = [(rng.randint(0, 10 ** 6), rng.randint(0, 10 ** 6)) for _ in range(3000)]
+edges = candidate_edges(points)
+print("3000 points: %d candidate edges instead of %d pairs" % (len(edges), 3000 * 2999 // 2))
+assert kruskal(3000, edges) == prim(points)
+print("same total weight:", prim(points))
+`} />
+
+## Pitfalls
+
+- Getting a wedge boundary wrong, so ties or duplicate points are lost.
+- Transforming the coordinates and then measuring with the transformed points in a way that changes distance.
+- Using Euclidean distance. This wedge argument is for Manhattan distance.
+- Forgetting coordinate compression for y - x.
+- Expecting the tree to be unique when there are ties.
+- Using it for n of a few thousand, where Prim on all pairs is simpler.
+
+## Practice
+
+1. Split points into k clusters by removing the k - 1 heaviest tree edges.
+2. Answer whether two points are connected using only edges up to a length.
+3. Work out how the problem changes for Chebyshev distance by rotating 45 degrees.
+
+## Quiz
+
+<Quiz id="cp-m15-manhattan-mst" tags={["geometry", "graphs"]} questions={[
+  {type: "mcq", q: "How many candidate edges are needed at most?", options: ["About 4n", "n squared", "n minus 1 exactly before Kruskal"], answer: 0, explain: "One per point for each of four wedges."},
+  {type: "mcq", q: "Why are four wedges enough out of eight?", options: ["Each edge is seen from one of its two ends", "Points are never in the others", "The others are longer"], answer: 0, explain: "Opposite directions give the same edge."},
+  {type: "mcq", q: "What does the Fenwick tree store?", options: ["The minimum x + y over a range of y - x", "A count of points", "Prefix sums of distances"], answer: 0, explain: "It finds the nearest point in the wedge."},
+  {type: "mcq", q: "Which algorithm finishes the job?", options: ["Kruskal on the candidates", "Dijkstra", "Binary search"], answer: 0, explain: "The candidate graph contains a minimum spanning tree."}
+]} />

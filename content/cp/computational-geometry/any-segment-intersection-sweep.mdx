@@ -1,0 +1,166 @@
+---
+title: "Sweeping for Any Intersecting Segments"
+track: cp
+module: computational-geometry
+order: 14
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/computational-geometry/orientation-and-segments"]
+tags: [sweep-line, segments, shamos-hoey, geometry, exact-arithmetic]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Sweep line algorithm"
+    url: https://en.wikipedia.org/wiki/Sweep_line_algorithm
+  - title: "Wikipedia: Bentley-Ottmann algorithm"
+    url: https://en.wikipedia.org/wiki/Bentley%E2%80%93Ottmann_algorithm
+---
+
+## Intuition
+
+Given n segments, do **any two** touch? Testing every pair is O(n squared). The **Shamos-Hoey** sweep does it with O(n) pair tests. It rests on one observation: just before the first intersection, the two segments involved are **neighbours** in the vertical order.
+
+## The sweep
+
+Move a vertical line from left to right and keep the segments it crosses, **ordered by height**. Until something intersects, that order never changes.
+
+- When a segment **starts**, insert it and test it against the neighbours above and below.
+- When a segment **ends**, remove it and test the two that become neighbours.
+- Stop at the first hit.
+
+At equal x, process **starts before ends**, so segments that only meet at an endpoint are caught. A **vertical** segment must be tested against everything within its height range.
+
+With a balanced tree the whole sweep is O(n log n). To report **all** intersections you also need crossing events, which is **Bentley-Ottmann**.
+
+<ConceptWalkthrough
+  title="Only neighbours matter"
+  nodes={[
+    {id: "top", label: "Above", x: 50, y: 20},
+    {id: "new", label: "New", x: 50, y: 50},
+    {id: "bot", label: "Below", x: 50, y: 80},
+    {id: "line", label: "Sweep", x: 15, y: 50},
+  ]}
+  edges={[
+    {from: "line", to: "new"},
+    {from: "new", to: "top"},
+    {from: "new", to: "bot"},
+  ]}
+  frames={[
+    {title: "A segment starts", note: "Find its place in the height order at the current position of the sweep line.", active: ["line", "new"], values: {new: "insert"}},
+    {title: "Test its neighbours", note: "Only the segments just above and below can be the first to meet it.", active: ["new", "top", "bot"], values: {top: "test", bot: "test"}},
+    {title: "A segment ends", note: "Its two neighbours now touch in the order, so test that pair too.", active: ["top", "bot"], values: {new: "gone"}},
+  ]}
+/>
+
+## Check it
+
+The demo compares the sweep with testing **every pair** on **20,000 random sets**, many on tiny grids so that shared endpoints, vertical and collinear cases appear: **15,703** had an intersection and **4,297** did not, and all agree. On 2,000 segments that never cross it makes **1,999** pair tests instead of 1,999,000.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import bisect
+import random
+from fractions import Fraction
+
+def orient(a, b, c):
+    v = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    return (v > 0) - (v < 0)
+
+def on_box(a, b, p):
+    return min(a[0], b[0]) <= p[0] <= max(a[0], b[0]) and min(a[1], b[1]) <= p[1] <= max(a[1], b[1])
+
+def touch(s, t):
+    a, b = s
+    c, d = t
+    o = (orient(a, b, c), orient(a, b, d), orient(c, d, a), orient(c, d, b))
+    if o[0] * o[1] < 0 and o[2] * o[3] < 0:
+        return True
+    return any(x == 0 and on_box(*pair) for x, pair in zip(o, ((a, b, c), (a, b, d), (c, d, a), (c, d, b))))
+
+def y_at(s, x):
+    (x1, y1), (x2, y2) = s
+    if x1 == x2:
+        return Fraction(y1)                        # a vertical segment enters at its lowest point
+    return y1 + Fraction((y2 - y1) * (x - x1), x2 - x1)
+
+def brute(segments):
+    return any(touch(segments[i], segments[j]) for i in range(len(segments)) for j in range(i))
+
+def sweep(segments, checks):
+    segs = [tuple(sorted(s)) for s in segments]
+    events = []
+    for i, (p, q) in enumerate(segs):
+        events.append((p[0], 0, p[1], i))          # starts come before ends at the same x
+        events.append((q[0], 1, q[1], i))
+    events.sort()
+    active = []                                    # segment ids ordered from bottom to top
+    def meet(i, j):
+        checks[0] += 1
+        return touch(segs[i], segs[j])
+    for x, kind, _, i in events:
+        if kind == 0:
+            y = y_at(segs[i], x)
+            lo = bisect.bisect_left(active, y, key=lambda j: y_at(segs[j], x))
+            top = segs[i][1][1] if segs[i][0][0] == segs[i][1][0] else y
+            j = lo
+            while j < len(active) and y_at(segs[active[j]], x) <= top:
+                if meet(i, active[j]):             # same height, or crossed by a vertical segment
+                    return True
+                j += 1
+            for near in (lo - 1, lo):
+                if 0 <= near < len(active) and meet(i, active[near]):
+                    return True
+            active.insert(lo, i)
+        else:
+            at = active.index(i)
+            if 0 < at < len(active) - 1 and meet(active[at - 1], active[at + 1]):
+                return True
+            active.pop(at)
+    return False
+
+rng = random.Random(5)
+yes = no = 0
+for trial in range(20000):
+    n = rng.randint(2, 7)
+    size = rng.choice((4, 8, 30))                  # small grids force touching and collinear cases
+    segments = []
+    while len(segments) < n:
+        p = (rng.randint(0, size), rng.randint(0, size))
+        q = (rng.randint(0, size), rng.randint(0, size))
+        if p != q:
+            segments.append((p, q))
+    want = brute(segments)
+    assert sweep(segments, [0]) == want, segments
+    yes += want
+    no += not want
+print("sweep agrees with checking every pair on", yes + no, "random sets:", yes, "with an intersection,", no, "without")
+
+flat = [((i, 3 * i), (i + 50, 3 * i + 1)) for i in range(0, 4000, 2)]
+checks = [0]
+assert sweep(flat, checks) is False
+print("%d segments with no crossing: %d neighbour tests, against %d pairs" % (len(flat), checks[0], len(flat) * (len(flat) - 1) // 2))
+assert checks[0] < 3 * len(flat)
+`} />
+
+It uses a Python **list** for the order, so insertion and removal cost O(n). That is fine for reading; use a balanced tree for large inputs. Heights are exact **fractions**, so there are no rounding surprises.
+
+## Pitfalls
+
+- Comparing heights with floating point, which can corrupt the order.
+- Forgetting the test when a segment is removed.
+- Processing ends before starts at the same x, which misses touching endpoints.
+- Treating vertical segments like any other.
+- Trying to continue after the first intersection without updating the order.
+- Assuming touching at an endpoint is not an intersection without checking the problem statement.
+
+## Practice
+
+1. Check whether a polygon is simple, allowing neighbouring edges to share a vertex.
+2. Replace the list with a treap.
+3. Extend to report every intersection with crossing events.
+
+## Quiz
+
+<Quiz id="cp-m14-shamos-hoey" tags={["geometry", "sweep-line"]} questions={[
+  {type: "mcq", q: "Which pairs does the sweep test?", options: ["Segments that become neighbours in height order", "All pairs", "Only parallel segments"], answer: 0, explain: "The first intersection is between neighbours."},
+  {type: "mcq", q: "What is done when a segment ends?", options: ["Test its former neighbours against each other", "Nothing", "Restart the sweep"], answer: 0, explain: "They have just become adjacent."},
+  {type: "mcq", q: "What does Bentley-Ottmann add?", options: ["Reporting all intersections using crossing events", "Curved segments", "Three dimensions"], answer: 0, explain: "The order must be updated at each crossing."},
+  {type: "mcq", q: "Why use exact arithmetic?", options: ["Rounding errors can put segments in the wrong order", "It is faster", "To save memory"], answer: 0, explain: "A wrong order breaks the neighbour argument."}
+]} />
