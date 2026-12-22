@@ -1,0 +1,171 @@
+---
+title: "Nagle's Algorithm and Delayed ACK"
+track: sd
+module: networking-and-apis
+order: 11
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/networking-and-apis/client-server-and-http"]
+tags: [tcp, nagle, delayed-ack, tcp-nodelay, latency]
+type: lesson
+furtherReading:
+  - title: "RFC 896: Congestion Control in IP/TCP Internetworks"
+    url: https://www.rfc-editor.org/rfc/rfc896
+  - title: "Wikipedia: Nagle's algorithm"
+    url: https://en.wikipedia.org/wiki/Nagle%27s_algorithm
+---
+
+## Intuition
+
+A service on a fast network answers in 1 ms, except that some calls take tens of milliseconds longer for no visible reason. A classic cause is two sensible TCP optimisations **waiting for each other**.
+
+## Two rules
+
+- **Nagle's algorithm:** while some sent data is still unacknowledged, do not send another **small** segment; collect the bytes until an acknowledgement arrives. This stops floods of tiny packets.
+- **Delayed ACK:** the receiver waits a little before acknowledging, hoping to attach the acknowledgement to a reply or to cover two segments at once.
+
+## The trap
+
+The client writes a request as **two small pieces**, a header and then a body. The first is sent. The second is held by Nagle until it is acknowledged. The server cannot reply because the request is incomplete, so it has nothing to attach an acknowledgement to, and waits for its timer. Everyone is waiting.
+
+The fixes: **write the whole message in one call** (best), or set **TCP_NODELAY** to turn Nagle off.
+
+<ConceptWalkthrough title="Waiting for each other" nodes={[
+  {"id":"cli","label":"Client","x":18,"y":50},
+  {"id":"net","label":"Wire","x":50,"y":28},
+  {"id":"srv","label":"Server","x":82,"y":50},
+]} edges={[
+  {"from":"cli","to":"net"},
+  {"from":"net","to":"srv"},
+  {"from":"srv","to":"cli"},
+]} frames={[
+  {"title":"Send the header","note":"The first small write goes out at once, since nothing is unacknowledged yet.","active":["cli","net","srv"],"values":{"net":"part 1"}},
+  {"title":"Both sides wait","note":"Nagle holds the body until an ACK. The server delays that ACK while it waits for more data.","active":["cli","srv"],"values":{"cli":"holds","srv":"waits"}},
+  {"title":"The timer breaks it","note":"The delayed ACK timer fires, the body is sent, and the server can finally reply.","active":["srv","cli"],"values":{"srv":"timer"}},
+]} />
+
+## Try it
+
+The demo models a 10 ms round trip and a 40 ms delayed ACK timer. Header then body as two writes gets a reply after **60 ms**. With Nagle off it takes **10 ms**, with no delayed ACK **20 ms**, and as a **single write 10 ms** using one packet. Nagle does earn its keep: 200 writes of 10 bytes, one per millisecond, leave as **21** packets instead of **200**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import heapq
+
+MSS = 1460
+
+def run(writes, nagle, delayed_ack, one_way=5.0, ack_timer=40.0, request=None):
+    # writes: list of (time, bytes) made by the client; the server replies once it has "request" bytes
+    total = sum(size for _, size in writes)
+    request = request or total
+    events = []
+    order = 0
+    def push(t, kind, value=0):
+        nonlocal order
+        order += 1
+        heapq.heappush(events, (t, order, kind, value))
+    for t, size in writes:
+        push(t, "write", size)
+    buffered = in_flight = received = unacked_segments = packets = 0
+    timer = 0
+    reply_at = None
+    def send(now):
+        nonlocal buffered, in_flight, packets
+        while buffered:
+            size = min(buffered, MSS)
+            if nagle and size < MSS and in_flight:
+                return                       # hold a small segment while data is unacknowledged
+            buffered -= size
+            in_flight += size
+            packets += 1
+            push(now + one_way, "data", size)
+    def acknowledge(now, amount):
+        nonlocal unacked_segments, timer
+        unacked_segments = 0
+        timer += 1                           # cancels any pending timer
+        push(now + one_way, "ack", amount)
+    pending = 0
+    while events:
+        now, _, kind, value = heapq.heappop(events)
+        if kind == "write":
+            buffered += value
+            send(now)
+        elif kind == "ack":
+            in_flight -= value
+            send(now)
+        elif kind == "data":
+            received += value
+            pending += value
+            unacked_segments += 1
+            if received >= request and reply_at is None:
+                reply_at = now + one_way     # the reply carries the acknowledgement
+                push(reply_at, "ack", pending)
+                pending, unacked_segments = 0, 0
+                timer += 1
+            elif not delayed_ack or unacked_segments >= 2:
+                acknowledge(now, pending)
+                pending = 0
+            else:
+                timer += 1
+                push(now + ack_timer, "timer", timer)
+        elif kind == "timer" and value == timer and pending:
+            acknowledge(now, pending)
+            pending = 0
+    assert received == total and in_flight == 0
+    return reply_at, packets
+
+two_writes = [(0.0, 100), (0.0, 300)]        # a header, then a body, as two small writes
+print("request sent as header then body, 10 ms round trip, 40 ms delayed-ACK timer:")
+table = {}
+for label, writes, nagle, delayed in (
+    ("Nagle and delayed ACK", two_writes, True, True),
+    ("no Nagle (TCP_NODELAY)", two_writes, False, True),
+    ("no delayed ACK", two_writes, True, False),
+    ("one write of 400 bytes", [(0.0, 400)], True, True),
+):
+    t, packets = run(writes, nagle, delayed)
+    table[label] = t
+    print("  %-24s reply after %5.1f ms, %d data packets" % (label, t, packets))
+assert table["Nagle and delayed ACK"] == 60.0       # 10 ms round trip + 40 ms timer + 10 ms round trip
+assert table["no Nagle (TCP_NODELAY)"] == table["one write of 400 bytes"] == 10.0
+assert table["no delayed ACK"] == 20.0
+
+tiny = [(i * 1.0, 10) for i in range(200)]           # a 10-byte write every millisecond
+for nagle in (True, False):
+    t, packets = run(tiny, nagle, delayed_ack=False)
+    print("200 writes of 10 bytes, Nagle %-3s: %3d packets, %4.1f bytes of data each" % ("on" if nagle else "off", packets, 2000 / packets))
+    if nagle:
+        few = packets
+    else:
+        assert packets == 200 and few < 40
+`} />
+
+This is a simplified model. Real stacks differ in timer length and use heuristics that sometimes acknowledge immediately.
+
+## Trade-offs
+
+<TradeOffs caption="Small messages over TCP" rows={[
+  { option: "Build the message, write once", pros: "Fast and efficient", cons: "Needs buffering in the application", chooseWhen: "Almost always" },
+  { option: "TCP_NODELAY", pros: "No Nagle delays", cons: "Careless small writes become many packets", chooseWhen: "Interactive or request and response protocols" },
+  { option: "Leave Nagle on", pros: "Coalesces tiny writes automatically", cons: "Can interact badly with delayed ACK", chooseWhen: "Bulk streams where latency matters little" }
+]} />
+
+## Pitfalls
+
+- Writing a protocol header and body with separate system calls.
+- Turning on TCP_NODELAY and then writing one byte at a time.
+- Blaming the server for latency that happens in the transport.
+- Testing only on one machine, where the timing can differ.
+- Forgetting to flush an application buffer, which looks similar but is your own code.
+- Assuming every operating system uses the same delayed ACK timer.
+
+## What would you choose and why?
+
+A remote procedure call library shows a second latency peak about 40 ms above the first. What would you capture to confirm the cause, and which change would you make?
+
+## Quiz
+
+<Quiz id="sd-m11-nagle" tags={["networking", "latency"]} questions={[
+  { type: "mcq", q: "What does Nagle's algorithm hold back?", options: ["Small segments while earlier data is unacknowledged", "All data", "Acknowledgements"], answer: 0, explain: "It avoids many tiny packets." },
+  { type: "mcq", q: "Why does delayed ACK make it worse for split writes?", options: ["The receiver postpones the ACK the sender is waiting for", "It drops packets", "It halves the window"], answer: 0, explain: "Each waits for the other." },
+  { type: "mcq", q: "What is usually the best fix?", options: ["Send the whole message in one write", "Add a sleep", "Use more connections"], answer: 0, explain: "Then nothing small is left waiting." },
+  { type: "mcq", q: "What does TCP_NODELAY do?", options: ["Disables Nagle's algorithm", "Disables delayed ACK on the peer", "Encrypts data"], answer: 0, explain: "Small segments are sent immediately." }
+]} />

@@ -1,0 +1,123 @@
+---
+title: "TCP Slow Start and Congestion Control"
+track: sd
+module: networking-and-apis
+order: 10
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/networking-and-apis/client-server-and-http"]
+tags: [tcp, congestion-control, slow-start, aimd, latency, fairness]
+type: lesson
+furtherReading:
+  - title: "RFC 5681: TCP Congestion Control"
+    url: https://www.rfc-editor.org/rfc/rfc5681
+  - title: "RFC 6928: Increasing TCP's Initial Window"
+    url: https://www.rfc-editor.org/rfc/rfc6928
+  - title: "Wikipedia: Additive increase, multiplicative decrease"
+    url: https://en.wikipedia.org/wiki/Additive_increase/multiplicative_decrease
+---
+
+## Intuition
+
+A sender does not know how much the network between two machines can carry. Send too little and the link sits idle; send too much and router queues overflow. **Congestion control** is how TCP finds the right rate by probing.
+
+## Slow start
+
+A new connection begins with a small **congestion window**, the amount of unacknowledged data allowed. RFC 6928 proposes **10 segments**, about 14 KB. Each round trip with no loss, the window roughly **doubles**. So a small response arrives in one round trip, and larger ones need several, **however fast the link is**. That is why response size and distance both matter.
+
+## Congestion avoidance
+
+Past a threshold, growth becomes **additive**, about one segment per round trip. When loss signals congestion, the window is **cut sharply**, by half in the classic scheme. This is **additive increase, multiplicative decrease**, and it has a useful property: flows sharing a bottleneck drift toward **equal shares**.
+
+Newer algorithms such as CUBIC and BBR behave differently in detail, but the idea of probing and backing off remains.
+
+<ConceptWalkthrough title="Probe and back off" nodes={[
+  {"id":"start","label":"Start","x":18,"y":50},
+  {"id":"grow","label":"Grow","x":50,"y":28},
+  {"id":"cut","label":"Cut","x":82,"y":50},
+]} edges={[
+  {"from":"start","to":"grow"},
+  {"from":"grow","to":"cut"},
+  {"from":"cut","to":"grow"},
+]} frames={[
+  {"title":"Start small","note":"A new connection sends only a few segments, because it knows nothing about the path yet.","active":["start"],"values":{"start":"10"}},
+  {"title":"Double each round trip","note":"While acknowledgements keep arriving, the window grows quickly to find the capacity.","active":["start","grow"],"values":{"grow":"x2"}},
+  {"title":"Back off on loss","note":"A lost segment suggests a full queue. The window is halved, then grows gently again.","active":["cut","grow"],"values":{"cut":"half"}},
+]} />
+
+## Try it
+
+The demo counts round trips with an initial window of 10 segments of 1,460 bytes and no loss, not counting connection setup. **14 KB** fits in **1** round trip, **100 KB** needs **3**, **1 MB** needs **7** and **10 MB** needs **10**. At 100 ms per round trip, 1 MB takes about 700 ms even on a very fast link. It then runs two flows starting at 80 and 10 on a shared link. Additive increase with multiplicative decrease ends at a ratio of **1.00**. Additive decrease ends at **6.83**, and multiplicative increase keeps the ratio at **8**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`def round_trips(segments, initial=10, threshold=10 ** 9):
+    window, sent, rtts = initial, 0, 0
+    while sent < segments:
+        sent += window
+        rtts += 1
+        window = min(window * 2, threshold) if window < threshold else window + 1
+    return rtts
+
+MSS = 1460                                   # bytes of data in one segment
+for kb in (10, 14, 100, 1000, 10000):
+    segments = -(-kb * 1000 // MSS)
+    k = round_trips(segments)
+    # with pure doubling, k round trips carry 10 * (2^k - 1) segments
+    assert 10 * (2 ** k - 1) >= segments > 10 * (2 ** (k - 1) - 1)
+    print("%6d KB: %5d segments, %2d round trips, about %4d ms at 100 ms each" % (kb, segments, k, k * 100))
+
+def share(rule, a, b, capacity=100.0, rounds=2000):
+    for _ in range(rounds):
+        if a + b > capacity:                 # both flows see the loss
+            a, b = rule(a, b, True)
+        else:
+            a, b = rule(a, b, False)
+    return a, b
+
+rules = {
+    "additive increase, multiplicative decrease": lambda a, b, loss: (a / 2, b / 2) if loss else (a + 1, b + 1),
+    "additive increase, additive decrease": lambda a, b, loss: (max(a - 5, 0), max(b - 5, 0)) if loss else (a + 1, b + 1),
+    "multiplicative increase and decrease": lambda a, b, loss: (a / 2, b / 2) if loss else (a * 1.1, b * 1.1),
+}
+print("two flows start at 80 and 10 on a link of capacity 100:")
+results = {}
+for name, rule in rules.items():
+    a, b = share(rule, 80.0, 10.0)
+    results[name] = (a, b)
+    print("  %-44s ratio %.2f" % (name, a / b))
+assert abs(results["additive increase, multiplicative decrease"][0] - results["additive increase, multiplicative decrease"][1]) < 1e-6
+assert abs(results["multiplicative increase and decrease"][0] / results["multiplicative increase and decrease"][1] - 8) < 1e-6
+assert results["additive increase, additive decrease"][0] - results["additive increase, additive decrease"][1] > 69
+`} />
+
+The fairness model assumes both flows see every loss at the same moment and have the same round trip time. Real flows with shorter round trips get more.
+
+## Trade-offs
+
+<TradeOffs caption="Making transfers faster on long paths" rows={[
+  { option: "Reuse connections", pros: "Keeps a grown window and skips handshakes", cons: "Idle connections may reset the window", chooseWhen: "Repeated requests to one host" },
+  { option: "Smaller first response", pros: "Fits in the first round trip", cons: "Needs care with page structure", chooseWhen: "Web pages and APIs" },
+  { option: "Servers close to users", pros: "Every round trip gets shorter", cons: "Cost and data placement", chooseWhen: "Global audiences" },
+  { option: "Many parallel connections", pros: "Larger total window at first", cons: "Unfair to others and more handshakes", chooseWhen: "Rarely; prefer multiplexing" }
+]} />
+
+## Pitfalls
+
+- Assuming more bandwidth makes short transfers faster. They are limited by round trips.
+- Opening a new connection for every request.
+- Forgetting the handshake and TLS round trips before the first byte.
+- Treating loss on a wireless link as congestion without realising it may be noise.
+- Measuring latency only on a local network, where round trips are tiny.
+- Sending large uncompressed responses.
+
+## What would you choose and why?
+
+A mobile API returns 300 KB of JSON to users 200 ms away. Estimate the round trips, and say what you would change first: the payload, the connection handling, or where the servers are.
+
+## Quiz
+
+<Quiz id="sd-m10-congestion-control" tags={["networking", "performance"]} questions={[
+  { type: "mcq", q: "What happens to the window in slow start?", options: ["It roughly doubles each round trip", "It grows by one byte", "It stays fixed"], answer: 0, explain: "Exponential probing for capacity." },
+  { type: "mcq", q: "What does additive increase, multiplicative decrease tend to produce?", options: ["Similar shares for competing flows", "One flow taking everything", "No loss ever"], answer: 0, explain: "Halving shrinks the gap between flows each time." },
+  { type: "mcq", q: "Why can a 1 MB download be slow on a fast long-distance link?", options: ["It needs several round trips while the window grows", "The disk is full", "TCP sends one byte at a time"], answer: 0, explain: "Distance, not only bandwidth, sets the time." },
+  { type: "mcq", q: "What helps repeated requests?", options: ["Reusing the connection", "A new connection each time", "Larger headers"], answer: 0, explain: "The window has already grown." }
+]} />

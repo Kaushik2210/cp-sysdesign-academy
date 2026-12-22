@@ -1,0 +1,117 @@
+---
+title: "Static Stability"
+track: sd
+module: scalability
+order: 13
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/scalability/capacity-planning"]
+tags: [static-stability, availability-zones, capacity, control-plane, redundancy]
+type: lesson
+furtherReading:
+  - title: "Amazon Builders' Library: Static stability using Availability Zones"
+    url: https://aws.amazon.com/builders-library/static-stability-using-availability-zones/
+---
+
+## Intuition
+
+Your plan for losing a zone is "autoscaling will start new servers". But the machinery that starts servers may be the thing that is **struggling** during the outage, and even when it works, new servers take minutes to be ready. A **statically stable** system survives the failure **without changing anything**.
+
+## Data plane and control plane
+
+The **data plane** serves requests. The **control plane** creates, configures and moves resources. The control plane is more complex and has more dependencies, so it is reasonable to expect it to fail more often. Static stability means the data plane keeps working when the control plane does not.
+
+## The price
+
+With the load spread over z zones, surviving the loss of one without launching anything needs each zone to hold 1/(z - 1) of the peak. The total is **z/(z - 1)** times the need: 100 percent extra with 2 zones, 50 percent with 3, 33 percent with 4. More zones make the insurance cheaper.
+
+The same idea applies elsewhere: keep a **local copy of configuration** so a failed config service does not stop requests, and create resources **before** they are needed.
+
+<ConceptWalkthrough title="Lose a zone" nodes={[
+  {"id":"za","label":"Zone A","x":20,"y":30},
+  {"id":"zb","label":"Zone B","x":50,"y":30},
+  {"id":"zc","label":"Zone C","x":80,"y":30},
+  {"id":"load","label":"Load","x":50,"y":75},
+]} edges={[
+  {"from":"load","to":"za"},
+  {"from":"load","to":"zb"},
+  {"from":"load","to":"zc"},
+]} frames={[
+  {"title":"Spread with a spare","note":"Each of three zones can carry half of the peak, so together they hold one and a half times the need.","active":["za","zb","zc","load"],"values":{"za":"45","zb":"45","zc":"45"}},
+  {"title":"One zone fails","note":"Traffic moves to the two survivors. Nothing new has to be created.","active":["zb","zc","load"],"values":{"za":"down","zb":"45","zc":"45"}},
+  {"title":"Still enough","note":"Ninety servers remain for a peak that needs ninety. The control plane can recover at leisure.","active":["zb","zc"],"values":{"za":"down","load":"90"}},
+]} />
+
+## Try it
+
+The demo needs **90** servers at peak over 3 zones and loses one. With exactly enough (30 each), if replacements take 8 minutes, **5.3 percent** of capacity-minutes over the following 50 minutes are missing. If the control plane is down, **33.3 percent** are. With one spare zone's worth (135 servers), **nothing** is missing either way.
+
+<CodeRunner language="python" timeoutMs={30000} code={`NEED = 90                 # servers needed to carry the peak
+ZONES = 3
+
+def outage(per_zone, control_plane_works, launch_minutes=8, minutes=60, fail_at=10):
+    # one zone is lost at minute fail_at; replacements are launched only if the control plane works
+    short = 0
+    running = per_zone * ZONES
+    pending_ready = None
+    for minute in range(minutes):
+        if minute == fail_at:
+            running -= per_zone
+            missing = NEED - running
+            if missing > 0 and control_plane_works:
+                pending_ready = (minute + launch_minutes, missing)
+        if pending_ready and minute == pending_ready[0]:
+            running += pending_ready[1]
+        short += max(NEED - running, 0)
+    return short / (NEED * (minutes - fail_at)) * 100
+
+plans = {"exactly enough": NEED // ZONES, "one spare zone": NEED // (ZONES - 1)}
+print("peak needs %d servers, spread over %d zones; one zone fails" % (NEED, ZONES))
+for name, per_zone in plans.items():
+    for works in (True, False):
+        lost = outage(per_zone, works)
+        print("  %-15s %3d servers, control plane %-4s: %4.1f percent of capacity-minutes missing afterwards"
+              % (name, per_zone * ZONES, "up" if works else "down", lost))
+        if name == "one spare zone":
+            assert lost == 0
+        elif works:
+            assert abs(lost - 8 / 50 * 100 / 3) < 1e-9          # a third missing for 8 of 50 minutes
+        else:
+            assert abs(lost - 100 / 3) < 1e-9
+for zones in (2, 3, 4, 5):
+    total = -(-NEED // (zones - 1)) * zones
+    print("%d zones: %3d servers to survive one loss with no launches, %3.0f percent above the need" % (zones, total, (total / NEED - 1) * 100))
+`} />
+
+The model treats load as constant at the peak and failures as clean. Partial, slow failures are harder to detect and need their own handling.
+
+## Trade-offs
+
+<TradeOffs caption="Preparing for a zone failure" rows={[
+  { option: "Pre-provisioned spare capacity", pros: "No action needed during the failure", cons: "Pays for idle servers all the time", chooseWhen: "Critical request paths" },
+  { option: "Launch on failure", pros: "Cheap", cons: "Slow, and depends on the control plane", chooseWhen: "Work that can wait" },
+  { option: "Shed low priority work", pros: "Frees capacity quickly", cons: "Some features stop", chooseWhen: "Mixed traffic with clear priorities" },
+  { option: "More zones", pros: "Less spare capacity needed", cons: "More cross-zone traffic and coordination", chooseWhen: "Large fleets" }
+]} />
+
+## Pitfalls
+
+- Counting on autoscaling that needs the failed dependency.
+- Provisioning spare capacity and then letting normal traffic grow into it.
+- Forgetting databases, caches and connection limits, which also need headroom.
+- A hidden single-zone dependency such as one configuration server.
+- Never testing by actually removing a zone.
+- Retries from clients adding load just as capacity drops.
+
+## What would you choose and why?
+
+A service has a checkout path and a nightly report job in the same fleet. Which would you make statically stable, what would you let degrade, and how would you check the claim before a real outage?
+
+## Quiz
+
+<Quiz id="sd-m13-static-stability" tags={["reliability", "capacity"]} questions={[
+  { type: "mcq", q: "What does statically stable mean?", options: ["It keeps working through a failure without making changes", "It never fails", "It has a fixed configuration file only"], answer: 0, explain: "No control plane action is required." },
+  { type: "mcq", q: "With 3 zones and no launches, how much capacity is needed to survive losing one?", options: ["150 percent of the peak need", "100 percent", "300 percent"], answer: 0, explain: "z divided by z minus 1." },
+  { type: "mcq", q: "Why not rely only on launching replacements?", options: ["It takes time and depends on the control plane", "Servers cannot be launched", "It is always forbidden"], answer: 0, explain: "Both can fail exactly when needed." },
+  { type: "mcq", q: "What erodes static stability over time?", options: ["Traffic growing into the spare capacity", "Adding zones", "Load tests"], answer: 0, explain: "The headroom must be maintained." }
+]} />

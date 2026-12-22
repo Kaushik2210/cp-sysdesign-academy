@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 496 lessons there are 795 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 499 lessons there are 798 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 537 trackable steps and 2 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 540 trackable steps and 2 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -65,7 +65,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | Module | Status | Lessons |
 | --- | --- | --- |
 | 1 What is system design | Complete (4) | 4 |
-| 2 Networking and APIs | Complete (9: connection pool sizing checked against Erlang C; includes serialization formats and schema evolution, offset against keyset pagination, and signed retried webhooks) | 9 |
+| 2 Networking and APIs | Complete (11: TCP slow start and congestion control, Nagle with delayed ACK; connection pool sizing checked against Erlang C; includes serialization formats and schema evolution, offset against keyset pagination, and signed retried webhooks) | 11 |
 | 3 Estimation | Complete (4; calculator is a runnable Python estimator, not a widget) | 4 |
 | 4 Databases I | Complete (4) | 4 |
 | 5 Load balancing | Complete (6, including shuffle sharding with a blast-radius simulation and rendezvous, jump and Maglev hashing) | 6 |
@@ -73,7 +73,7 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | 7 Databases II | Complete (11; two-phase locking with deadlock detection compared with no locking and early release; consistent hashing links to the interactive hash-ring sandbox; B-trees against LSM trees, MVCC with write skew, zero-downtime schema migrations, hinted handoff with read repair, and shard-key choice each have a runnable model) | 11 |
 | 8 Queues and streaming | Complete (7, including event time and watermarks, and deficit-round-robin fair queueing) | 7 |
 | 9 Storage | Complete (8, including write-ahead logging with a crash-recovery model, columnar storage measured against rows, and star schemas against a wide table, and erasure coding compared with replication) | 8 |
-| 10 Scalability and rate limiting | Complete (12; work stealing against static and central queues; cuckoo filters with deletion measured against a Bloom filter; cell-based architecture measures blast radius against spare capacity; metastable failures reproduce a retry storm that outlives its spike; queueing and Little's law is a runnable simulation; the rate limiter links to the interactive simulator; probabilistic data structures and cloud cost modelling are runnable demos, the cost prices being invented) | 12 |
+| 10 Scalability and rate limiting | Complete (13; static stability against launch-on-failure after a zone loss; work stealing against static and central queues; cuckoo filters with deletion measured against a Bloom filter; cell-based architecture measures blast radius against spare capacity; metastable failures reproduce a retry storm that outlives its spike; queueing and Little's law is a runnable simulation; the rate limiter links to the interactive simulator; probabilistic data structures and cloud cost modelling are runnable demos, the cost prices being invented) | 13 |
 | 11 Distributed systems theory | Complete (9: chain replication with a crash-and-reconfigure model; consistency models and PACELC, logical and vector clocks, failure detection and gossip, peer-to-peer lookup with Kademlia, two-phase commit and sagas, hybrid logical clocks, Merkle-tree anti-entropy, CRDTs; no consensus lesson yet, see module 12) | 9 |
 | 12 Consensus and coordination | Complete (7: priority inversion with inheritance, Raft log compaction with snapshots and InstallSnapshot catch-up, consensus and majorities, Raft leader election, Raft log replication and safety, leases and fencing tokens, and Paxos with a randomized safety simulation; a Raft follower implementation exercise is attached to the log replication lesson) | 7 |
 | 13 Microservice patterns | Complete (6: service boundaries and availability, retry amplification and circuit breakers, CQRS and event sourcing, evolving APIs and events, API gateways and service meshes, service discovery and health checks) | 6 |
