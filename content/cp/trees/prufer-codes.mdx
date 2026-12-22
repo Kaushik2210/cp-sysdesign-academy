@@ -1,0 +1,167 @@
+---
+title: "Prüfer Codes and Counting Labelled Trees"
+track: cp
+module: trees
+order: 11
+difficulty: medium
+estMinutes: 30
+prerequisites: ["cp/trees/tree-dp-and-diameter"]
+tags: [prufer-code, cayley-formula, counting, trees, bijection]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Prüfer sequence"
+    url: https://en.wikipedia.org/wiki/Pr%C3%BCfer_sequence
+  - title: "Wikipedia: Cayley's formula"
+    url: https://en.wikipedia.org/wiki/Cayley%27s_formula
+---
+
+## Intuition
+
+How many different trees can you build on n **labelled** vertices? Listing them is hopeless, but there is a neat trick: every such tree can be written as a list of **n - 2 numbers**, and every list gives back exactly one tree. Counting lists is easy, so counting trees is easy.
+
+## Encoding
+
+Repeat n - 2 times: remove the **smallest leaf** and write down its **neighbour**. The list you wrote is the **Prüfer code**.
+
+## Decoding
+
+A vertex appears in the code **degree minus 1** times, so the degrees are known at once. For each entry in order, connect it to the smallest current leaf, then lower its degree. Join the last two leaves. With a heap both directions cost O(n log n).
+
+## What follows
+
+- **Cayley's formula:** there are **n to the power n - 2** labelled trees.
+- With fixed degrees d, the number of trees is **(n - 2)! divided by the product of (d - 1)!**.
+- A **uniformly random labelled tree** is just a random code, decoded. That is the easy way to generate unbiased test trees.
+
+<ConceptWalkthrough
+  title="Peel the smallest leaf"
+  nodes={[
+    {id: "tree", label: "Tree", x: 20, y: 50},
+    {id: "leaf", label: "Leaf", x: 50, y: 28},
+    {id: "code", label: "Code", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "tree", to: "leaf"},
+    {from: "leaf", to: "code"},
+  ]}
+  frames={[
+    {title: "Find the smallest leaf", note: "Among all vertices with one neighbour, take the one with the smallest label.", active: ["tree", "leaf"], values: {leaf: "min"}},
+    {title: "Write its neighbour", note: "Add the neighbour of that leaf to the code, then delete the leaf.", active: ["leaf", "code"], values: {code: "+1"}},
+    {title: "Stop at two vertices", note: "After n minus 2 steps one edge remains, and it is forced, so it needs no entry.", active: ["code"], values: {code: "n-2"}},
+  ]}
+/>
+
+## Check it
+
+For n from 2 to 7 the demo decodes **every** code, checks that the result is a tree that encodes back to the same code, and counts the distinct trees: **16,807** for n = 7, which is 7 to the power 5. Independently, testing every set of 5 edges on 6 vertices also finds **1,296** trees. The degree formula is checked too: degrees 3, 2, 2, 1, 1, 1 give **12** trees both ways.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import heapq
+import itertools
+import math
+import random
+
+def encode(n, edges):
+    adj = [set() for _ in range(n)]
+    for u, v in edges:
+        adj[u].add(v)
+        adj[v].add(u)
+    leaves = [v for v in range(n) if len(adj[v]) == 1]
+    heapq.heapify(leaves)
+    code = []
+    for _ in range(n - 2):
+        leaf = heapq.heappop(leaves)                  # always the smallest leaf
+        parent = adj[leaf].pop()
+        adj[parent].remove(leaf)
+        code.append(parent)
+        if len(adj[parent]) == 1:
+            heapq.heappush(leaves, parent)
+    return tuple(code)
+
+def decode(code):
+    n = len(code) + 2
+    degree = [1] * n
+    for v in code:
+        degree[v] += 1
+    leaves = [v for v in range(n) if degree[v] == 1]
+    heapq.heapify(leaves)
+    edges = []
+    for v in code:
+        leaf = heapq.heappop(leaves)
+        edges.append((leaf, v))
+        degree[v] -= 1
+        if degree[v] == 1:
+            heapq.heappush(leaves, v)
+    edges.append((heapq.heappop(leaves), heapq.heappop(leaves)))
+    return edges
+
+def is_tree(n, edges):
+    parent = list(range(n))
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for u, v in edges:
+        a, b = find(u), find(v)
+        if a == b:
+            return False
+        parent[a] = b
+    return len(edges) == n - 1
+
+# every code of length n-2 gives a different tree, and there are exactly n^(n-2) labelled trees
+for n in range(2, 8):
+    trees = set()
+    for code in itertools.product(range(n), repeat=n - 2):
+        edges = decode(code)
+        assert is_tree(n, edges) and encode(n, edges) == code
+        trees.add(frozenset(frozenset(e) for e in edges))
+    assert len(trees) == n ** (n - 2)
+    print("n = %d: %6d codes, %6d distinct trees = %d^%d" % (n, n ** (n - 2), len(trees), n, n - 2))
+
+# independent check on a small case: count trees by testing every set of n-1 edges
+n = 6
+all_edges = list(itertools.combinations(range(n), 2))
+counted = sum(is_tree(n, pick) for pick in itertools.combinations(all_edges, n - 1))
+print("testing every set of 5 edges on 6 vertices also finds", counted, "trees")
+assert counted == n ** (n - 2)
+
+# degree = 1 + number of appearances in the code, so trees with given degrees are a multinomial
+degrees = [3, 2, 2, 1, 1, 1]
+formula = math.factorial(n - 2)
+for d in degrees:
+    formula //= math.factorial(d - 1)
+real = 0
+for code in itertools.product(range(n), repeat=n - 2):
+    real += all(code.count(v) + 1 == degrees[v] for v in range(n))
+print("trees with degrees", degrees, ":", real, "; multinomial formula", formula)
+assert real == formula
+
+rng = random.Random(30)
+code = tuple(rng.randrange(1000) for _ in range(998))
+assert encode(1000, decode(code)) == code
+print("a random code of length 998 round-trips to a uniformly random tree on 1000 labelled vertices")
+`} />
+
+## Pitfalls
+
+- Using the formula for n = 1, where there is one tree and no code of length -1.
+- Counting **unlabelled** shapes with this formula. It counts labelled trees only.
+- Forgetting the final edge when decoding.
+- Picking any leaf rather than the smallest, which breaks the one-to-one match.
+- Scanning all vertices for the smallest leaf, which makes it quadratic.
+- Generating random trees by attaching each vertex to a random earlier one and assuming they are uniform. They are not.
+
+## Practice
+
+1. Encode and decode in O(n) with a moving pointer instead of a heap.
+2. Count labelled trees in which vertex 1 has degree k.
+3. Count the ways to connect k components into one tree by adding k - 1 edges.
+
+## Quiz
+
+<Quiz id="cp-m11-prufer-codes" tags={["trees", "counting"]} questions={[
+  {type: "mcq", q: "How long is the code for a tree on n vertices?", options: ["n - 2", "n - 1", "n"], answer: 0, explain: "The last edge is forced."},
+  {type: "mcq", q: "How often does a vertex appear in the code?", options: ["Its degree minus 1", "Its degree", "Once"], answer: 0, explain: "Each removed neighbour writes it once, except the last link."},
+  {type: "mcq", q: "How many labelled trees are there on 5 vertices?", options: ["125", "25", "120"], answer: 0, explain: "5 to the power 3."},
+  {type: "mcq", q: "How do you pick a uniformly random labelled tree?", options: ["Decode a uniformly random code", "Attach vertices to random earlier ones", "Shuffle a path"], answer: 0, explain: "The bijection keeps the distribution uniform."}
+]} />

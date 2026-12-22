@@ -1,0 +1,154 @@
+---
+title: "Van Emde Boas Trees"
+track: cp
+module: heaps-and-ordered-sets
+order: 12
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/recursion-and-bitmasks/bit-manipulation-basics"]
+tags: [van-emde-boas, predecessor-search, integer-keys, recursion, data-structures]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Van Emde Boas tree"
+    url: https://en.wikipedia.org/wiki/Van_Emde_Boas_tree
+---
+
+## Intuition
+
+A balanced search tree finds the **next key after x** in O(log n) comparisons. If keys are **integers of w bits**, you can do better by using the bits themselves: O(log w), which for 64-bit keys is about **7 steps** however many keys are stored.
+
+## The idea
+
+Split a key into a **high half** and a **low half**. Keys with the same high half go into one **cluster**, stored as a smaller structure over the low halves. A **summary** structure, over the high halves, records which clusters are non-empty.
+
+To find the successor of x, look in x's own cluster if it holds something larger. Otherwise ask the summary for the next non-empty cluster and take its minimum. Either way there is **one** recursive call, on half as many bits.
+
+Two details make it work. The **minimum is stored aside** and not inside any cluster, so inserting into an empty cluster is instant. And each node keeps its **maximum**, so you know which branch to take without searching.
+
+Storing only non-empty clusters in a hash map keeps memory near the number of keys rather than the size of the universe.
+
+<ConceptWalkthrough
+  title="Halve the bits"
+  nodes={[
+    {id: "key", label: "Key", x: 20, y: 50},
+    {id: "sum", label: "Summary", x: 50, y: 25},
+    {id: "clu", label: "Cluster", x: 50, y: 75},
+    {id: "out", label: "Next", x: 82, y: 50},
+  ]}
+  edges={[
+    {from: "key", to: "sum"},
+    {from: "key", to: "clu"},
+    {from: "sum", to: "out"},
+    {from: "clu", to: "out"},
+  ]}
+  frames={[
+    {title: "Split the key", note: "The high half picks a cluster and the low half is the key inside it.", active: ["key"], values: {key: "hi|lo"}},
+    {title: "Look in the cluster", note: "If the cluster has a larger low half, one recursive call inside it finds the answer.", active: ["key", "clu", "out"], values: {clu: "max"}},
+    {title: "Otherwise ask the summary", note: "Find the next non-empty cluster and return its stored minimum, again with one recursive call.", active: ["key", "sum", "out"], values: {sum: "nonempty"}},
+  ]}
+/>
+
+## Check it
+
+The demo runs 3,000 random inserts and queries for each key size and compares every successor with a **sorted list**; all match. The largest number of recursive calls for a successor was **4** with 8-bit keys, **6** with 32-bit keys and **7** with 64-bit keys, even with about 1,500 keys stored. Inserts took at most 13 calls, counting the cheap insert into an empty cluster.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import bisect
+import random
+
+class VEB:
+    def __init__(self, bits):
+        self.bits = bits                               # holds integers 0 .. 2^bits - 1
+        self.min = self.max = None
+        if bits > 1:
+            self.low_bits = bits // 2
+            self.summary = None
+            self.cluster = {}                          # only non-empty clusters are stored
+
+    def _split(self, x):
+        return x >> self.low_bits, x & ((1 << self.low_bits) - 1)
+
+    def insert(self, x, steps):
+        steps[0] += 1
+        if self.min is None:
+            self.min = self.max = x
+            return
+        if x == self.min or x == self.max:
+            return
+        if x < self.min:
+            x, self.min = self.min, x                  # the minimum is kept here, not in a cluster
+        if self.bits > 1:
+            h, l = self._split(x)
+            if h not in self.cluster:
+                self.cluster[h] = VEB(self.low_bits)
+                if self.summary is None:
+                    self.summary = VEB(self.bits - self.low_bits)
+                self.summary.insert(h, steps)          # an empty cluster then costs O(1) below
+            self.cluster[h].insert(l, steps)
+        self.max = max(self.max, x)
+
+    def successor(self, x, steps):
+        steps[0] += 1
+        if self.min is not None and x < self.min:
+            return self.min
+        if self.bits == 1:
+            return 1 if x == 0 and self.max == 1 else None
+        h, l = self._split(x)
+        c = self.cluster.get(h)
+        if c is not None and l < c.max:
+            return (h << self.low_bits) | c.successor(l, steps)
+        nh = self.summary.successor(h, steps) if self.summary else None
+        if nh is None:
+            return None
+        return (nh << self.low_bits) | self.cluster[nh].min
+
+def naive(sorted_list, x):
+    i = bisect.bisect_right(sorted_list, x)
+    return sorted_list[i] if i < len(sorted_list) else None
+
+rng = random.Random(40)
+for bits in (1, 2, 3, 5, 8, 16, 32, 64):
+    tree, ref = VEB(bits), []
+    worst_ins = worst_succ = 0
+    for _ in range(3000):
+        x = rng.randrange(1 << bits)
+        if rng.random() < 0.5:
+            steps = [0]
+            tree.insert(x, steps)
+            worst_ins = max(worst_ins, steps[0])
+            i = bisect.bisect_left(ref, x)
+            if i == len(ref) or ref[i] != x:
+                ref.insert(i, x)
+        else:
+            steps = [0]
+            assert tree.successor(x, steps) == naive(ref, x)
+            worst_succ = max(worst_succ, steps[0])
+    print("%2d-bit keys, %4d stored: successor used at most %2d calls, insert at most %2d" % (bits, len(ref), worst_succ, worst_ins))
+    assert worst_succ <= bits.bit_length() + 1
+print("every successor answer matched a sorted list")
+`} />
+
+Good step counts do not mean it is faster in practice. Hashing and pointer chasing cost a lot, and a sorted array or a bitmap often wins at contest sizes. Deletion is left as an exercise.
+
+## Pitfalls
+
+- Storing the minimum inside a cluster too, which causes two recursive calls and loses the bound.
+- Allocating every cluster up front for a large universe.
+- Forgetting the maximum, so you search before knowing where to look.
+- Using it for keys that are not bounded integers.
+- Splitting odd bit counts unevenly and then mixing up the halves.
+- Expecting it to beat a simple bitmap when the universe is small.
+
+## Practice
+
+1. Add predecessor, mirroring successor and taking care with the separate minimum.
+2. Add delete, updating the summary when a cluster empties.
+3. Compare speed with a 64-way bitmap hierarchy on one million keys.
+
+## Quiz
+
+<Quiz id="cp-m12-van-emde-boas" tags={["data-structures", "bits"]} questions={[
+  {type: "mcq", q: "What does the successor bound depend on?", options: ["The number of bits in a key", "The number of stored keys", "The insertion order"], answer: 0, explain: "Each step halves the bits."},
+  {type: "mcq", q: "What is the summary structure?", options: ["A record of which clusters are non-empty", "A copy of all keys", "A count of keys"], answer: 0, explain: "It finds the next cluster to visit."},
+  {type: "mcq", q: "Why is the minimum kept outside the clusters?", options: ["So inserting into an empty cluster costs constant time", "To save one bit", "To sort faster"], answer: 0, explain: "It keeps the recursion to one real call."},
+  {type: "mcq", q: "When is it a poor choice?", options: ["Small universes where a bitmap is simpler and faster", "When keys are integers", "When you need successors"], answer: 0, explain: "Constant factors dominate."}
+]} />
