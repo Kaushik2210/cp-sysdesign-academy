@@ -1,0 +1,161 @@
+---
+title: "Exact Cover and Algorithm X"
+track: cp
+module: recursion-and-bitmasks
+order: 8
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/recursion-and-bitmasks/backtracking"]
+tags: [exact-cover, algorithm-x, dancing-links, backtracking, n-queens, pruning]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Knuth's Algorithm X"
+    url: https://en.wikipedia.org/wiki/Knuth%27s_Algorithm_X
+  - title: "Wikipedia: Exact cover"
+    url: https://en.wikipedia.org/wiki/Exact_cover
+---
+
+## Intuition
+
+You have a set of **items** and a list of **options**, each covering some items. Choose options so that **every item is covered exactly once**. That is **exact cover**. Sudoku, pentomino tiling and N queens are all exact cover in disguise: the items are the rules to satisfy and the options are the moves you can make.
+
+## Algorithm X
+
+1. If no items remain, you have a solution.
+2. Pick an item. Try each option that covers it.
+3. Choosing an option **removes its items** and **removes every option that clashes** with it.
+4. Recurse, then undo and try the next option.
+
+The single most useful heuristic is to pick the **item with the fewest remaining options**. An item with one option is forced, and an item with none ends the branch at once.
+
+Knuth's **Dancing Links** implements the remove and undo steps with doubly linked lists, so restoring is as cheap as removing. The demo uses Python sets, which is simpler to read and slower.
+
+## Items that need at most one
+
+Some constraints are optional: a diagonal may hold **at most** one queen. Keep them as **secondary** items. They still remove clashing options, but you never have to cover them.
+
+<ConceptWalkthrough
+  title="Choose, remove, recurse"
+  nodes={[
+    {id: "item", label: "Item", x: 20, y: 50},
+    {id: "opt", label: "Option", x: 50, y: 28},
+    {id: "rest", label: "Rest", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "item", to: "opt"},
+    {from: "opt", to: "rest"},
+    {from: "rest", to: "item"},
+  ]}
+  frames={[
+    {title: "Pick the tightest item", note: "Choose the uncovered item with the fewest options left, so bad branches die early.", active: ["item"], values: {item: "fewest"}},
+    {title: "Try an option", note: "Take one option. Its items are now covered, and every clashing option disappears.", active: ["opt"], values: {opt: "take"}},
+    {title: "Solve what is left", note: "Recurse on the smaller problem, then put everything back and try the next option.", active: ["rest", "item"], values: {rest: "undo"}},
+  ]}
+/>
+
+## Check it
+
+The demo compares Algorithm X with **brute force over all subsets** on **600 random instances**: the same solutions, **1,623** in total, none reported twice. It then solves N queens as exact cover with secondary diagonals. The counts match the known values for 4 to 8 queens, and for 8 queens choosing the tightest item visits **1,199** search nodes against **2,057** in a fixed order.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import random
+
+def solve(columns, rows, smart=True):
+    # columns: the items to cover exactly once; rows: list of sets of items
+    by_col = {c: {i for i, r in enumerate(rows) if c in r} for c in columns}
+    solutions = []
+    nodes = [0]
+    chosen = []
+    def search(cols):
+        nodes[0] += 1
+        if not cols:
+            solutions.append(tuple(sorted(chosen)))
+            return
+        if smart:
+            c = min(cols, key=lambda x: len(cols[x]))        # fewest candidates first
+        else:
+            c = next(iter(cols))
+        for i in sorted(cols[c]):
+            removed = set()                                  # rows that now clash
+            for item in rows[i]:
+                removed |= cols[item]
+            rest = {k: v - removed for k, v in cols.items() if k not in rows[i]}
+            chosen.append(i)
+            search(rest)
+            chosen.pop()
+    search(by_col)
+    return solutions, nodes[0]
+
+def brute(n, rows):
+    found = set()
+    for r in range(len(rows) + 1):
+        for combo in itertools.combinations(range(len(rows)), r):
+            seen = [x for i in combo for x in rows[i]]
+            if len(seen) == n and len(set(seen)) == n:
+                found.add(combo)
+    return found
+
+rng = random.Random(23)
+total = 0
+for trial in range(600):
+    n = rng.randint(1, 7)
+    rows = [set(rng.sample(range(n), rng.randint(1, min(3, n)))) for _ in range(rng.randint(0, 11))]
+    sols, _ = solve(range(n), rows)
+    assert len(sols) == len(set(sols)) and set(sols) == brute(n, rows)
+    total += len(sols)
+print("Algorithm X finds exactly the solutions brute force finds on 600 random instances;", total, "solutions in all, none repeated")
+
+def queens(n, smart):
+    # rows and columns must be covered exactly once; diagonals at most once, so add a filler row for each
+    primary = ["r%d" % i for i in range(n)] + ["c%d" % i for i in range(n)]
+    diagonals = ["a%d" % i for i in range(2 * n - 1)] + ["b%d" % i for i in range(2 * n - 1)]
+    rows = [{"r%d" % r, "c%d" % c, "a%d" % (r + c), "b%d" % (r - c + n - 1)} for r in range(n) for c in range(n)]
+    by_col = {x: {i for i, row in enumerate(rows) if x in row} for x in primary + diagonals}
+    count = nodes = 0
+    def search(cols, need):
+        nonlocal count, nodes
+        nodes += 1
+        if not need:
+            count += 1
+            return
+        c = min(need, key=lambda x: (len(cols[x]), x)) if smart else min(need)
+        for i in sorted(cols[c]):
+            removed = set()
+            for item in rows[i]:
+                removed |= cols[item]
+            rest = {k: v - removed for k, v in cols.items() if k not in rows[i]}
+            search(rest, [x for x in need if x not in rows[i]])
+    search(by_col, primary)
+    return count, nodes
+
+known = {4: 2, 5: 10, 6: 4, 7: 40, 8: 92}
+for n, want in known.items():
+    fast, nf = queens(n, True)
+    slow, ns = queens(n, False)
+    assert fast == slow == want
+    print("%d queens: %3d solutions; search nodes %6d choosing the tightest column, %6d in fixed order" % (n, fast, nf, ns))
+`} />
+
+## Pitfalls
+
+- Requiring secondary items to be covered, which loses most solutions.
+- Trying options in an order that can count the same solution twice. Branching on one item at a time prevents it.
+- Forgetting to remove every clashing option, not only the chosen one.
+- Copying large sets in deep recursion when an undo structure would be faster.
+- Choosing items in a fixed order when the fewest-options rule is free.
+- Modelling a puzzle with a huge number of options without first pruning impossible ones.
+
+## Practice
+
+1. Model a 9 by 9 sudoku: what are the 324 items and the 729 options?
+2. Tile a small rectangle with given polyomino pieces.
+3. Implement Dancing Links and compare its speed with the set version.
+
+## Quiz
+
+<Quiz id="cp-m08-exact-cover" tags={["backtracking", "exact-cover"]} questions={[
+  {type: "mcq", q: "What must an exact cover do with each primary item?", options: ["Cover it exactly once", "Cover it at least once", "Ignore it"], answer: 0, explain: "No overlaps and no gaps."},
+  {type: "mcq", q: "Which item should be chosen first?", options: ["The one with the fewest remaining options", "The last one", "A random one"], answer: 0, explain: "It limits branching and finds dead ends early."},
+  {type: "mcq", q: "What is a secondary item?", options: ["One that may be covered at most once", "One that must be covered twice", "An option"], answer: 0, explain: "Diagonals in N queens are an example."},
+  {type: "mcq", q: "What does Dancing Links speed up?", options: ["Removing and restoring rows and columns", "Sorting options", "Reading input"], answer: 0, explain: "Linked lists make undo cheap."}
+]} />

@@ -1,0 +1,137 @@
+---
+title: "General Matching With the Tutte Matrix"
+track: cp
+module: matching-and-assignment
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/matching-and-assignment/edmonds-blossom"]
+tags: [tutte-matrix, general-matching, randomized-algorithms, linear-algebra, gaussian-elimination]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Tutte matrix"
+    url: https://en.wikipedia.org/wiki/Tutte_matrix
+---
+
+## Intuition
+
+Matching in a **bipartite** graph is easy with augmenting paths. In a **general** graph, odd cycles make it harder, and the classic answer, Edmonds' blossom algorithm, is intricate. There is a surprisingly short alternative: ask linear algebra.
+
+## The matrix
+
+For a graph on n vertices build an n by n matrix T. For each edge between u and v with u less than v, put a **variable** x in position (u, v) and **minus x** in position (v, u). Every other entry is 0. Tutte's theorem says the graph has a **perfect matching** exactly when the determinant of T is **not identically zero**. More generally, the **rank** of T is **twice the size of the maximum matching**.
+
+Working with symbolic variables is expensive. So substitute **random numbers** from a large prime field and compute the rank by Gaussian elimination. By the Schwartz-Zippel lemma a random substitution keeps the rank except with probability at most about n divided by the field size.
+
+The error is **one-sided**: random values can only **lower** the rank, never raise it. So the answer is never too large, and repeating and taking the maximum drives the error down quickly.
+
+## Cost and limits
+
+It costs O(n cubed), simple and often enough for n of a few hundred. It gives the **size** of the matching, not the edges. Recovering the edges takes further work, such as testing each edge's removal or using the inverse matrix.
+
+<ConceptWalkthrough
+  title="Graph to rank"
+  nodes={[
+    {id: "g", label: "Graph", x: 20, y: 50},
+    {id: "m", label: "Matrix", x: 50, y: 28},
+    {id: "r", label: "Rank", x: 80, y: 50},
+  ]}
+  edges={[
+    {from: "g", to: "m"},
+    {from: "m", to: "r"},
+  ]}
+  frames={[
+    {title: "One entry per edge", note: "Each edge gets a random value in one position and its negation in the mirrored one.", active: ["g", "m"], values: {m: "random"}},
+    {title: "Eliminate modulo a prime", note: "Gaussian elimination over a prime field finds the rank exactly for those values.", active: ["m"], values: {m: "gauss"}},
+    {title: "Halve the rank", note: "Half the rank is the maximum matching size, unless the random values were unlucky.", active: ["r"], values: {r: "rank/2"}},
+  ]}
+/>
+
+## Check it
+
+The demo computes the rank and compares half of it with a **brute-force maximum matching** on **1,500 random general graphs** of up to 10 vertices; all agree with a field of size 1,000,003. It then shows the one-sided error: on a 6-vertex graph, a field of size **3** was too small in **747** of 2,000 trials, size 7 in **281**, size 101 in **30**, and the large prime in **none**. No trial ever reported too large a matching.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+P = 1000003
+
+def rank_mod(m, p):
+    m = [row[:] for row in m]
+    n = len(m)
+    rank = 0
+    for col in range(n):
+        piv = next((r for r in range(rank, n) if m[r][col]), None)
+        if piv is None:
+            continue
+        m[rank], m[piv] = m[piv], m[rank]
+        inv = pow(m[rank][col], p - 2, p)
+        for r in range(rank + 1, n):
+            f = m[r][col] * inv % p
+            if f:
+                m[r] = [(a - f * b) % p for a, b in zip(m[r], m[rank])]
+        rank += 1
+    return rank
+
+def tutte_matching_size(n, edges, rng, p=P):
+    # skew-symmetric matrix with a random value on every edge; rank = 2 x maximum matching (with high probability)
+    m = [[0] * n for _ in range(n)]
+    for u, v in edges:
+        x = rng.randrange(1, p)
+        m[u][v] = x
+        m[v][u] = p - x
+    return rank_mod(m, p) // 2
+
+def brute_matching(edges):
+    best = 0
+    def go(i, used, size):
+        nonlocal best
+        best = max(best, size)
+        for j in range(i, len(edges)):
+            u, v = edges[j]
+            if u not in used and v not in used:
+                go(j + 1, used | {u, v}, size + 1)
+    go(0, frozenset(), 0)
+    return best
+
+rng = random.Random(25)
+checked = 0
+for trial in range(1500):
+    n = rng.randint(2, 10)
+    p = rng.random()
+    edges = [(u, v) for u in range(n) for v in range(u + 1, n) if rng.random() < p * 0.7]
+    assert tutte_matching_size(n, edges, rng) == brute_matching(edges)
+    checked += 1
+print("rank of the random Tutte matrix gave the maximum matching on all", checked, "random general graphs, odd cycles included")
+
+# the failure is one-sided: a small field can report too few, never too many
+triangle_pair = [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5)]
+want = brute_matching(triangle_pair)
+for field in (3, 7, 101, P):
+    results = [tutte_matching_size(6, triangle_pair, rng, field) for _ in range(2000)]
+    assert max(results) <= want
+    print("field of size %7d: wrong (too small) in %4d of 2000 trials" % (field, sum(r < want for r in results)))
+`} />
+
+## Pitfalls
+
+- Using a small prime, which makes wrong answers common.
+- Forgetting the negation, so the matrix is not skew-symmetric.
+- Using floating point, where rank is not reliable.
+- Expecting the matching edges. This gives only the size.
+- Treating the result as certain. It is correct with high probability.
+- Using one fixed seed for adversarial inputs.
+
+## Practice
+
+1. Decide whether a graph has a perfect matching.
+2. Find one matching by repeatedly testing whether an edge can be kept.
+3. Find vertices that are unmatched in some maximum matching using ranks.
+
+## Quiz
+
+<Quiz id="cp-m08-tutte-matrix" tags={["matching", "linear-algebra"]} questions={[
+  {type: "mcq", q: "What is the rank of the Tutte matrix?", options: ["Twice the maximum matching size", "The number of vertices", "The number of edges"], answer: 0, explain: "A consequence of Tutte's theory."},
+  {type: "mcq", q: "Which direction can the random test err?", options: ["Only reporting too small", "Only reporting too large", "Either"], answer: 0, explain: "Specialising variables can only lower rank."},
+  {type: "mcq", q: "How do you reduce the error?", options: ["Use a larger field or repeat and take the maximum", "Use a smaller field", "Sort the edges"], answer: 0, explain: "The bad probability falls with field size and repetitions."},
+  {type: "mcq", q: "What does this method not give directly?", options: ["The matched edges", "The matching size", "A yes or no for perfect matching"], answer: 0, explain: "Extra work is needed to recover edges."}
+]} />

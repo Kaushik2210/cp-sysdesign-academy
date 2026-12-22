@@ -1,0 +1,171 @@
+---
+title: "Steiner Trees by Subset DP"
+track: cp
+module: dynamic-programming-ii
+order: 12
+difficulty: hard
+estMinutes: 40
+prerequisites: ["cp/dynamic-programming/bitmask-dp"]
+tags: [steiner-tree, subset-dp, dijkstra, approximation, np-hard]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Steiner tree problem"
+    url: https://en.wikipedia.org/wiki/Steiner_tree_problem
+---
+
+## Intuition
+
+A minimum spanning tree connects **every** vertex. Often you only need to connect a few special ones, called **terminals**: the offices that need a cable, the pins that need a wire. You may pass through other vertices if it helps. The cheapest tree that contains all terminals is the **minimum Steiner tree**.
+
+It is **NP-hard**, but the difficulty is in the number of terminals. With k terminals (up to about 12 to 15) a subset DP solves it exactly.
+
+## The DP (Dreyfus-Wagner)
+
+Let **dp[S][v]** be the cheapest tree that contains the terminals in set S **and** the vertex v. There are two ways to build it.
+
+1. **Merge:** split S into two non-empty parts A and B. Join a tree for A at v with a tree for B at v: dp[A][v] + dp[B][v].
+2. **Extend:** take a tree for S ending at u and add the edge to v. Over all vertices this is a **shortest path** problem, so run **Dijkstra** seeded with the values from step 1.
+
+Start with dp[single terminal t][t] = 0 and answer with the minimum of dp[all][v]. The cost is O(3 to the k times n) for the merges plus O(2 to the k times m log n) for the Dijkstra runs.
+
+## A quick approximation
+
+Compute shortest path distances between terminals and take the **minimum spanning tree** of that complete graph. It is at most **twice** the optimum, and simple to code, but it can miss a shared hub.
+
+<ConceptWalkthrough
+  title="Merge, then extend"
+  nodes={[
+    {id: "a", label: "Part A", x: 20, y: 28},
+    {id: "b", label: "Part B", x: 20, y: 72},
+    {id: "v", label: "v", x: 55, y: 50},
+    {id: "w", label: "w", x: 82, y: 50},
+  ]}
+  edges={[
+    {from: "a", to: "v"},
+    {from: "b", to: "v"},
+    {from: "v", to: "w"},
+  ]}
+  frames={[
+    {title: "Two smaller trees", note: "Trees for disjoint groups of terminals have already been solved for every end vertex.", active: ["a", "b"], values: {a: "dp", b: "dp"}},
+    {title: "Merge at a vertex", note: "Gluing the two trees where they meet gives a tree for the union of their terminals.", active: ["v"], values: {v: "A+B"}},
+    {title: "Extend along edges", note: "A shortest path step grows that tree to a new end vertex, when that is cheaper.", active: ["v", "w"], values: {w: "+edge"}},
+  ]}
+/>
+
+## Check it
+
+The demo compares the DP with **exhaustive search**: for every set of extra vertices it builds a spanning tree. They agree on **600 random graphs** of up to 8 vertices and up to 5 terminals. On those same graphs the shortest-path spanning tree heuristic was **worse than optimal 59 times**, with a worst ratio of **1.235**, never above 2. A small hub example shows why: the heuristic pays 36, while going through the hub costs 30.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import heapq
+import itertools
+import random
+
+def steiner_dp(n, adj, terminals):
+    # dp[mask][v]: cheapest tree that connects the terminals in mask together with vertex v
+    k = len(terminals)
+    INF = float("inf")
+    dp = [[INF] * n for _ in range(1 << k)]
+    for i, t in enumerate(terminals):
+        dp[1 << i][t] = 0
+    for mask in range(1, 1 << k):
+        row = dp[mask]
+        sub = (mask - 1) & mask
+        while sub:
+            if sub > mask ^ sub:                         # each split once
+                for v in range(n):
+                    c = dp[sub][v] + dp[mask ^ sub][v]   # merge two trees that meet at v
+                    if c < row[v]:
+                        row[v] = c
+            sub = (sub - 1) & mask
+        heap = [(row[v], v) for v in range(n) if row[v] < INF]
+        heapq.heapify(heap)
+        while heap:                                       # extend the tree along edges (Dijkstra)
+            d, u = heapq.heappop(heap)
+            if d > row[u]:
+                continue
+            for w, c in adj[u]:
+                if d + c < row[w]:
+                    row[w] = d + c
+                    heapq.heappush(heap, (d + c, w))
+    return min(dp[(1 << k) - 1])
+
+def mst_cost(vertices, edges):
+    parent = {v: v for v in vertices}
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    total, used = 0, 0
+    for c, u, v in sorted(edges):
+        if u in parent and v in parent and find(u) != find(v):
+            parent[find(u)] = find(v)
+            total += c
+            used += 1
+    return total if used == len(vertices) - 1 else float("inf")
+
+def brute(n, edges, terminals):
+    # try every set of extra vertices and take the cheapest spanning tree of the chosen ones
+    others = [v for v in range(n) if v not in terminals]
+    best = float("inf")
+    for r in range(len(others) + 1):
+        for extra in itertools.combinations(others, r):
+            best = min(best, mst_cost(list(terminals) + list(extra), edges))
+    return best
+
+rng = random.Random(21)
+checked = improved = 0
+worst_ratio = 1.0
+for trial in range(600):
+    n = rng.randint(3, 8)
+    edges = [(rng.randint(1, 20), rng.randrange(v), v) for v in range(1, n)]     # connected
+    edges += [(rng.randint(1, 20), *rng.sample(range(n), 2)) for _ in range(rng.randint(0, 2 * n))]
+    adj = [[] for _ in range(n)]
+    for c, u, v in edges:
+        adj[u].append((v, c))
+        adj[v].append((u, c))
+    terminals = rng.sample(range(n), rng.randint(2, min(5, n)))
+    want = brute(n, edges, terminals)
+    assert steiner_dp(n, adj, terminals) == want
+    # the simple heuristic: spanning tree over shortest-path distances between terminals
+    dist = {t: {v: steiner_dp(n, adj, [t, v]) if v != t else 0 for v in terminals} for t in terminals}
+    closure = [(dist[a][b], a, b) for a, b in itertools.combinations(terminals, 2)]
+    approx = mst_cost(terminals, closure)
+    assert want <= approx <= 2 * want
+    improved += approx > want
+    worst_ratio = max(worst_ratio, approx / want)
+    checked += 1
+print("Steiner tree DP equals exhaustive search over extra vertices on", checked, "random graphs")
+print("the shortest-path spanning tree heuristic was worse than optimal on", improved, "of them, worst ratio", round(worst_ratio, 3), "(never above 2)")
+# a star: three leaves around one hub, plus a triangle of expensive direct edges
+adj = [[(3, 10)], [(3, 10)], [(3, 10)], [(0, 10), (1, 10), (2, 10)]]
+for a, b in ((0, 1), (1, 2), (0, 2)):
+    adj[a].append((b, 18))
+    adj[b].append((a, 18))
+print("hub example: optimal", steiner_dp(4, adj, [0, 1, 2]), "using the hub; the heuristic would pay 36")
+assert steiner_dp(4, adj, [0, 1, 2]) == 30
+`} />
+
+## Pitfalls
+
+- Forgetting the Dijkstra step, which leaves trees that cannot grow past their merge point.
+- Enumerating each split twice, which doubles the work.
+- Using this with many terminals. The 3 to the k term grows quickly.
+- Negative edge weights, which break Dijkstra and make the problem different.
+- Assuming the minimum spanning tree of the terminals alone is the answer.
+- Forgetting that vertex weights need a slightly different recurrence, subtracting the shared vertex when merging.
+
+## Practice
+
+1. Connect k special cells of a grid at minimum total cell cost.
+2. Reconstruct the edges of the optimal tree by storing where each value came from.
+3. Allow several independent trees, grouping terminals by colour, with a second subset DP.
+
+## Quiz
+
+<Quiz id="cp-m12-steiner-tree" tags={["subset-dp", "graphs"]} questions={[
+  {type: "mcq", q: "What must a Steiner tree contain?", options: ["All the terminals, possibly with other vertices", "Every vertex", "Only the terminals"], answer: 0, explain: "Extra vertices may be used when they help."},
+  {type: "mcq", q: "What does the merge step do?", options: ["Joins trees for two parts of the terminal set at a common vertex", "Removes edges", "Sorts the terminals"], answer: 0, explain: "The union of the parts is connected through v."},
+  {type: "mcq", q: "Why is Dijkstra used?", options: ["To extend a tree to other end vertices along cheapest paths", "To sort the edges", "To find cycles"], answer: 0, explain: "The extension step is a shortest path computation."},
+  {type: "mcq", q: "How good is the terminal spanning tree heuristic?", options: ["At most twice the optimum", "Always optimal", "Unbounded"], answer: 0, explain: "It is a classic 2-approximation."}
+]} />
