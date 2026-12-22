@@ -45,3 +45,5 @@ Format: date — decision — why.
 - 2026-12-06 — The advanced DP lessons separate forward distributions from backward first-step expectations. Exact rational examples make mass conservation and the absorbing-state equations reproducible. DAG examples compare the topological sweep with enumeration on small graphs.
 
 - 2026-12-09 — Keep fixed demonstrations in the existing walkthrough player. Pair an explanation of the invariant with a worked input or failure path. Verify new algorithm examples against independent small-input oracles and system design examples with explicit state-transition assertions. Treat CI runs cancelled by later topic pushes as pending verification until a newer run deploys.
+
+- 2026-12-22 — CI runs the reference solution and template checks as their own matrix jobs beside the build, because they took more than half of each run. Both still run on every push and pull request, and deploy needs the build job and both of them, so nothing ships without the same checks.
