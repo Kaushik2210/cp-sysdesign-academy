@@ -1,0 +1,162 @@
+---
+title: "Connection Pooling and Pool Sizing"
+track: sd
+module: networking-and-apis
+order: 9
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/networking-and-apis/client-server-and-http"]
+tags: [connection-pool, database, queueing, erlang-c, capacity, latency]
+type: lesson
+furtherReading:
+  - title: "HikariCP: About pool sizing"
+    url: https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing
+  - title: "Wikipedia: Connection pool"
+    url: https://en.wikipedia.org/wiki/Connection_pool
+  - title: "Wikipedia: Erlang unit"
+    url: https://en.wikipedia.org/wiki/Erlang_(unit)
+---
+
+## Intuition
+
+Opening a connection to a database costs a network handshake, often a TLS handshake, authentication and memory on the server. Doing that for every request is wasteful. A **connection pool** keeps a set of open connections and **lends** one to each request, which returns it when done.
+
+The surprising part is the **size**. Requests that cannot get a connection **wait**, so a small pool sounds bad. But a database has a limited number of CPU cores and disks. Past that point extra active queries do not run faster; they take turns and **get in each other's way**. A bigger pool can make everything slower.
+
+## The model
+
+With random arrivals and one service time per connection, a pool is a **multi-server queue**. The **Erlang C formula** gives the mean wait from the arrival rate, the service rate and the number of connections. **Little's law** gives the mean number in use: arrival rate times time in the system.
+
+## Choosing a size
+
+- Start small. A common rule of thumb for the database side is **cores times two plus effective disks**, then measure.
+- Remember that **every application instance** has its own pool. Fifty instances with 20 connections each is 1,000 at the database.
+- A **pooling proxy** between services and database shares connections across instances.
+- Set an **acquire timeout**, so requests fail fast instead of piling up.
+- Never hold a connection while calling another service.
+
+<ConceptWalkthrough title="Borrow and return" nodes={[
+  {"id":"req","label":"Requests","x":18,"y":50},
+  {"id":"pool","label":"Pool","x":50,"y":28},
+  {"id":"db","label":"DB","x":82,"y":50},
+]} edges={[
+  {"from":"req","to":"pool"},
+  {"from":"pool","to":"db"},
+]} frames={[
+  {"title":"Borrow a connection","note":"A request takes an idle connection from the pool without a new handshake.","active":["req","pool"],"values":{"pool":"lend"}},
+  {"title":"Query the database","note":"The database can only run so many queries well at once. The pool limits how many reach it.","active":["pool","db"],"values":{"db":"cores"}},
+  {"title":"Return it quickly","note":"The connection goes back as soon as the query ends, so a small pool can serve many requests.","active":["pool"],"values":{"pool":"free"}},
+]} />
+
+## Try it
+
+The demo first checks its simulator against the **Erlang C formula** for 2, 8 and 16 connections; mean waits agree to within a few percent. It then models a database with **8 cores**, where queries beyond 8 share the cores and add contention, under **600 queries per second**. A pool of **8** gives the lowest mean total, **11.7 ms**. Pools of 12 and 16 wait less for a connection but are slower overall. A pool of **6** cannot keep up, and neither can **32** or more, where contention cuts capacity below the arrival rate and the queue grows without limit.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import heapq
+import math
+import random
+
+def erlang_c_wait(lam, mu, c):
+    a = lam / mu
+    top = a ** c / math.factorial(c) * c / (c - a)
+    p_wait = top / (sum(a ** k / math.factorial(k) for k in range(c)) + top)
+    return p_wait / (c * mu - lam)
+
+def simulate(lam, pool, service, n=60000, seed=3):
+    # requests arrive at random; each needs a pooled connection; service time may depend on how many are busy
+    rng = random.Random(seed)
+    now = 0.0
+    busy = []                       # finish times of connections in use
+    waiting = []
+    total_wait = total_time = 0.0
+    done = 0
+    queue_head = 0
+    def start(arrived, t):
+        nonlocal total_wait, total_time, done
+        d = service(len(busy) + 1, rng)
+        heapq.heappush(busy, t + d)
+        total_wait += t - arrived
+        total_time += t - arrived + d
+        done += 1
+    for _ in range(n):
+        now += rng.expovariate(lam)
+        while busy and busy[0] <= now:
+            t = heapq.heappop(busy)
+            if queue_head < len(waiting):
+                start(waiting[queue_head], t)
+                queue_head += 1
+        if len(busy) < pool:
+            start(now, now)
+        else:
+            waiting.append(now)
+    while busy:
+        t = heapq.heappop(busy)
+        if queue_head < len(waiting):
+            start(waiting[queue_head], t)
+            queue_head += 1
+    assert done == n
+    return total_wait / n, total_time / n
+
+# 1. check the simulator against the Erlang C formula (plain exponential service, no contention)
+mu = 100.0                                       # one connection completes 100 queries per second
+for c, lam in ((2, 150.0), (8, 600.0), (16, 1400.0)):
+    sim, _ = simulate(lam, c, lambda active, rng: rng.expovariate(mu), n=200000)
+    theory = erlang_c_wait(lam, mu, c)
+    print("pool %2d: mean wait simulated %.2f ms, Erlang C %.2f ms" % (c, sim * 1000, theory * 1000))
+    assert abs(sim - theory) < 0.1 * theory
+
+# 2. an invented database with 8 cores: beyond 8 active queries they share the cores and also get in each other's way
+def database(active, rng):
+    base = rng.expovariate(mu)
+    share = max(1.0, active / 8)
+    contention = 1 + 0.02 * max(0, active - 8)
+    return base * share * contention
+
+lam = 600.0
+print("600 queries per second against the 8-core model:")
+results = {}
+for pool in (6, 8, 12, 16, 32, 64, 200):
+    wait, total = simulate(lam, pool, database)
+    results[pool] = total
+    capacity = pool * mu / (max(1.0, pool / 8) * (1 + 0.02 * max(0, pool - 8)))     # queries per second when all are busy
+    if capacity > lam:
+        print("  pool %3d: capacity %3.0f/s, mean wait %6.1f ms, mean total %6.1f ms" % (pool, capacity, wait * 1000, total * 1000))
+    else:
+        print("  pool %3d: capacity %3.0f/s, not above the %d/s arriving, so the queue keeps growing" % (pool, capacity, lam))
+best = min(results, key=results.get)
+print("best pool size in this model:", best)
+assert results[200] > 2 * results[best] and results[6] > results[best]
+`} />
+
+The contention model is **invented** to show the shape. Real databases differ, so find your own size by load testing.
+
+## Trade-offs
+
+<TradeOffs caption="Managing database connections" rows={[
+  { option: "New connection per request", pros: "No state to manage", cons: "Handshake cost; can exhaust the server", chooseWhen: "Rare scripts and tools" },
+  { option: "Small fixed pool per instance", pros: "Predictable load on the database", cons: "Total grows with instance count", chooseWhen: "A modest number of instances" },
+  { option: "Shared pooling proxy", pros: "Caps total connections across many clients", cons: "Another hop to run; some session features limited", chooseWhen: "Many instances or serverless functions" },
+  { option: "Large pools", pros: "Fewer waits in the application", cons: "Contention and memory at the database", chooseWhen: "Rarely the right choice" }
+]} />
+
+## Pitfalls
+
+- Raising the pool size to fix slowness, which often makes it worse.
+- Forgetting to return connections on error paths, which drains the pool.
+- Holding a connection across a slow external call or user think time.
+- No acquire timeout, so requests queue forever.
+- Sizing per instance and ignoring the total at the database.
+- Leaving dead connections in the pool after a failover, with no validation or lifetime limit.
+
+## What would you choose and why?
+
+A service scales from 5 to 80 instances during a sale and the database starts refusing connections. What would you change first, how would you size each pool, and what would you monitor to know whether the database or the pool is the limit?
+
+## Quiz
+
+<Quiz id="sd-m09-connection-pooling" tags={["databases", "performance"]} questions={[
+  { type: "mcq", q: "Why use a connection pool?", options: ["To reuse open connections and limit load on the server", "To encrypt data", "To cache query results"], answer: 0, explain: "It avoids repeated handshakes and caps concurrency." },
+  { type: "mcq", q: "Why can a very large pool hurt?", options: ["More active queries contend for the same cores and disks", "It uses no memory", "It removes queueing"], answer: 0, explain: "Capacity can fall as concurrency rises." },
+  { type: "mcq", q: "With 40 instances and 25 connections each, how many can reach the database?", options: ["1,000", "25", "40"], answer: 0, explain: "Each instance keeps its own pool." },
+  { type: "mcq", q: "What should happen when no connection is free for too long?", options: ["The request times out and fails fast", "It waits forever", "The pool doubles itself"], answer: 0, explain: "An acquire timeout stops pile-ups." }
+]} />

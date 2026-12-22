@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 490 lessons there are 789 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 493 lessons there are 792 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 531 trackable steps and 2 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 534 trackable steps and 2 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -65,11 +65,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | Module | Status | Lessons |
 | --- | --- | --- |
 | 1 What is system design | Complete (4) | 4 |
-| 2 Networking and APIs | Complete (8: includes serialization formats and schema evolution, offset against keyset pagination, and signed retried webhooks) | 8 |
+| 2 Networking and APIs | Complete (9: connection pool sizing checked against Erlang C; includes serialization formats and schema evolution, offset against keyset pagination, and signed retried webhooks) | 9 |
 | 3 Estimation | Complete (4; calculator is a runnable Python estimator, not a widget) | 4 |
 | 4 Databases I | Complete (4) | 4 |
-| 5 Load balancing | Complete (5, including shuffle sharding with a blast-radius simulation) | 5 |
-| 6 Caching | Complete (5) | 5 |
+| 5 Load balancing | Complete (6, including shuffle sharding with a blast-radius simulation and rendezvous, jump and Maglev hashing) | 6 |
+| 6 Caching | Complete (6, including request coalescing and negative caching) | 6 |
 | 7 Databases II | Complete (11; two-phase locking with deadlock detection compared with no locking and early release; consistent hashing links to the interactive hash-ring sandbox; B-trees against LSM trees, MVCC with write skew, zero-downtime schema migrations, hinted handoff with read repair, and shard-key choice each have a runnable model) | 11 |
 | 8 Queues and streaming | Complete (7, including event time and watermarks, and deficit-round-robin fair queueing) | 7 |
 | 9 Storage | Complete (8, including write-ahead logging with a crash-recovery model, columnar storage measured against rows, and star schemas against a wide table, and erasure coding compared with replication) | 8 |

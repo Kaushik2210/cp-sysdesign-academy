@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("490");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("493");
   });
 });
 
@@ -1872,6 +1872,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/matching-and-assignment/tutte-matrix-matching/", [
       ["Graph to rank","Halve the rank"],
+    ], true],
+    ["/sd/load-balancing/rendezvous-jump-and-maglev-hashing/", [
+      ["Highest score wins","Failure moves little"],
+    ], true],
+    ["/sd/networking-and-apis/connection-pooling/", [
+      ["Borrow and return","Return it quickly"],
+    ], true],
+    ["/sd/caching/request-coalescing-and-negative-caching/", [
+      ["One call for many","Everyone gets the answer"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

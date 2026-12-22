@@ -1,0 +1,154 @@
+---
+title: "Rendezvous, Jump and Maglev Hashing"
+track: sd
+module: load-balancing
+order: 6
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/databases-2/consistent-hashing"]
+tags: [rendezvous-hashing, jump-hash, maglev, consistent-hashing, load-balancing]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Rendezvous hashing"
+    url: https://en.wikipedia.org/wiki/Rendezvous_hashing
+  - title: "Lamping and Veach, A Fast, Minimal Memory, Consistent Hash Algorithm"
+    url: https://arxiv.org/abs/1406.2294
+  - title: "Maglev: A Fast and Reliable Software Network Load Balancer"
+    url: https://research.google/pubs/maglev-a-fast-and-reliable-software-network-load-balancer/
+---
+
+## Intuition
+
+You want to send each key to one of several servers, and when the set of servers changes you want **few keys to move**. The hash ring is the familiar answer. It is not the only one, and three others are often better.
+
+## Rendezvous (highest random weight)
+
+For each key, compute a score **hash(server, key)** for every server and pick the **highest**. Removing a server moves **only its keys**, each to its second choice. No ring and no virtual nodes. A lookup costs O(n), fine for tens or a few hundred servers, and it extends naturally to **weights** and to choosing the top **k** replicas.
+
+## Jump consistent hash
+
+A few lines of arithmetic turn a key and a bucket count n into a bucket in **O(log n)** time with **no memory**. Growing from n to n + 1 moves only about 1 in n + 1 keys, all into the new bucket. The catch: buckets are numbered **0 to n - 1**, so you can only add or remove at the **end**. It suits sharded storage with numbered shards, not arbitrary server failures.
+
+## Maglev
+
+A load balancer must pick a backend for every packet, fast. **Maglev** builds a **lookup table** of prime size. Each backend has its own preference order over the slots, and backends take turns claiming their next free slot. Lookup is one array read, and the table is almost perfectly even. The price is that removing a backend also moves a **few keys between survivors**.
+
+<ConceptWalkthrough title="Highest score wins" nodes={[
+  {"id":"key","label":"Key","x":20,"y":50},
+  {"id":"s1","label":"Scores","x":50,"y":28},
+  {"id":"win","label":"Winner","x":80,"y":50},
+]} edges={[
+  {"from":"key","to":"s1"},
+  {"from":"s1","to":"win"},
+]} frames={[
+  {"title":"Score every server","note":"Hash the key together with each server name to get an independent score.","active":["key","s1"],"values":{"s1":"hash"}},
+  {"title":"Pick the highest","note":"The server with the largest score owns the key. Every client computes the same answer.","active":["s1","win"],"values":{"win":"max"}},
+  {"title":"Failure moves little","note":"If the winner disappears, the key goes to its second highest score. Other keys stay put.","active":["win"],"values":{"win":"next"}},
+]} />
+
+## Try it
+
+The demo places **20,000 keys** on 10 servers. With rendezvous hashing the busiest server holds **1.02 times** the average, and removing one server moves **10.0 percent** of keys, all of which had to move. With jump hash, adding an 11th bucket moves **9.0 percent** of keys (ideal 9.1), all into the new one. With Maglev the slots per backend differ by **at most 1**, but removing a backend changes **12.1 percent** of the table, including **2.1 percent** that moved between two surviving backends.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+
+def h(text, salt="x"):
+    return int.from_bytes(hashlib.blake2b((salt + text).encode(), digest_size=8).digest(), "big")
+
+def rendezvous(key, nodes):
+    return max(nodes, key=lambda n: h(n + "|" + key))           # highest score wins
+
+def jump(key, buckets):
+    k, b, j = h(key, "j"), -1, 0
+    while j < buckets:
+        b = j
+        k = (k * 2862933555777941757 + 1) & (2 ** 64 - 1)
+        j = int((b + 1) * (float(1 << 31) / float((k >> 33) + 1)))
+    return b
+
+def maglev_table(nodes, size=2003):                             # size must be prime
+    offset = [h(n, "o") % size for n in nodes]
+    skip = [h(n, "s") % (size - 1) + 1 for n in nodes]
+    table = [None] * size
+    nxt = [0] * len(nodes)
+    filled = 0
+    while filled < size:
+        for i, n in enumerate(nodes):                            # nodes take turns claiming slots
+            while True:
+                slot = (offset[i] + nxt[i] * skip[i]) % size
+                nxt[i] += 1
+                if table[slot] is None:
+                    table[slot] = n
+                    filled += 1
+                    break
+            if filled == size:
+                break
+    return table
+
+def spread(assign, n):
+    counts = {}
+    for v in assign:
+        counts[v] = counts.get(v, 0) + 1
+    return max(counts.values()) / (len(assign) / n)
+
+N = 10
+nodes = ["node-%d" % i for i in range(N)]
+keys = ["key-%d" % i for i in range(20000)]
+
+# rendezvous: removing a node moves only that node's keys
+before = [rendezvous(k, nodes) for k in keys]
+after = [rendezvous(k, [n for n in nodes if n != "node-3"]) for k in keys]
+assert all(a == b for a, b in zip(before, after) if a != "node-3")
+moved = sum(a != b for a, b in zip(before, after))
+print("rendezvous: busiest node %.2f x average; removing 1 of 10 moved %.1f percent of keys, none that did not have to" % (spread(before, N), 100 * moved / len(keys)))
+
+# jump hash: growing only sends keys to the new bucket, but buckets must be numbered 0..n-1
+a = [jump(k, N) for k in keys]
+b = [jump(k, N + 1) for k in keys]
+assert all(y == x or y == N for x, y in zip(a, b))
+print("jump hash: busiest bucket %.2f x average; adding an 11th bucket moved %.1f percent (ideal %.1f), all into the new one" % (spread(a, N), 100 * sum(x != y for x, y in zip(a, b)) / len(keys), 100 / (N + 1)))
+
+# Maglev: a precomputed lookup table, very even, but a few keys move between surviving nodes
+t1 = maglev_table(nodes)
+t2 = maglev_table([n for n in nodes if n != "node-3"])
+slots = [t1.count(n) for n in nodes]
+assert max(slots) - min(slots) <= 1
+extra = sum(x != y for x, y in zip(t1, t2) if x != "node-3")
+moved = sum(x != y for x, y in zip(t1, t2))
+print("maglev: slots per node differ by at most %d; removing a node changed %.1f percent of slots," % (max(slots) - min(slots), 100 * moved / len(t1)))
+print("        of which %.1f percent of the table moved between two surviving nodes" % (100 * extra / len(t1)))
+assert extra > 0
+`} />
+
+The Maglev table here has 2,003 slots. The published system uses much larger tables, which lowers the extra movement.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a consistent hashing scheme" rows={[
+  { option: "Hash ring with virtual nodes", pros: "Flexible membership; well known", cons: "Balance depends on many virtual nodes; memory", chooseWhen: "General distributed stores" },
+  { option: "Rendezvous", pros: "Simple, minimal movement, easy weights and replicas", cons: "O(n) per lookup", chooseWhen: "Up to a few hundred servers" },
+  { option: "Jump hash", pros: "No memory, very even, minimal movement", cons: "Only numbered buckets added or removed at the end", chooseWhen: "Numbered shards that only grow" },
+  { option: "Maglev table", pros: "One array lookup, very even", cons: "Table rebuild on change; some extra movement", chooseWhen: "Packet level load balancers" }
+]} />
+
+## Pitfalls
+
+- Using jump hash where any server can fail, not only the last one.
+- Using a language built-in hash that changes between processes, so clients disagree.
+- Forgetting that even key counts do not mean even **load** when some keys are hot.
+- A Maglev table that is small compared with the number of backends.
+- Choosing the table size as a non-prime, so preference orders do not cover every slot.
+- Ignoring connection state: existing connections may need to stay where they are when the table changes.
+
+## What would you choose and why?
+
+A layer 4 load balancer serves 200 backends that fail a few times a day, and connections must not be broken needlessly. Which scheme would you use, what table size, and what else would you add to protect existing connections?
+
+## Quiz
+
+<Quiz id="sd-m06-maglev-hashing" tags={["hashing", "load-balancing"]} questions={[
+  { type: "mcq", q: "In rendezvous hashing, which server gets a key?", options: ["The one with the highest hash of server and key", "The next one clockwise", "A random one each time"], answer: 0, explain: "Each client computes the same winner." },
+  { type: "mcq", q: "What is the main limit of jump hash?", options: ["Buckets must be numbered and changed only at the end", "It needs much memory", "It is uneven"], answer: 0, explain: "It cannot remove an arbitrary bucket." },
+  { type: "mcq", q: "What does Maglev precompute?", options: ["A lookup table of slots to backends", "A sorted ring", "A tree"], answer: 0, explain: "Lookup is then a single array read." },
+  { type: "mcq", q: "What cost does Maglev accept?", options: ["Some keys move between surviving backends", "Very uneven load", "Linear time lookups"], answer: 0, explain: "Evenness is favoured over strictly minimal movement." }
+]} />

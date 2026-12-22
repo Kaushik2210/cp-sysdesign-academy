@@ -1,0 +1,154 @@
+---
+title: "Request Coalescing and Negative Caching"
+track: sd
+module: caching
+order: 6
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/caching/invalidation-and-stampedes"]
+tags: [request-coalescing, singleflight, negative-caching, cache-stampede, ttl, origin-protection]
+type: lesson
+furtherReading:
+  - title: "Go singleflight package"
+    url: https://pkg.go.dev/golang.org/x/sync/singleflight
+  - title: "RFC 2308: Negative caching of DNS queries"
+    url: https://www.rfc-editor.org/rfc/rfc2308
+---
+
+## Intuition
+
+A cache protects the **origin** only while it holds the answer. Two gaps let load straight through. When a **popular key expires**, every request that arrives before the first refill misses and calls the origin. And requests for things that **do not exist** miss every time, because there is nothing to store.
+
+## Request coalescing
+
+Keep a map of **calls in progress**. The first miss for a key starts the fetch. Later misses for the same key **wait for that same call** and share its result. This is often called **singleflight**. The origin sees one request per expiry instead of hundreds.
+
+It works inside one process. Across many servers you either accept one call per server, or add a short **distributed lock**, or refresh popular keys **before** they expire.
+
+Remember that the waiters share the **fate** of the first call: if it fails or hangs, they all do. Use a timeout.
+
+## Negative caching
+
+Store the answer **"not found"** with a **short** time to live. Repeated lookups for a missing key are then answered locally. This matters for scrapers, broken links and attackers guessing ids.
+
+The risk is **staleness**: if the key is created just after you cached "not found", readers keep being told it does not exist until the entry expires. Either use a short lifetime or **delete the negative entry** when the key is created. DNS has had negative caching for decades for the same reason.
+
+<ConceptWalkthrough title="One call for many" nodes={[
+  {"id":"many","label":"Requests","x":18,"y":50},
+  {"id":"one","label":"One call","x":50,"y":28},
+  {"id":"org","label":"Origin","x":82,"y":50},
+]} edges={[
+  {"from":"many","to":"one"},
+  {"from":"one","to":"org"},
+]} frames={[
+  {"title":"The key expires","note":"Many requests arrive for the same missing entry at almost the same moment.","active":["many"],"values":{"many":"miss"}},
+  {"title":"Only one goes through","note":"The first starts the fetch. The rest find it in progress and wait for its result.","active":["many","one","org"],"values":{"one":"in-flight"}},
+  {"title":"Everyone gets the answer","note":"The result fills the cache and wakes the waiters. The origin was called once.","active":["one","many"],"values":{"many":"shared"}},
+]} />
+
+## Try it
+
+The demo sends about **2,000 requests per second** for one hot key with a 5 second lifetime and a 200 ms origin. Without coalescing the origin gets **4,977 calls**, up to **445 at once**. With coalescing it gets **12**, never more than one at a time. It then requests a missing key 100 times per second. With a 1 second negative lifetime, a key that never exists costs **60** origin calls instead of **6,000**. When the key is **created** at second 42, a 10 second lifetime gives **800** wrong "not found" answers and a 30 second one **1,800**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def run(arrivals, ttl, fetch, coalesce):
+    # one hot key; time in milliseconds; fetch = how long the origin takes to answer
+    expires = -1
+    inflight = []                                  # finish times of origin calls in progress
+    calls = waits = 0
+    peak = 0
+    for t in arrivals:
+        done = [f for f in inflight if f <= t]
+        if done:
+            expires = max(done) + ttl
+            inflight = [f for f in inflight if f > t]
+        if t < expires:
+            continue                               # cache hit
+        if coalesce and inflight:
+            waits += 1                             # join the call already running
+            continue
+        inflight.append(t + fetch)
+        calls += 1
+        peak = max(peak, len(inflight))
+    return calls, waits, peak
+
+rng = random.Random(8)
+t = 0.0
+arrivals = []
+while t < 60000:
+    t += rng.expovariate(2.0)                      # about 2000 requests per second
+    arrivals.append(t)
+for coalesce in (False, True):
+    calls, waits, peak = run(arrivals, ttl=5000, fetch=200, coalesce=coalesce)
+    print("coalescing %-5s: %5d origin calls, at most %4d at the same time, %d requests waited on another's call" % (coalesce, calls, peak, waits))
+    if coalesce:
+        assert peak == 1 and calls <= 60000 // 5000 + 1
+        small = calls
+    else:
+        big = calls
+assert big > 100 * small
+
+# negative caching: requests for a key that does not exist
+def negative(requests, ttl_neg, created_at):
+    origin = 0
+    not_found_until = -1
+    found = False                                  # once found, the value itself is cached
+    stale = 0
+    for t in requests:
+        exists = created_at is not None and t >= created_at
+        if found:
+            continue
+        if t < not_found_until:
+            stale += exists                        # told "not found" although it exists now
+            continue
+        origin += 1
+        if exists:
+            found = True
+        else:
+            not_found_until = t + ttl_neg
+    return origin, stale
+
+reqs = [i * 10 for i in range(6000)]               # 100 requests per second for a missing key, 60 s
+print("requests for a missing key:", len(reqs))
+for ttl in (0, 1000, 10000, 30000):
+    origin, stale = negative(reqs, ttl, created_at=42000)
+    print("  negative TTL %5d ms: origin calls %4d, wrong 'not found' answers after creation %4d" % (ttl, origin, stale))
+    assert stale * 10 <= ttl
+missing = negative(reqs, 1000, created_at=None)
+assert missing == (60, 0)
+print("with a 1 s negative TTL a key that never exists costs", missing[0], "origin calls instead of", len(reqs))
+`} />
+
+The model assumes the origin always answers in 200 ms. A slow or failing origin makes waiting callers more important to bound.
+
+## Trade-offs
+
+<TradeOffs caption="Protecting the origin" rows={[
+  { option: "Do nothing", pros: "Simplest", cons: "Stampedes on expiry", chooseWhen: "Low traffic keys" },
+  { option: "Coalescing in process", pros: "Cheap; one call per server per expiry", cons: "Waiters share failures", chooseWhen: "Most services" },
+  { option: "Refresh before expiry", pros: "Users never wait on a miss", cons: "Refreshes keys that may no longer be wanted", chooseWhen: "A few very hot keys" },
+  { option: "Negative caching", pros: "Stops repeated misses reaching the origin", cons: "New data can look missing for a while", chooseWhen: "Many lookups for absent keys" }
+]} />
+
+## Pitfalls
+
+- A negative lifetime as long as the positive one.
+- Caching an **error** as if it were "not found".
+- Not removing the negative entry when the object is created.
+- Coalescing keyed too broadly, so different users share one user's result.
+- No timeout on the shared call, so one hang stalls everyone.
+- Unbounded negative entries from random ids filling the cache; bound them or use a Bloom filter.
+
+## What would you choose and why?
+
+A product page service is hit by a crawler asking for millions of ids that do not exist, while a flash sale makes a few real ids extremely hot. What would you add for each problem, and how long would the entries live?
+
+## Quiz
+
+<Quiz id="sd-m06-coalescing" tags={["caching", "reliability"]} questions={[
+  { type: "mcq", q: "What does request coalescing do?", options: ["Lets concurrent misses share one origin call", "Stores keys forever", "Retries failures"], answer: 0, explain: "Also known as singleflight." },
+  { type: "mcq", q: "What is negative caching?", options: ["Caching the fact that something was not found", "Removing entries early", "Caching only errors"], answer: 0, explain: "It absorbs repeated lookups for missing keys." },
+  { type: "mcq", q: "What is its main risk?", options: ["A newly created item looks missing until the entry expires", "More origin load", "Data loss"], answer: 0, explain: "Keep lifetimes short or invalidate on create." },
+  { type: "mcq", q: "What happens to waiters if the shared call fails?", options: ["They all see the failure", "They each succeed", "Nothing"], answer: 0, explain: "They depend on the same call." }
+]} />
