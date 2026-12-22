@@ -1,0 +1,129 @@
+---
+title: "Coordinated Omission: When Load Tests Lie"
+track: sd
+module: observability
+order: 9
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/observability/slos-error-budgets-and-alerting"]
+tags: [coordinated-omission, latency, percentiles, load-testing, measurement, tail-latency]
+type: lesson
+furtherReading:
+  - title: "wrk2, a load generator that corrects for coordinated omission"
+    url: https://github.com/giltene/wrk2
+  - title: "Your load generator is probably lying to you"
+    url: http://highscalability.com/blog/2015/10/5/your-load-generator-is-probably-lying-to-you-take-the-red-pi.html
+  - title: "Wikipedia: Percentile"
+    url: https://en.wikipedia.org/wiki/Percentile
+---
+
+## Intuition
+
+A simple load generator sends a request, **waits for the response**, then sends the next one. It records how long each request took. Now suppose the server freezes for two seconds. The generator freezes with it. Instead of the 200 requests it should have sent during those two seconds, it sends **one**, and records **one** slow sample.
+
+The test tool and the server have **coordinated** to **omit** exactly the measurements that would have been bad. The report says the 99th percentile is 1 millisecond. Real users, who do not stop arriving because your server is slow, saw something far worse.
+
+## The fix
+
+Decide the **schedule in advance**: at 100 requests per second, request number i is **due** at i times 10 milliseconds. Measure latency from the **due time**, not from the moment the request was actually sent. Then a request that had to wait because the previous one was stuck includes that wait, as a real user would.
+
+This model is called **open loop**: arrivals do not depend on responses. A **closed loop** generator, where each client waits, is right only when your real users behave that way, such as a fixed pool of batch workers.
+
+## Where it also hides
+
+- A thread pool that measures time **inside** the handler and ignores time spent queued before it.
+- Averages and percentiles of percentiles, which cannot be combined meaningfully.
+- Metrics that are sampled or dropped when the system is overloaded, which is when they matter.
+
+<ConceptWalkthrough title="The missing requests" nodes={[
+  {"id":"plan","label":"Schedule","x":20,"y":50},
+  {"id":"stall","label":"Stall","x":50,"y":28},
+  {"id":"true","label":"Truth","x":80,"y":50},
+]} edges={[
+  {"from":"plan","to":"stall"},
+  {"from":"stall","to":"true"},
+]} frames={[
+  {"title":"Requests are due on time","note":"A request is due every 10 milliseconds, whether or not the server is ready.","active":["plan"],"values":{"plan":"10 ms"}},
+  {"title":"The server stalls","note":"A waiting client stops sending, so only one request records the pause. The others are never sent on time.","active":["stall"],"values":{"stall":"1 slow"}},
+  {"title":"Time from the due moment","note":"Measuring from when each request should have been sent counts the waiting that users would feel.","active":["true"],"values":{"true":"many slow"}},
+]} />
+
+## Try it
+
+The demo sends 100 requests per second for 100 seconds to a server that takes 1 ms per request and **stalls once for 2 seconds**. Timing from the send, the 99th and 99.9th percentiles are both **1 ms** and only **1** request is slower than 100 ms. Timing from the schedule, the 99th percentile is **1,101 ms**, the 99.9th is **1,911 ms** and **212** requests are slower than 100 ms. An independent count confirms that at least **190** requests were due early enough in the stall to take more than 100 ms. The maximum is **2,001 ms** in both, so checking the maximum would have revealed the problem here.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+
+def service_end(start, stall_from, stall_to, cost):
+    # the server makes no progress between stall_from and stall_to
+    if start < stall_from:
+        if start + cost <= stall_from:
+            return start + cost
+        return stall_to + (start + cost - stall_from)
+    return max(start, stall_to) + cost
+
+def run(gap, duration, stall_from, stall_to, cost):
+    from_send, from_schedule = [], []
+    free = 0                      # when the single closed-loop client may send again
+    for i in range(duration // gap):
+        intended = i * gap
+        send = max(intended, free)
+        end = service_end(send, stall_from, stall_to, cost)
+        from_send.append(end - send)              # timed from when it was actually sent
+        from_schedule.append(end - intended)      # timed from when it should have been sent
+        free = end
+    return from_send, from_schedule
+
+def pct(xs, p):
+    s = sorted(xs)
+    return s[max(0, math.ceil(p * len(s) / 100) - 1)]
+
+closed, true = run(10, 100000, 50000, 52000, 1)
+assert len(closed) == len(true) == 10000
+print("100 requests per second for 100 s, 1 ms each, one 2 s server stall; times in ms")
+print("percentile   timed from send   timed from schedule")
+for p in (50, 90, 99, 99.9, 100):
+    print("  p%-8s %12d %18d" % (p, pct(closed, p), pct(true, p)))
+slow_closed = sum(x > 100 for x in closed)
+slow_true = sum(x > 100 for x in true)
+print("requests slower than 100 ms: timed from send", slow_closed, "; timed from schedule", slow_true)
+
+# independent check: a request scheduled during the stall cannot finish before the stall ends
+must_be_slow = sum(1 for i in range(10000) if 50000 <= i * 10 < 52000 and 52000 - i * 10 > 100)
+print("requests scheduled during the stall that must take more than 100 ms:", must_be_slow)
+assert slow_closed == 1 and slow_true >= must_be_slow
+assert pct(closed, 99) == 1 and pct(true, 99) > 500
+`} />
+
+The server and client are modelled exactly, with no network or jitter. Real systems are noisier, but the effect is the same.
+
+## Trade-offs
+
+<TradeOffs caption="Generating load" rows={[
+  { option: "Closed loop", pros: "Simple; matches a fixed pool of waiting clients", cons: "Slows down with the server and hides stalls", chooseWhen: "Batch jobs or fixed client pools" },
+  { option: "Open loop with a fixed schedule", pros: "Matches independent users; honest tail latency", cons: "Needs enough client capacity to keep the schedule", chooseWhen: "Public traffic and latency targets" },
+  { option: "Replay of recorded traffic", pros: "Realistic mix and bursts", cons: "Harder to set up; data ages", chooseWhen: "Validating changes before release" },
+  { option: "Server-side metrics only", pros: "Always on and cheap", cons: "Miss queueing and network time unless measured", chooseWhen: "Monitoring, together with client-side measurement" }
+]} />
+
+## Pitfalls
+
+- Reporting percentiles from a closed-loop test as if users behaved that way.
+- Measuring handler time only, ignoring time in queues.
+- Averaging percentiles from several machines.
+- A load generator that cannot keep its schedule and silently becomes closed loop.
+- Testing only at average load, so stalls and queues never appear.
+- Ignoring the maximum, which often shows what percentiles hide.
+
+## What would you choose and why?
+
+Your team reports a 99th percentile of 40 ms from a load test, but customers complain of two second pauses. What would you check in the load generator, in the metrics pipeline and in the server, and what would you change first?
+
+## Quiz
+
+<Quiz id="sd-m09-coordinated-omission" tags={["latency", "measurement"]} questions={[
+  { type: "mcq", q: "Why can a closed-loop load test hide a stall?", options: ["The client stops sending while it waits, so few samples record the pause", "It sends too many requests", "It only measures errors"], answer: 0, explain: "The missing requests are never measured." },
+  { type: "mcq", q: "Where should latency be measured from?", options: ["The time the request was due to be sent", "The time the response arrived", "The start of the test"], answer: 0, explain: "That includes the waiting a user would feel." },
+  { type: "mcq", q: "Which clients suit a closed-loop model?", options: ["A fixed pool of workers that wait for each reply", "Independent visitors to a website", "Any traffic"], answer: 0, explain: "Their arrival rate really does depend on responses." },
+  { type: "mcq", q: "What is a sign that a report may be hiding stalls?", options: ["A very low 99th percentile with a huge maximum", "A high average", "Many samples"], answer: 0, explain: "The maximum can reveal what the percentiles omit." }
+]} />

@@ -1,0 +1,144 @@
+---
+title: "Priority Inversion and Priority Inheritance"
+track: sd
+module: consensus-and-coordination
+order: 7
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/consensus-and-coordination/leases-locks-and-fencing"]
+tags: [priority-inversion, priority-inheritance, locks, scheduling, real-time]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Priority inversion"
+    url: https://en.wikipedia.org/wiki/Priority_inversion
+  - title: "Wikipedia: Priority inheritance"
+    url: https://en.wikipedia.org/wiki/Priority_inheritance
+---
+
+## Intuition
+
+Priorities promise that important work runs first. Locks can break that promise. Suppose a **low** priority task holds a lock that a **high** priority task needs. The high one must wait, which is expected. But now a **medium** priority task, which needs no lock at all, becomes ready. It outranks the low task and **preempts** it. The low task cannot run, so it cannot release the lock, so the **high** task waits for the **medium** one.
+
+That is **priority inversion**, and with enough medium work the delay has **no useful limit**. The best known case is the 1997 Mars Pathfinder mission, where the spacecraft kept resetting until engineers turned on priority inheritance.
+
+## The fixes
+
+- **Priority inheritance:** while a task holds a lock that a higher priority task is waiting for, it **temporarily runs at that higher priority**. Medium tasks can no longer push it aside, so it finishes its critical section and hands over the lock.
+- **Priority ceiling:** each lock has a ceiling equal to the highest priority of any task that uses it, and a holder runs at that level. It also prevents certain deadlocks, but needs the users of each lock to be known in advance.
+- **Design away the lock:** keep critical sections very short, use message passing or lock-free structures, or avoid sharing between priority levels.
+
+The same shape appears in servers: a background job holding a database row lock or a connection from a shared pool can stall a user request.
+
+<ConceptWalkthrough title="Lend the priority" nodes={[
+  {"id":"low","label":"Low","x":20,"y":50},
+  {"id":"mid","label":"Medium","x":50,"y":28},
+  {"id":"high","label":"High","x":80,"y":50},
+]} edges={[
+  {"from":"low","to":"mid"},
+  {"from":"low","to":"high"},
+]} frames={[
+  {"title":"Low takes the lock","note":"The low priority task enters its critical section. High arrives and must wait for the lock.","active":["low","high"],"values":{"low":"lock"}},
+  {"title":"Medium cuts in","note":"Without help, a medium task preempts the low one, and the high task waits for both.","active":["mid"],"values":{"mid":"runs"}},
+  {"title":"Low inherits High","note":"The holder borrows the waiter priority, finishes, releases the lock and drops back.","active":["low","high"],"values":{"low":"boost"}},
+]} />
+
+## Try it
+
+The demo is a small scheduler with one shared lock. In the classic case the high task is delayed **23 ticks** without inheritance and **3** with it. Across **3,000 random schedules** the worst delay was **53 ticks** without inheritance and **7** with it, and with inheritance it **never exceeded the length of the low task's critical section**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def simulate(tasks, inherit):
+    # each task: name, priority, arrival, work before the lock, work holding it, work after (in ticks)
+    st = {t[0]: {"p": t[1], "a": t[2], "b": t[3], "c": t[4], "d": t[5], "end": None} for t in tasks}
+    holder = None
+    time = 0
+    while any(s["end"] is None for s in st.values()):
+        ready, blocked = [], []
+        for name, s in st.items():
+            if s["end"] is not None or s["a"] > time:
+                continue
+            wants_lock = s["b"] == 0 and s["c"] > 0
+            if wants_lock and holder not in (None, name):
+                blocked.append(name)
+            else:
+                ready.append(name)
+        def effective(n):
+            p = st[n]["p"]
+            if inherit and n == holder and blocked:
+                p = max(p, max(st[x]["p"] for x in blocked))
+            return p
+        if ready:
+            run = max(ready, key=lambda n: (effective(n), -st[n]["a"]))
+            s = st[run]
+            if s["b"] > 0:
+                s["b"] -= 1
+            elif s["c"] > 0:
+                holder = run
+                s["c"] -= 1
+                if s["c"] == 0:
+                    holder = None
+            else:
+                s["d"] -= 1
+            if s["b"] == 0 and s["c"] == 0 and s["d"] == 0:
+                s["end"] = time + 1
+        time += 1
+    return {n: s["end"] for n, s in st.items()}
+
+def high_delay(tasks, inherit):
+    h = tasks[0]
+    return simulate(tasks, inherit)["H"] - h[2] - (h[3] + h[4] + h[5])     # time beyond running alone
+
+# the classic case: L takes the lock, H arrives and blocks, medium tasks keep preempting L
+tasks = [("H", 3, 2, 0, 2, 1), ("L", 1, 0, 0, 5, 0), ("M1", 2, 3, 10, 0, 0), ("M2", 2, 4, 10, 0, 0)]
+plain, fixed = high_delay(tasks, False), high_delay(tasks, True)
+print("delay of the high priority task: without inheritance", plain, "ticks; with priority inheritance", fixed)
+assert plain > 20 and fixed <= 5
+
+rng = random.Random(9)
+worst_plain = worst_inherit = 0
+for trial in range(3000):
+    crit = rng.randint(1, 8)
+    ts = [("H", 3, rng.randint(1, 6), 0, rng.randint(1, 3), 1), ("L", 1, 0, 0, crit, rng.randint(0, 3))]
+    for i in range(rng.randint(0, 5)):
+        ts.append(("M%d" % i, 2, rng.randint(1, 10), rng.randint(1, 12), 0, 0))
+    a, b = high_delay(ts, False), high_delay(ts, True)
+    worst_plain, worst_inherit = max(worst_plain, a), max(worst_inherit, b)
+    assert b <= crit                                   # at most one critical section of the low task
+    assert b <= a
+print("3000 random schedules: worst delay", worst_plain, "without inheritance and", worst_inherit, "with it")
+print("with inheritance the delay never exceeded the length of the low task's critical section")
+`} />
+
+This models one processor and one lock. With several nested locks the blocking bound is longer and chains of inheritance appear, which the demo does not cover.
+
+## Trade-offs
+
+<TradeOffs caption="Handling priority inversion" rows={[
+  { option: "Do nothing", pros: "Simplest", cons: "Unbounded delays for high priority work", chooseWhen: "All tasks have equal priority" },
+  { option: "Priority inheritance", pros: "Bounds blocking; no need to declare lock users", cons: "Runtime cost; chains with nested locks", chooseWhen: "General real-time and mixed workloads" },
+  { option: "Priority ceiling", pros: "Stronger bounds and prevents some deadlocks", cons: "Needs known lock users; may boost unnecessarily", chooseWhen: "Fixed, analysable real-time systems" },
+  { option: "Separate resources", pros: "Removes the sharing", cons: "More memory and duplication", chooseWhen: "Separate pools for background and user work" }
+]} />
+
+## Pitfalls
+
+- Holding a lock while doing slow input or output.
+- Assuming inheritance helps with semaphores or condition variables, which often have no owner to boost.
+- Sharing one connection or thread pool between background jobs and user requests.
+- Raising everything to high priority, which removes the meaning of priority.
+- Forgetting that inheritance must be transitive across nested locks.
+- Testing only under light load, where the inversion never shows.
+
+## What would you choose and why?
+
+A nightly report holds database row locks for minutes while checkout requests wait. Would you change priorities, the lock scope, the isolation level or the schedule, and what would you monitor to prove the fix?
+
+## Quiz
+
+<Quiz id="sd-m07-priority-inversion" tags={["locking", "scheduling"]} questions={[
+  { type: "mcq", q: "What is priority inversion?", options: ["A high priority task waiting on lower priority work because of a shared lock", "Tasks swapping priorities permanently", "A deadlock between equals"], answer: 0, explain: "The medium task indirectly delays the high one." },
+  { type: "mcq", q: "What does priority inheritance do?", options: ["The lock holder temporarily takes the waiter priority", "It kills the low task", "It removes locks"], answer: 0, explain: "Medium tasks can then no longer preempt the holder." },
+  { type: "mcq", q: "What bounded the delay in the demo?", options: ["The length of the low task critical section", "The number of medium tasks", "The clock speed"], answer: 0, explain: "With inheritance only that section stands in the way." },
+  { type: "mcq", q: "What does priority ceiling need that inheritance does not?", options: ["To know which tasks use each lock", "More processors", "A network"], answer: 0, explain: "The ceiling is the highest priority among users." }
+]} />

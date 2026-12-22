@@ -1,0 +1,151 @@
+---
+title: "Work Stealing Schedulers"
+track: sd
+module: scalability
+order: 12
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/scalability/queueing-and-littles-law"]
+tags: [work-stealing, scheduling, load-balancing, thread-pools, queues]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Work stealing"
+    url: https://en.wikipedia.org/wiki/Work_stealing
+---
+
+## Intuition
+
+You have several workers and a pile of tasks of very different sizes. Give each worker a fixed share up front and one unlucky worker can be busy long after the others have finished. Put everything in **one shared queue** and nobody is idle while work waits, but every worker now fights over that one queue.
+
+**Work stealing** takes both good properties. Each worker has its **own queue** and works from it. Only when its queue is **empty** does it pick another worker and **steal** a task from the other end of that queue.
+
+## How it works
+
+- The owner pushes and pops at one end of its **double-ended queue**, usually the newest task first, which keeps related data warm in cache.
+- A thief takes from the **opposite end**, the oldest task, which in divide-and-conquer programs is often the largest piece of work.
+- Because owner and thief work on different ends, they rarely collide, so the common case needs little synchronisation.
+- A thief usually picks its victim **at random**, which spreads attention without any central coordinator.
+
+It is used by many runtimes and libraries, including Cilk, the Java fork/join pool, Go's scheduler and Rust's Tokio and Rayon.
+
+## Why it balances well
+
+A scheduler in which **no worker is idle while a task is waiting** finishes within about **total work divided by workers, plus the longest task**. That is the classic bound for greedy list scheduling. Both a shared queue and work stealing have this property; static partitioning does not.
+
+<ConceptWalkthrough title="Idle workers help themselves" nodes={[
+  {"id":"busy","label":"Busy","x":20,"y":50},
+  {"id":"idle","label":"Idle","x":50,"y":28},
+  {"id":"done","label":"Balanced","x":80,"y":50},
+]} edges={[
+  {"from":"busy","to":"idle"},
+  {"from":"idle","to":"done"},
+]} frames={[
+  {"title":"Own queue first","note":"A worker takes tasks from its own queue and does not coordinate with anyone.","active":["busy"],"values":{"busy":"own"}},
+  {"title":"Empty, so steal","note":"A worker with nothing to do picks a victim and takes the oldest task from the far end of its queue.","active":["busy","idle"],"values":{"idle":"steal"}},
+  {"title":"Everyone finishes close","note":"Work flows to whoever is free, so all workers finish at about the same time.","active":["done"],"values":{"done":"even"}},
+]} />
+
+## Try it
+
+The demo runs **300 rounds** of 200 tasks on 8 workers, with about half of the tasks landing on one worker and task sizes from 1 to 20 ticks. The average finish time is **523 ticks** with static partitioning, **126.5** with a central queue and **126.4** with work stealing, against a lower bound of **116.9**. The central queue needed one shared operation for every task. Work stealing needed about **31,600 steals for 60,000 tasks**, and in this heavily skewed setup that is still about half of all tasks moving.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from collections import deque
+
+def run(tasks_by_worker, mode, rng):
+    n = len(tasks_by_worker)
+    if mode == "central":
+        shared = deque(t for q in tasks_by_worker for t in q)
+        queues = [deque() for _ in range(n)]
+    else:
+        shared = None
+        queues = [deque(q) for q in tasks_by_worker]
+    left = [0] * n
+    time = done_work = steals = shared_pops = 0
+    total = sum(map(sum, tasks_by_worker))
+    while done_work < total:
+        for w in range(n):
+            if left[w] == 0:
+                if queues[w]:
+                    left[w] = queues[w].pop()                   # the owner takes from its own end
+                elif mode == "central" and shared:
+                    left[w] = shared.popleft()
+                    shared_pops += 1
+                elif mode == "stealing":
+                    victims = [v for v in range(n) if queues[v]]
+                    if victims:
+                        v = rng.choice(victims)
+                        left[w] = queues[v].popleft()           # a thief takes from the other end
+                        steals += 1
+        for w in range(n):
+            if left[w]:
+                left[w] -= 1
+                done_work += 1
+        time += 1
+    assert done_work == total
+    return time, steals, shared_pops
+
+rng = random.Random(5)
+trials = 300
+sums = {"static": 0, "central": 0, "stealing": 0}
+bound_sum = steal_total = pop_total = tasks_total = 0
+for trial in range(trials):
+    n = 8
+    queues = [[] for _ in range(n)]
+    for _ in range(200):
+        w = 0 if rng.random() < 0.5 else rng.randrange(n)      # half of all work lands on worker 0
+        queues[w].append(rng.choice([1, 1, 1, 2, 3, 20]))
+    total = sum(map(sum, queues))
+    longest = max(max(q) for q in queues if q)
+    lower = max((total + n - 1) // n, longest)
+    bound_sum += lower
+    tasks_total += sum(map(len, queues))
+    for mode in sums:
+        t, s, p = run(queues, mode, rng)
+        sums[mode] += t
+        assert t >= lower
+        if mode != "static":
+            assert t <= total // n + longest + 1               # no worker sits idle while work is queued
+        steal_total += s
+        pop_total += p
+print("8 workers, 200 tasks per run, about half of them landing on one worker;", trials, "runs")
+print("average finish time in ticks; lower bound", round(bound_sum / trials, 1))
+for mode in sums:
+    print(" ", mode, round(sums[mode] / trials, 1))
+print("central queue:", pop_total, "shared queue operations for", tasks_total, "tasks")
+print("work stealing:", steal_total, "steals, so", round(100 * steal_total / tasks_total, 1), "percent of tasks moved between workers")
+assert sums["stealing"] < sums["static"] and pop_total == tasks_total
+`} />
+
+The simulation charges **nothing** for queue contention or for moving a task, so the central queue looks as good as stealing on finish time. The real difference shows up in synchronisation cost and cache locality, which this model does not measure.
+
+## Trade-offs
+
+<TradeOffs caption="Distributing tasks to workers" rows={[
+  { option: "Static partitioning", pros: "No coordination; predictable", cons: "Skew leaves workers idle", chooseWhen: "Tasks are uniform in size and count" },
+  { option: "Central queue", pros: "Simple; never idle while work waits", cons: "Contention grows with worker count", chooseWhen: "Few workers or coarse tasks" },
+  { option: "Work stealing", pros: "Little coordination in the common case; balances skew; good locality", cons: "More complex; execution order is unpredictable", chooseWhen: "Many cores and many fine-grained tasks" },
+  { option: "Push-based balancing", pros: "Central control and priorities", cons: "Needs load information that goes stale", chooseWhen: "Tasks placed across machines with a scheduler service" }
+]} />
+
+## Pitfalls
+
+- Assuming stealing preserves order. It does not, so do not rely on submission order.
+- Tasks that **block** on input or output and hold a worker while its queue waits.
+- Tasks that are too small, so that scheduling costs more than the work.
+- Stealing across machines as if it were cheap. Moving data may cost more than running the task where it is.
+- Victim selection that is not random, so that all thieves hit the same worker.
+- Spinning idle thieves that burn a core when there is nothing to steal.
+
+## What would you choose and why?
+
+An image service resizes uploads that range from thumbnails to 50 megapixel photos on 16 cores. Would you use one queue, static assignment or work stealing, and what would change if the tasks spent most of their time reading from storage?
+
+## Quiz
+
+<Quiz id="sd-m12-work-stealing" tags={["scheduling", "scalability"]} questions={[
+  { type: "mcq", q: "When does a worker steal?", options: ["When its own queue is empty", "Before every task", "When the system starts"], answer: 0, explain: "Stealing is the fallback for idle workers." },
+  { type: "mcq", q: "Which end does a thief take from?", options: ["The opposite end from the owner", "The same end as the owner", "The middle"], answer: 0, explain: "It avoids collisions and often takes larger work." },
+  { type: "mcq", q: "Why is static partitioning slow under skew?", options: ["Some workers sit idle while another still has a long queue", "It uses one lock", "It reorders tasks"], answer: 0, explain: "Work cannot move to idle workers." },
+  { type: "mcq", q: "What does a central queue cost that stealing mostly avoids?", options: ["A shared operation for every task", "Extra memory per task", "More idle time"], answer: 0, explain: "All workers contend on the same structure." }
+]} />

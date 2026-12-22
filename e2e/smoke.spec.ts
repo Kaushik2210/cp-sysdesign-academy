@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("484");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("487");
   });
 });
 
@@ -1854,6 +1854,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/dynamic-programming/counting-linear-extensions/", [
       ["Grow a downset","Read the full set"],
+    ], true],
+    ["/sd/scalability/work-stealing/", [
+      ["Idle workers help themselves","Everyone finishes close"],
+    ], true],
+    ["/sd/observability/coordinated-omission/", [
+      ["The missing requests","Time from the due moment"],
+    ], true],
+    ["/sd/consensus-and-coordination/priority-inversion/", [
+      ["Lend the priority","Low inherits High"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
