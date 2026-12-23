@@ -1,0 +1,139 @@
+---
+title: "Karger's Randomised Minimum Cut"
+track: cp
+module: graphs-ii
+order: 21
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/graphs/union-find"]
+tags: [minimum-cut, randomized-algorithms, edge-contraction, union-find, probability]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Karger's algorithm"
+    url: https://en.wikipedia.org/wiki/Karger%27s_algorithm
+---
+
+## Intuition
+
+A **global minimum cut** is the fewest edges you must remove to split a graph in two. Karger's algorithm finds it with a strikingly simple rule: **merge the ends of a random edge**, again and again, until only two groups remain. The edges still running between them form a cut.
+
+## Why it often works
+
+A minimum cut has few edges, so a random edge is unlikely to be one of them. With cut size c every vertex has degree at least c, so the graph has at least n times c over 2 edges. The chance of never touching the cut over all contractions is at least **2 divided by n(n - 1)**.
+
+That is small, but **repeat** the run and keep the best: about n squared times log n runs make failure very unlikely. An answer is never **too small**, since every run returns a real cut.
+
+A nice consequence of the bound: a graph has **at most n(n - 1)/2** minimum cuts.
+
+**Karger-Stein** improves the running time by recursing instead of restarting, since most mistakes happen late.
+
+## Implementation
+
+Shuffle the edges once and process them with **union-find**, stopping when two groups remain. This is the same as contracting random edges one at a time.
+
+<ConceptWalkthrough
+  title="Contract until two remain"
+  nodes={[
+    {id: "g", label: "Graph", x: 18, y: 50},
+    {id: "pick", label: "Edge", x: 50, y: 28},
+    {id: "two", label: "Two", x: 82, y: 50},
+  ]}
+  edges={[
+    {from: "g", to: "pick"},
+    {from: "pick", to: "two"},
+    {from: "pick", to: "g"},
+  ]}
+  frames={[
+    {title: "Pick a random edge", note: "Each remaining edge between different groups is equally likely.", active: ["g", "pick"], values: {pick: "random"}},
+    {title: "Merge its ends", note: "The two groups become one, and edges inside it no longer matter.", active: ["pick", "g"], values: {g: "n-1"}},
+    {title: "Read off the cut", note: "With two groups left, the edges between them are a cut. Repeat and keep the smallest.", active: ["two"], values: {two: "cut"}},
+  ]}
+/>
+
+## Check it
+
+On **200 random graphs** the best of 150 runs equals the exhaustive minimum cut every time. On single runs the success rate depends heavily on the graph. A cycle succeeds **always**, since every pair of arcs is a minimum cut. Two clusters joined by one edge succeed **42.6 percent** of the time with 8 vertices and **76.8 percent** with 32, far above the guaranteed floor.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+import random
+
+def true_min_cut(n, edges):
+    best = len(edges) + 1
+    for mask in range(1, 1 << (n - 1)):              # vertex n-1 always stays on one side
+        cut = sum(((mask >> u) & 1) != ((mask >> v) & 1) for u, v in edges)
+        best = min(best, cut)
+    return best
+
+def contract(n, edges, rng):
+    parent = list(range(n))
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    order = edges[:]
+    rng.shuffle(order)                               # contracting edges in random order
+    groups = n
+    for u, v in order:
+        if groups == 2:
+            break
+        a, b = find(u), find(v)
+        if a != b:
+            parent[a] = b
+            groups -= 1
+    return sum(find(u) != find(v) for u, v in edges)
+
+def connected_graph(n, extra, rng):
+    edges = [(rng.randrange(i), i) for i in range(1, n)]
+    pairs = [p for p in itertools.combinations(range(n), 2) if p not in edges]
+    return edges + rng.sample(pairs, min(extra, len(pairs)))
+
+rng = random.Random(21)
+for trial in range(200):
+    n = rng.randint(3, 8)
+    edges = connected_graph(n, rng.randint(0, 10), rng)
+    want = true_min_cut(n, edges)
+    runs = [contract(n, edges, rng) for _ in range(150)]
+    assert min(runs) >= want                         # every run returns a real cut
+    assert min(runs) == want, (n, edges)
+print("200 random graphs: the best of 150 contractions equals the exhaustive minimum cut")
+
+def cycle(n):
+    return [(i, (i + 1) % n) for i in range(n)]
+
+print("a cycle has minimum cut 2, with many minimum cuts; two clusters joined by one edge has only one:")
+for n in (8, 16, 32):
+    half = n // 2
+    bridge = [p for p in itertools.combinations(range(half), 2)]
+    bridge += [(u + half, v + half) for u, v in bridge] + [(0, half)]
+    for name, edges, want in (("cycle", cycle(n), 2), ("two clusters", bridge, 1)):
+        trials = 4000
+        hit = sum(contract(n, edges, rng) == want for _ in range(trials)) / trials
+        floor = 2 / (n * (n - 1))
+        print("  n = %2d, %-12s: one run succeeds %5.1f percent of the time, guaranteed at least %.2f percent" % (n, name, 100 * hit, 100 * floor))
+        assert hit >= floor
+`} />
+
+## Pitfalls
+
+- Running it once and trusting the answer.
+- Choosing a random **vertex** and then a random neighbour, which is not a uniform edge.
+- Forgetting parallel edges after contraction, which must keep their weight.
+- Ignoring disconnected graphs, where the answer is 0.
+- Using it where a deterministic method such as Stoer-Wagner is just as easy.
+- For weights, picking edges uniformly instead of in proportion to weight.
+
+## Practice
+
+1. Handle weighted edges by sampling in proportion to weight.
+2. Implement Karger-Stein and compare the number of runs.
+3. Count the distinct minimum cuts found over many runs.
+
+## Quiz
+
+<Quiz id="cp-m21-karger" tags={["randomized", "graphs"]} questions={[
+  {type: "mcq", q: "What happens in one step?", options: ["A random edge is contracted", "A random vertex is deleted", "The lightest edge is removed"], answer: 0, explain: "Its two ends merge."},
+  {type: "mcq", q: "Can a run report a cut smaller than the minimum?", options: ["No", "Yes", "Only on weighted graphs"], answer: 0, explain: "It always returns an actual cut."},
+  {type: "mcq", q: "How is the failure probability reduced?", options: ["Repeating and keeping the best", "Using more memory", "Sorting the edges"], answer: 0, explain: "Independent runs multiply the failure chance down."},
+  {type: "mcq", q: "Which structure tracks merged groups?", options: ["Union-find", "A heap", "A trie"], answer: 0, explain: "It supports merge and find."}
+]} />

@@ -1,0 +1,145 @@
+---
+title: "Iterative Deepening A*"
+track: cp
+module: recursion-and-bitmasks
+order: 10
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/recursion-and-bitmasks/backtracking"]
+tags: [ida-star, heuristic-search, iterative-deepening, sliding-puzzle, pruning]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Iterative deepening A*"
+    url: https://en.wikipedia.org/wiki/Iterative_deepening_A*
+---
+
+## Intuition
+
+Breadth first search finds shortest solutions but **remembers every state**, which runs out of memory on puzzles. Depth first search needs little memory but does not find shortest paths. **IDA*** combines them: depth first, with a **limit**, raised step by step.
+
+## The method
+
+Let **h(state)** be a **lower bound** on the moves still needed. Search depth first, but abandon any path where **moves so far plus h** exceeds the limit. If nothing is found, raise the limit to the **smallest value that exceeded it** and search again.
+
+Because h never overestimates, the first solution found is **optimal**. The repeated searches cost less than you might think, since the last and largest one dominates when the tree grows quickly.
+
+For the sliding puzzle, the sum of **Manhattan distances** of the tiles is a simple lower bound: each move changes one tile by one step.
+
+<ConceptWalkthrough
+  title="Raise the limit"
+  nodes={[
+    {id: "start", label: "Start", x: 18, y: 50},
+    {id: "cut", label: "Limit", x: 52, y: 28},
+    {id: "goal", label: "Goal", x: 84, y: 50},
+  ]}
+  edges={[
+    {from: "start", to: "cut"},
+    {from: "cut", to: "goal"},
+    {from: "cut", to: "start"},
+  ]}
+  frames={[
+    {title: "Start at the estimate", note: "The first limit is the lower bound for the starting state.", active: ["start", "cut"], values: {cut: "h"}},
+    {title: "Prune and remember", note: "Paths whose moves plus estimate exceed the limit are dropped, noting the smallest excess.", active: ["cut", "start"], values: {cut: "raise"}},
+    {title: "First hit is optimal", note: "When the goal appears within the limit, no shorter solution can exist.", active: ["cut", "goal"], values: {goal: "best"}},
+  ]}
+/>
+
+## Check it
+
+The demo first runs breadth first search over the whole **8-puzzle**: **181,440** reachable states, the hardest needing **31** moves. IDA* matches that distance on samples at several depths. At 20 moves it expanded **538** nodes on average, against up to **54,802** states held by breadth first search, and at 24 moves **2,371** against **140,135**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections import deque
+
+GOAL = (1, 2, 3, 4, 5, 6, 7, 8, 0)
+NEIGHBOURS = [[j for j in range(9) if abs(j // 3 - i // 3) + abs(j % 3 - i % 3) == 1] for i in range(9)]
+
+def moves(state):
+    hole = state.index(0)
+    for j in NEIGHBOURS[hole]:
+        s = list(state)
+        s[hole], s[j] = s[j], 0
+        yield tuple(s)
+
+def heuristic(state):
+    # each tile needs at least its Manhattan distance, so this never overestimates
+    return sum(abs(i // 3 - (v - 1) // 3) + abs(i % 3 - (v - 1) % 3) for i, v in enumerate(state) if v)
+
+def ida_star(start):
+    bound = heuristic(start)
+    nodes = [0]
+    path = [start]
+    def search(cost):
+        state = path[-1]
+        estimate = cost + heuristic(state)
+        if estimate > bound:
+            return estimate                       # smallest overflow becomes the next bound
+        if state == GOAL:
+            return ("found", cost)
+        nodes[0] += 1
+        smallest = 10 ** 9
+        for nxt in moves(state):
+            if len(path) > 1 and nxt == path[-2]:
+                continue                          # do not undo the previous move
+            path.append(nxt)
+            result = search(cost + 1)
+            path.pop()
+            if isinstance(result, tuple):
+                return result
+            smallest = min(smallest, result)
+        return smallest
+    while True:
+        result = search(0)
+        if isinstance(result, tuple):
+            return result[1], nodes[0]
+        bound = result
+
+distance = {GOAL: 0}                              # breadth first search from the goal
+queue = deque([GOAL])
+while queue:
+    s = queue.popleft()
+    for t in moves(s):
+        if t not in distance:
+            distance[t] = distance[s] + 1
+            queue.append(t)
+print("8-puzzle: %d reachable states, hardest needs %d moves" % (len(distance), max(distance.values())))
+assert len(distance) == 181440 and max(distance.values()) == 31
+
+by_depth = {}
+for s, d in distance.items():
+    by_depth.setdefault(d, []).append(s)
+for d in (5, 10, 15, 20, 24):
+    sample = sorted(by_depth[d])[::max(1, len(by_depth[d]) // 8)][:8]
+    total = 0
+    for s in sample:
+        length, nodes = ida_star(s)
+        assert length == d and heuristic(s) <= d
+        total += nodes
+    within = sum(len(by_depth[k]) for k in range(d + 1))
+    print("  %2d moves: IDA* expanded %6d nodes on average; breadth first holds up to %6d states" % (d, total // len(sample), within))
+`} />
+
+The samples are small, so the node counts are indicative. It remembers only the current path, so it may visit the same state more than once.
+
+## Pitfalls
+
+- A heuristic that overestimates, which can return a longer solution.
+- Raising the limit by one when the next useful value is larger.
+- Allowing the move that undoes the previous one.
+- Using it where many paths reach the same states, such as open grids, causing repeats.
+- Searching for a solution that does not exist. Check solvability first.
+- Recomputing the whole heuristic at every node when a move changes one term.
+
+## Practice
+
+1. Update the Manhattan sum incrementally.
+2. Add the linear conflict improvement and compare node counts.
+3. Solve a pouring or knight puzzle with your own lower bound.
+
+## Quiz
+
+<Quiz id="cp-m10-ida-star" tags={["search", "heuristics"]} questions={[
+  {type: "mcq", q: "What must the heuristic never do?", options: ["Overestimate the remaining cost", "Return zero", "Change between states"], answer: 0, explain: "That would break optimality."},
+  {type: "mcq", q: "What is the next limit?", options: ["The smallest value that exceeded the current one", "Double the current one", "The number of states"], answer: 0, explain: "Nothing between them could succeed."},
+  {type: "mcq", q: "What is its main advantage over breadth first search?", options: ["It needs memory only for the current path", "It visits each state once", "It needs no goal"], answer: 0, explain: "Memory grows with depth only."},
+  {type: "mcq", q: "Which is a lower bound for the sliding puzzle?", options: ["Sum of tile Manhattan distances", "Number of states", "Twice the board size"], answer: 0, explain: "Each move moves one tile one step."}
+]} />

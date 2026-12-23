@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("505");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("508");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 261 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 264 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1917,6 +1917,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/microservice-patterns/graceful-shutdown-and-connection-draining/", [
       ["Stop in order","Finish and exit"],
+    ], true],
+    ["/cp/graphs-ii/kargers-randomised-min-cut/", [
+      ["Contract until two remain","Read off the cut"],
+    ], true],
+    ["/cp/game-theory-and-counting/minimax-and-alpha-beta-pruning/", [
+      ["Cut off a hopeless line","Skip the rest"],
+    ], true],
+    ["/cp/recursion-and-bitmasks/iterative-deepening-a-star/", [
+      ["Raise the limit","First hit is optimal"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
