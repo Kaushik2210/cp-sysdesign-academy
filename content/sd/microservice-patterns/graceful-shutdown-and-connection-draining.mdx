@@ -1,0 +1,124 @@
+---
+title: "Graceful Shutdown and Connection Draining"
+track: sd
+module: microservice-patterns
+order: 8
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/microservice-patterns/service-discovery-and-health-checks"]
+tags: [graceful-shutdown, connection-draining, deployments, load-balancing, reliability]
+type: lesson
+furtherReading:
+  - title: "Kubernetes: Pod lifecycle"
+    url: https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/
+---
+
+## Intuition
+
+Every deployment stops running instances. If each stop loses a few requests, frequent releases mean a steady trickle of errors that looks like random noise. A clean stop needs to handle **two different gaps**.
+
+## The two gaps
+
+1. **The balancer does not know yet.** For a short time after the stop signal, new requests are still routed to the instance. If it has already stopped listening, they are **refused**.
+2. **Requests in progress.** If the process exits immediately, they are **cut off**, possibly after doing part of their work.
+
+## The sequence
+
+1. Receive the stop signal and **mark the instance not ready**.
+2. **Keep serving** new requests for longer than the balancer needs to notice.
+3. **Stop accepting**, then **finish** what is in progress, up to a deadline.
+4. Close idle connections and exit.
+
+The deadline given by the platform must be longer than steps 2 and 3 together, or the process is killed anyway.
+
+<ConceptWalkthrough title="Stop in order" nodes={[
+  {"id":"lb","label":"Balancer","x":20,"y":50},
+  {"id":"old","label":"Stopping","x":55,"y":28},
+  {"id":"rest","label":"Others","x":82,"y":72},
+]} edges={[
+  {"from":"lb","to":"old"},
+  {"from":"lb","to":"rest"},
+]} frames={[
+  {"title":"Signal arrives","note":"The instance reports not ready, but the balancer has not noticed, so requests keep coming.","active":["lb","old"],"values":{"old":"serving"}},
+  {"title":"Traffic moves away","note":"The balancer removes the instance and sends new requests to the others.","active":["lb","rest"],"values":{"old":"draining"}},
+  {"title":"Finish and exit","note":"With nothing new arriving, the remaining requests complete and the process exits.","active":["old"],"values":{"old":"done"}},
+]} />
+
+## Try it
+
+The demo replaces one of four instances while 500 requests per second arrive. The balancer needs **1.5 s** to notice and 2 percent of requests take 2 s. Exiting at once refuses **173** requests and cuts off **20**. Draining but closing the listener immediately still refuses **173**. Serving 2 s longer and then exiting cuts off **3**. Serving 2 s longer **and** draining loses **none**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def deploy(notice_delay, stop_listening_at, grace, seed=1):
+    # One instance of four is replaced. Time in milliseconds, the stop signal arrives at 10000.
+    # The balancer keeps sending to it until it has noticed, notice_delay later.
+    rng = random.Random(seed)
+    signal = 10000
+    listen_until = signal + stop_listening_at
+    exit_at = signal + grace
+    refused = killed = total = 0
+    t = 0.0
+    while t < 20000:
+        t += rng.expovariate(0.5)                       # 500 requests per second in total
+        if rng.randrange(4):                            # another instance takes it
+            continue
+        if t >= signal + notice_delay:                  # the balancer has removed this one
+            continue
+        total += 1
+        duration = 2000 if rng.random() < 0.02 else rng.uniform(20, 200)
+        if t >= listen_until:
+            refused += 1
+        elif t + duration > exit_at:
+            killed += 1
+    return refused, killed
+
+plans = (
+    ("exit at once", 0, 0),
+    ("stop listening, then drain 5 s", 0, 5000),
+    ("keep serving 2 s, exit", 2000, 2000),
+    ("keep serving 2 s, then drain 5 s", 2000, 7000),
+)
+print("the balancer needs 1500 ms to notice; 2 percent of requests take 2 s")
+results = {}
+for name, listen, grace in plans:
+    refused, killed = results[name] = deploy(1500, listen, grace)
+    print("  %-33s refused %3d, cut off mid request %3d" % (name, refused, killed))
+assert results["exit at once"][0] > 100
+assert results["stop listening, then drain 5 s"][0] > 100 and results["stop listening, then drain 5 s"][1] == 0
+assert results["keep serving 2 s, exit"][0] == 0 and results["keep serving 2 s, exit"][1] > 0
+assert results["keep serving 2 s, then drain 5 s"] == (0, 0)
+`} />
+
+The model has a fixed notice delay. In real systems it varies, so leave a margin and watch error rates during deployments.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing how to stop" rows={[
+  { option: "Exit immediately", pros: "Fast rollouts", cons: "Errors on every deploy", chooseWhen: "Disposable batch workers with safe retries" },
+  { option: "Delay then drain", pros: "No lost requests for short calls", cons: "Slower rollouts", chooseWhen: "Request and response services" },
+  { option: "Drain with a long deadline", pros: "Long requests finish", cons: "Old instances linger", chooseWhen: "Uploads and long jobs" },
+  { option: "Checkpoint and hand over", pros: "Very long work survives", cons: "More design work", chooseWhen: "Jobs lasting minutes or hours" }
+]} />
+
+## Pitfalls
+
+- A start script that does not pass the stop signal to the process.
+- A platform kill deadline shorter than the drain time.
+- Long lived connections such as WebSockets that never drain; ask clients to reconnect.
+- Queue consumers that stop without returning unacknowledged messages.
+- Readiness checks so infrequent that the balancer is slow to notice.
+- Assuming retries make it safe when operations are not idempotent.
+
+## What would you choose and why?
+
+A service handles 100 ms requests and also 90 second report downloads. Set the delay, the drain deadline and the platform kill deadline, and say what you would do for the long downloads.
+
+## Quiz
+
+<Quiz id="sd-m08-graceful-shutdown" tags={["reliability", "deployments"]} questions={[
+  { type: "mcq", q: "Why keep serving after the stop signal?", options: ["The balancer may still be sending requests", "To finish compiling", "To warm a cache"], answer: 0, explain: "It takes time to notice." },
+  { type: "mcq", q: "What does draining mean?", options: ["Finishing requests in progress while accepting no new ones", "Deleting queues", "Restarting the balancer"], answer: 0, explain: "Then the process can exit cleanly." },
+  { type: "mcq", q: "What must the platform kill deadline be?", options: ["Longer than the delay plus the drain", "Shorter than the delay", "Zero"], answer: 0, explain: "Otherwise the process is killed early." },
+  { type: "mcq", q: "Which connections need extra care?", options: ["Long lived ones such as WebSockets", "DNS lookups", "Very short requests"], answer: 0, explain: "They do not finish on their own." }
+]} />

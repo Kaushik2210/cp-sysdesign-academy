@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("502");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("505");
   });
 });
 
@@ -1908,6 +1908,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/computational-geometry/manhattan-minimum-spanning-tree/", [
       ["Keep the nearest per wedge","Keep one edge"],
+    ], true],
+    ["/sd/networking-and-apis/time-wait-and-port-exhaustion/", [
+      ["Ports waiting to be free","Range used up"],
+    ], true],
+    ["/sd/networking-and-apis/bufferbloat/", [
+      ["The queue that hides loss","Signal on delay"],
+    ], true],
+    ["/sd/microservice-patterns/graceful-shutdown-and-connection-draining/", [
+      ["Stop in order","Finish and exit"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

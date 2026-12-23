@@ -1,0 +1,118 @@
+---
+title: "Bufferbloat"
+track: sd
+module: networking-and-apis
+order: 13
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/networking-and-apis/tcp-slow-start-and-congestion-control"]
+tags: [bufferbloat, queueing, latency, active-queue-management, congestion-control]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Bufferbloat"
+    url: https://en.wikipedia.org/wiki/Bufferbloat
+  - title: "RFC 8289: Controlled Delay Active Queue Management"
+    url: https://www.rfc-editor.org/rfc/rfc8289
+---
+
+## Intuition
+
+A video call becomes unusable the moment someone starts a large upload, although the link is not failing and nothing is lost. The packets are simply **waiting in a very long queue**.
+
+## Why bigger buffers hurt
+
+A loss-based TCP sender keeps increasing until a packet is **dropped**. A large buffer delays that signal: it fills first, and every packet behind, including your call, waits for it to drain. The delay is **queue length divided by link rate**. A thousand packets ahead of you at 1,000 packets per second is **one second**.
+
+A buffer that is **too small** has the opposite problem: after a drop the sender halves and the link goes idle. Around one **bandwidth-delay product** is enough to keep the link busy.
+
+## Better signals
+
+**Active queue management** drops or marks packets when they have been waiting **too long**, not when the buffer is full. **CoDel** does this using queueing delay. Senders that watch delay, such as **BBR**, avoid filling queues as well.
+
+<ConceptWalkthrough title="The queue that hides loss" nodes={[
+  {"id":"up","label":"Upload","x":18,"y":30},
+  {"id":"call","label":"Call","x":18,"y":75},
+  {"id":"q","label":"Queue","x":52,"y":50},
+  {"id":"link","label":"Link","x":84,"y":50},
+]} edges={[
+  {"from":"up","to":"q"},
+  {"from":"call","to":"q"},
+  {"from":"q","to":"link"},
+]} frames={[
+  {"title":"The upload fills the queue","note":"The sender speeds up until something is dropped, and a big buffer takes a long time to overflow.","active":["up","q"],"values":{"q":"filling"}},
+  {"title":"Everyone waits","note":"The call packets join the back of the same queue and arrive late, though none are lost.","active":["call","q","link"],"values":{"q":"long"}},
+  {"title":"Signal on delay","note":"Dropping once packets have waited too long keeps the queue short and the call usable.","active":["q","up"],"values":{"q":"short"}},
+]} />
+
+## Try it
+
+The demo's path holds **40 packets**. With a **4** packet buffer the link is only **81.6 percent** used. At **40** it is 99.9 percent used with **22 ms** average extra delay. At **1,000** it is still fully used, but the average extra delay is **763 ms**. Backing off once delay passes **10 ms**, with the same 1,000 packet buffer, gives **2.4 ms** of delay at **89 percent** use.
+
+<CodeRunner language="python" timeoutMs={30000} code={`RATE = 1000.0            # packets per second the bottleneck can send (about 12 Mbit/s)
+BASE_RTT = 0.040         # seconds with an empty queue
+BDP = RATE * BASE_RTT    # packets that fill the path exactly
+
+def run(buffer_packets, target=None, rounds=20000):
+    # one long download; each step is one round trip of an additive increase, halve on loss sender
+    window = 1.0
+    sent_time = delivered = delay_time = 0.0
+    for _ in range(rounds):
+        queue = max(0.0, window - BDP)
+        dropped = queue > buffer_packets
+        queue = min(queue, buffer_packets)
+        delay = queue / RATE
+        rtt = BASE_RTT + delay
+        delivered += min(window, BDP + queue) * 1.0
+        sent_time += rtt
+        delay_time += delay * rtt
+        if dropped or (target is not None and delay > target):
+            window = max(1.0, window / 2)
+        else:
+            window += 1
+    return delivered / sent_time / RATE * 100, delay_time / sent_time * 1000
+
+print("path holds %d packets; a ping shares the queue with one long download" % BDP)
+results = {}
+for size in (4, 40, 200, 1000):
+    used, delay = results[size] = run(size)
+    print("  buffer %4d packets: link %5.1f percent used, average extra delay %6.1f ms, worst %6.1f ms" % (size, used, delay, size / RATE * 1000))
+used_t, delay_t = run(1000, target=0.010)
+print("  buffer 1000, back off once delay passes 10 ms: link %5.1f percent used, extra delay %5.1f ms" % (used_t, delay_t))
+assert results[4][0] < 85 < results[40][0]
+assert results[1000][1] > 10 * results[40][1]
+assert delay_t < 10 and used_t > 75
+assert results[1000][0] > 99
+`} />
+
+This is a fluid model of one sender, and the delay rule is **much simpler than CoDel**. It shows the trade, not the exact numbers of a real network.
+
+## Trade-offs
+
+<TradeOffs caption="Handling queues" rows={[
+  { option: "Large drop-tail buffer", pros: "Few drops and high use", cons: "Very high delay under load", chooseWhen: "Rarely what you want" },
+  { option: "Buffer near the bandwidth-delay product", pros: "Good use with bounded delay", cons: "Right size varies by path", chooseWhen: "Fixed, known links" },
+  { option: "Active queue management", pros: "Low delay without tuning the size", cons: "Needs support in the device", chooseWhen: "Shared access links" },
+  { option: "Separate queues per flow", pros: "Bulk traffic cannot delay interactive traffic as much", cons: "More state in the device", chooseWhen: "Mixed home and office traffic" }
+]} />
+
+## Pitfalls
+
+- Measuring latency only when the link is idle.
+- Believing that no packet loss means a healthy network.
+- Adding buffer to stop drops, which adds delay.
+- The same mistake in software: an unbounded request queue in a service.
+- Fixing the wrong side. The bottleneck queue is where the control has to be.
+- Testing with short transfers that never fill the buffer.
+
+## What would you choose and why?
+
+Users report that your web app is slow only while they sync files. How would you confirm it is queueing, and what could you change in the sync client, given that you do not control their router?
+
+## Quiz
+
+<Quiz id="sd-m13-bufferbloat" tags={["networking", "latency"]} questions={[
+  { type: "mcq", q: "What causes the delay?", options: ["Packets waiting in an oversized queue", "Packets being lost", "A slow processor at the client"], answer: 0, explain: "Delay is queue length over rate." },
+  { type: "mcq", q: "Why does a large buffer mislead a loss-based sender?", options: ["The loss signal arrives very late", "It reports false loss", "It reorders packets"], answer: 0, explain: "The sender keeps growing while the queue fills." },
+  { type: "mcq", q: "What does a very small buffer cost?", options: ["Unused link capacity after drops", "High delay", "More memory"], answer: 0, explain: "The sender halves and the link idles." },
+  { type: "mcq", q: "What does CoDel base its decision on?", options: ["How long packets wait in the queue", "Packet colour", "The sender address"], answer: 0, explain: "Delay, not buffer fullness." }
+]} />

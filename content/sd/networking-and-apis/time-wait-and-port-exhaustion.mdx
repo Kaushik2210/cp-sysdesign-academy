@@ -1,0 +1,127 @@
+---
+title: "TIME_WAIT and Ephemeral Port Exhaustion"
+track: sd
+module: networking-and-apis
+order: 12
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/networking-and-apis/connection-pooling"]
+tags: [tcp, time-wait, ephemeral-ports, connection-reuse, capacity]
+type: lesson
+furtherReading:
+  - title: "RFC 9293: Transmission Control Protocol"
+    url: https://www.rfc-editor.org/rfc/rfc9293
+  - title: "Wikipedia: Ephemeral port"
+    url: https://en.wikipedia.org/wiki/Ephemeral_port
+---
+
+## Intuition
+
+A service works in testing and then, under load, starts failing to **connect** to another service that is perfectly healthy. The problem is on the **caller**: it has run out of local ports.
+
+## Why ports run out
+
+A TCP connection is identified by four values: source address, **source port**, destination address and destination port. A client picks the source port from an **ephemeral range**, on many Linux systems 32768 to 60999, about 28,000 ports.
+
+The side that **closes first** keeps the connection in **TIME_WAIT** for a while, often 60 seconds, so that late packets from the old connection cannot be mistaken for a new one. Meanwhile that combination is not free.
+
+So to **one destination** you can open only about **ports divided by TIME_WAIT** new connections per second, roughly 470, however powerful the machine is.
+
+## The fix
+
+**Reuse connections.** With a pool, the number of connections follows **Little's law**: request rate times the time each request holds one. That is usually tiny compared with the port range.
+
+<ConceptWalkthrough title="Ports waiting to be free" nodes={[
+  {"id":"cli","label":"Client","x":18,"y":50},
+  {"id":"tw","label":"Waiting","x":50,"y":75},
+  {"id":"srv","label":"Server","x":82,"y":50},
+]} edges={[
+  {"from":"cli","to":"srv"},
+  {"from":"cli","to":"tw"},
+]} frames={[
+  {"title":"Open, use, close","note":"Each request takes a fresh source port, does a small exchange and closes the connection.","active":["cli","srv"],"values":{"cli":"port"}},
+  {"title":"The port lingers","note":"The side that closed first holds that connection in TIME_WAIT before the port pair is free again.","active":["cli","tw"],"values":{"tw":"60 s"}},
+  {"title":"Range used up","note":"Above a few hundred new connections per second, no free port remains and connects fail.","active":["cli","tw","srv"],"values":{"srv":"healthy","cli":"error"}},
+]} />
+
+## Try it
+
+The demo uses 28,232 ports and a 60 second wait. **470** new connections per second to one destination is fine. At **600**, **21.6 percent** of attempts fail over a 300 second run, and at **1,000**, **52.9 percent**. Spreading 1,000 per second over **four** destinations removes the failures. With reuse, the same 1,000 requests per second, each holding a connection 20 ms, needs only about **20 connections**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections import deque
+
+LOW, HIGH = 32768, 60999                     # a common Linux default range of ephemeral ports
+PORTS = HIGH - LOW + 1
+TIME_WAIT = 60                               # seconds a closed connection keeps its port busy
+
+def open_and_close(rate, destinations=1, seconds=300):
+    # each request opens a new connection, uses it briefly, and the client closes it
+    waiting = [deque() for _ in range(destinations)]     # (release time, count) per destination
+    busy = [0] * destinations
+    failed = total = peak = 0
+    for now in range(seconds):
+        for d in range(destinations):
+            while waiting[d] and waiting[d][0][0] <= now:
+                busy[d] -= waiting[d].popleft()[1]
+            want = rate // destinations
+            got = min(want, PORTS - busy[d])
+            busy[d] += got
+            waiting[d].append((now + TIME_WAIT, got))
+            failed += want - got
+            total += want
+        peak = max(peak, sum(busy))
+    return failed / total * 100, peak
+
+limit = PORTS / TIME_WAIT
+print("%d ports / %d s = about %.0f new connections per second to one destination" % (PORTS, TIME_WAIT, limit))
+for rate in (200, 470, 600, 1000):
+    lost, peak = open_and_close(rate)
+    print("  %4d requests/s: %4.1f percent fail, up to %5d ports in use" % (rate, lost, peak))
+    assert (lost == 0) == (rate <= limit)
+    if lost:
+        assert abs(lost - (1 - limit / rate) * 100) < 1
+    else:
+        assert peak == rate * TIME_WAIT
+lost, _ = open_and_close(1000, destinations=4)
+print("  1000 requests/s spread over 4 destinations: %.1f percent fail" % lost)
+assert lost == 0
+
+# with reuse, ports in use follow Little's law: rate times the time each request holds a connection
+rate, hold_ms = 1000, 20
+connections = rate * hold_ms // 1000
+print("  1000 requests/s over reused connections held 20 ms each: about %d connections" % connections)
+assert connections == 20
+`} />
+
+The model is deliberately strict. Real systems have options that allow some reuse, and network address translation adds its own limits. Check how your system behaves before relying on any of them.
+
+## Trade-offs
+
+<TradeOffs caption="Avoiding port exhaustion" rows={[
+  { option: "Connection reuse and pools", pros: "Removes the problem and the handshake cost", cons: "Needs idle timeouts and health checks", chooseWhen: "Almost always" },
+  { option: "More destination addresses or ports", pros: "Multiplies the usable combinations", cons: "Infrastructure change", chooseWhen: "Very high outbound rates" },
+  { option: "Wider ephemeral range", pros: "A quick setting", cons: "A modest gain only", chooseWhen: "As a stopgap" },
+  { option: "Let the server close first", pros: "Moves the wait off the busy client", cons: "Depends on the protocol", chooseWhen: "You control both ends" }
+]} />
+
+## Pitfalls
+
+- Creating a new HTTP client for every request, which defeats pooling.
+- Not reading a response body fully, so the connection cannot be reused in some libraries.
+- Looking for the fault on the server because the error appears when calling it.
+- Forcing connections to close abruptly to skip the wait, which can lose data.
+- Forgetting that a shared gateway or NAT address has its own port limit.
+- An idle timeout longer on the client than on the server, so the client reuses a dead connection.
+
+## What would you choose and why?
+
+A proxy opens a new connection to one backend address for each request and must handle 2,000 requests per second. What fails first, and which two changes would you make?
+
+## Quiz
+
+<Quiz id="sd-m12-time-wait" tags={["networking", "capacity"]} questions={[
+  { type: "mcq", q: "Which side normally holds TIME_WAIT?", options: ["The one that closes first", "Always the server", "Neither"], answer: 0, explain: "It waits out late packets." },
+  { type: "mcq", q: "About how many new connections per second can one client open to one destination with 28,000 ports and 60 s?", options: ["470", "28,000", "60"], answer: 0, explain: "Ports divided by the wait." },
+  { type: "mcq", q: "What is the best fix?", options: ["Reuse connections", "Add memory", "Retry immediately"], answer: 0, explain: "Far fewer connections are needed." },
+  { type: "mcq", q: "Why does spreading over more destinations help?", options: ["The four-value identity differs, so ports can be used again", "It shortens TIME_WAIT", "It compresses data"], answer: 0, explain: "Each destination has its own space of combinations." }
+]} />
