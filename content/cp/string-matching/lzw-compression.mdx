@@ -1,0 +1,132 @@
+---
+title: "LZW Compression"
+track: cp
+module: string-matching
+order: 7
+difficulty: medium
+estMinutes: 30
+prerequisites: ["cp/string-matching/borders-and-periods"]
+tags: [lzw, compression, dictionary, strings]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Lempel-Ziv-Welch"
+    url: https://en.wikipedia.org/wiki/Lempel%E2%80%93Ziv%E2%80%93Welch
+---
+
+## Intuition
+
+Text repeats itself. LZW builds a **dictionary of strings while reading**, and replaces each longest known string by its **number**. The decoder rebuilds the same dictionary, so the dictionary is **never sent**.
+
+## The two sides
+
+The **encoder** starts with all single characters. It extends the current string while it is known. When it fails, it sends the code for what it had, **adds** the string that failed, and starts again from the last character.
+
+The **decoder** reads codes and adds each previous string plus the first character of the current one. It runs **one step behind**, so it can receive a code **it has not stored yet**. That only happens for the string just created, which is the previous string plus **its own first character**.
+
+<ConceptWalkthrough title="Learn as you read" nodes={[
+  {"id":"text","label":"Text","x":17,"y":50},
+  {"id":"dict","label":"Table","x":50,"y":50},
+  {"id":"code","label":"Codes","x":83,"y":50},
+]} edges={[
+  {"from":"text","to":"dict"},
+  {"from":"dict","to":"code"},
+]} frames={[
+  {"title":"Match the longest","note":"Extend while the string is already in the table.","active":["text","dict"],"values":{"text":"ab"}},
+  {"title":"Send its number","note":"Output the code of the known part.","active":["dict","code"],"values":{"code":"256"}},
+  {"title":"Add one longer","note":"Store the known part plus the next character.","active":["dict"],"values":{"dict":"aba"}},
+]} />
+
+## Check it
+
+**2,000** random strings survive the round trip. The input abababa makes the decoder meet one code early. A repeated phrase shrinks to **12** percent and one repeated letter to **2** percent, but **random bytes grow to 146** percent.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def compress(text):
+    table = {chr(i): i for i in range(256)}
+    current, codes = "", []
+    for ch in text:
+        if current + ch in table:
+            current += ch
+        else:
+            codes.append(table[current])
+            table[current + ch] = len(table)            # learn the string that just failed
+            current = ch
+    if current:
+        codes.append(table[current])
+    return codes, len(table) - 256
+
+def decompress(codes):
+    table = [chr(i) for i in range(256)]
+    if not codes:
+        return "", 0
+    previous = table[codes[0]]
+    out, early = [previous], 0
+    for code in codes[1:]:
+        if code < len(table):
+            entry = table[code]
+        else:
+            entry = previous + previous[0]              # the code the encoder made just now
+            early += 1
+        out.append(entry)
+        table.append(previous + entry[0])
+        previous = entry
+    return "".join(out), early
+
+def bits(codes):
+    # each code is written with just enough bits for the table size at that moment
+    return sum(max(9, (256 + i).bit_length()) for i in range(len(codes)))
+
+rng = random.Random(5)
+for trial in range(2000):
+    text = "".join(rng.choice("ab" if trial % 2 else "abcde") for _ in range(rng.randint(0, 60)))
+    codes, _ = compress(text)
+    assert decompress(codes)[0] == text
+print("2000 random strings survive the round trip")
+
+codes, _ = compress("abababa")
+text, early = decompress(codes)
+print("abababa becomes codes %s; decoder met %d code before storing it" % (codes, early))
+assert text == "abababa" and early == 1
+
+samples = {
+    "repeated phrase": "to be or not to be, that is the question. " * 200,
+    "one letter": "a" * 10000,
+    "random letters": "".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(10000)),
+    "random bytes": "".join(chr(rng.randrange(256)) for _ in range(10000)),
+}
+ratios = {}
+for name, data in samples.items():
+    codes, learned = compress(data)
+    assert decompress(codes)[0] == data
+    ratios[name] = bits(codes) / (8 * len(data))
+    print("  %-16s %5d chars -> %5d codes, %3.0f percent of the original size" % (name, len(data), len(codes), 100 * ratios[name]))
+assert ratios["repeated phrase"] < 0.25 and ratios["one letter"] < 0.05
+assert ratios["random bytes"] > 1.0
+`} />
+
+The size estimate writes each code with just enough bits and lets the table grow without limit. Real formats cap or reset it.
+
+## Pitfalls
+
+- Forgetting the early code case in the decoder.
+- Letting the table grow without a limit on long inputs.
+- Building new strings by copying in a slow loop for huge inputs.
+- Expecting random or already compressed data to shrink.
+- Making the encoder and decoder grow code widths at different moments.
+- Treating characters and bytes as the same for non-English text.
+
+## Practice
+
+1. Freeze the table at 4,096 entries and measure the effect.
+2. Store the table in the encoder as a trie.
+3. Compare with Huffman coding on the same inputs.
+
+## Quiz
+
+<Quiz id="cp-m14-lzw" tags={["strings", "compression"]} questions={[
+  {type: "mcq", q: "Is the dictionary sent with the data?", options: ["No, the decoder rebuilds it", "Yes, first", "Yes, last"], answer: 0, explain: "Both follow the same rule."},
+  {type: "mcq", q: "What does the encoder add on a failure?", options: ["The known string plus the next character", "Only the next character", "The whole text"], answer: 0, explain: "One longer than what matched."},
+  {type: "mcq", q: "An unknown code at the decoder means?", options: ["The previous string plus its first character", "Corruption, always", "End of text"], answer: 0, explain: "It was just created."},
+  {type: "mcq", q: "What happens to random data?", options: ["It can grow", "It always halves", "It disappears"], answer: 0, explain: "There are no repeats to use."}
+]} />
