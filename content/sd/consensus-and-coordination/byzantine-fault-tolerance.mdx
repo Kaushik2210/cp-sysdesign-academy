@@ -1,0 +1,120 @@
+---
+title: "Byzantine Fault Tolerance"
+track: sd
+module: consensus-and-coordination
+order: 8
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/consensus-and-coordination/consensus-and-majorities"]
+tags: [byzantine, fault-tolerance, quorums, pbft]
+type: lesson
+furtherReading:
+  - title: "Castro and Liskov: Practical Byzantine Fault Tolerance"
+    url: https://www.usenix.org/conference/osdi-99/practical-byzantine-fault-tolerance
+---
+
+## Intuition
+
+A **crashed** node stops. A **Byzantine** node keeps running and may **lie**, telling different things to different peers. Majority voting that is safe against crashes is not safe against that.
+
+## Why 3f + 1
+
+With f faulty nodes you cannot wait for all, since they may stay silent. So a **quorum** can be at most n - f. Two quorums must also share at least one **honest** node, so their overlap, 2q - n, must exceed f. Together these need **n of at least 3f + 1**, with quorums of **2f + 1**.
+
+Protocols such as **PBFT** add rounds of signed messages so honest nodes can confirm what others were told. Most internal systems assume crashes only, because this costs more machines and messages.
+
+<ConceptWalkthrough title="A liar between two groups" nodes={[
+  {"id":"bad","label":"Liar","x":50,"y":24},
+  {"id":"h1","label":"Node 1","x":20,"y":70},
+  {"id":"h2","label":"Node 2","x":80,"y":70},
+]} edges={[
+  {"from":"bad","to":"h1"},
+  {"from":"bad","to":"h2"},
+  {"from":"h1","to":"h2"},
+]} frames={[
+  {"title":"Two stories","note":"The faulty leader proposes one value to one node and another to the other.","active":["bad","h1","h2"],"values":{"bad":"A / B"}},
+  {"title":"Each sees a quorum","note":"With three nodes, each honest node counts its own vote plus the liar's.","active":["h1","bad","h2"],"values":{"h1":"A","h2":"B"}},
+  {"title":"Add a fourth node","note":"Quorums of three out of four must share an honest node, so both cannot pass.","active":["h1","h2"],"values":{"h1":"safe","h2":"safe"}},
+]} />
+
+## Try it
+
+The demo tries every proposal and vote a faulty leader can make in a **single round**. With 3 nodes and quorum 2 it makes two honest nodes commit different values; with 4 and quorum 3 it cannot. A search finds the smallest safe sizes: **4, 7 and 10** nodes for 1, 2 and 3 faults.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import itertools
+
+def quorums(n, size):
+    return [set(q) for q in itertools.combinations(range(n), size)]
+
+def safe_overlap(n, f, size):
+    # every two quorums must share at least one node that is not faulty
+    return all(len(a & b) > f for a in quorums(n, size) for b in quorums(n, size))
+
+def split_decision(n, quorum):
+    # node 0 is faulty and may tell each honest node, and each vote, something different
+    honest = range(1, n)
+    for proposals in itertools.product("AB", repeat=n - 1):       # what the faulty leader proposes to whom
+        votes = dict(zip(honest, proposals))                      # an honest node votes for what it was told
+        committed = {}
+        for node in honest:
+            for lie in "AB":                                      # what the faulty node votes, told to this node
+                tally = [v for v in votes.values()].count(lie) + 1
+                if tally >= quorum:
+                    committed.setdefault(node, set()).add(lie)
+        for a, b in itertools.combinations(committed, 2):
+            for x in committed[a]:
+                for y in committed[b]:
+                    if x != y:
+                        return proposals, {a: x, b: y}
+    return None
+
+print("one faulty node that lies:")
+for n, quorum in ((3, 2), (4, 3)):
+    found = split_decision(n, quorum)
+    if found:
+        print("  %d nodes, quorum %d: honest nodes %s commit different values after proposals %s" % (n, quorum, found[1], "".join(found[0])))
+    else:
+        print("  %d nodes, quorum %d: no way to make two honest nodes disagree" % (n, quorum))
+assert split_decision(3, 2) is not None and split_decision(4, 3) is None
+
+print("smallest number of nodes that is both safe and able to progress with f silent nodes:")
+for f in (1, 2, 3):
+    for n in range(1, 12):
+        sizes = [q for q in range(1, n + 1) if q <= n - f and safe_overlap(n, f, q)]
+        if sizes:
+            print("  f = %d: %d nodes with quorum %d" % (f, n, sizes[0]))
+            assert n == 3 * f + 1 and sizes[0] == 2 * f + 1
+            break
+`} />
+
+This checks quorum safety only. It is not an implementation of PBFT, which also handles changing leaders.
+
+## Trade-offs
+
+<TradeOffs caption="Fault models" rows={[
+  { option: "Crash tolerance", pros: "2f + 1 nodes; simpler", cons: "A lying node breaks it", chooseWhen: "Machines under one operator" },
+  { option: "Byzantine tolerance", pros: "Survives malicious members", cons: "3f + 1 nodes and more messages", chooseWhen: "Mutually distrusting parties" },
+  { option: "Checksums and authentication", pros: "Cheaply catches corruption and impersonation", cons: "Not protection from a lying insider", chooseWhen: "Alongside crash tolerance" }
+]} />
+
+## Pitfalls
+
+- Using a simple majority when members can lie.
+- Running all replicas on the same software, so one bug corrupts them all.
+- Believing signatures alone stop a node sending two different signed messages.
+- Counting nodes owned by one party as independent.
+- Forgetting the message cost, which grows with the square of the node count in PBFT.
+- Treating corrupted data as impossible in a crash-only design.
+
+## What would you choose and why?
+
+A shared ledger is run by five companies that do not trust each other. How many faulty members can it tolerate, and what would you need before adding a sixth?
+
+## Quiz
+
+<Quiz id="sd-m12-byzantine" tags={["consensus", "security"]} questions={[
+  { type: "mcq", q: "What can a Byzantine node do that a crashed one cannot?", options: ["Send conflicting messages", "Stop responding", "Restart"], answer: 0, explain: "It may behave arbitrarily." },
+  { type: "mcq", q: "Nodes needed to tolerate f Byzantine faults?", options: ["3f + 1", "2f + 1", "f + 1"], answer: 0, explain: "Quorums must overlap in an honest node." },
+  { type: "mcq", q: "Quorum size with 4 nodes and 1 fault?", options: ["3", "2", "4"], answer: 0, explain: "2f + 1." },
+  { type: "mcq", q: "Why not wait for every node?", options: ["Faulty ones may never answer", "It is slower only", "It breaks signatures"], answer: 0, explain: "Progress must not depend on them." }
+]} />

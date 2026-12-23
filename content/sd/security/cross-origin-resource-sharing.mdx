@@ -1,0 +1,139 @@
+---
+title: "Cross-Origin Resource Sharing"
+track: sd
+module: security
+order: 8
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/security/web-and-api-attacks"]
+tags: [cors, same-origin-policy, preflight, web-security]
+type: lesson
+furtherReading:
+  - title: "MDN: Cross-Origin Resource Sharing"
+    url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS
+---
+
+## Intuition
+
+Your browser holds your logged-in cookies for many sites. The **same-origin policy** stops a page on one origin from **reading** responses from another. **CORS** is how a server says which other origins **may** read its responses.
+
+## How the browser asks
+
+A request a plain HTML form could make is **sent directly**; the browser then decides whether the page may **read** the reply. Anything else, such as a PUT or a JSON content type, first sends a **preflight** OPTIONS request, and the real request is only sent if the server agrees.
+
+With **cookies**, the server must name the **exact origin** and allow credentials. A wildcard is rejected.
+
+CORS does **not** stop the simple request from arriving, so it is **not** protection against cross-site request forgery.
+
+<ConceptWalkthrough title="Preflight, then request" nodes={[
+  {"id":"page","label":"Page","x":17,"y":50},
+  {"id":"br","label":"Browser","x":50,"y":50},
+  {"id":"api","label":"API","x":83,"y":50},
+]} edges={[
+  {"from":"page","to":"br"},
+  {"from":"br","to":"api"},
+  {"from":"api","to":"br"},
+]} frames={[
+  {"title":"A cross-origin call","note":"Script on one origin asks to call an API on another.","active":["page","br"],"values":{"page":"fetch"}},
+  {"title":"Ask permission","note":"For a request that is not simple, the browser first sends OPTIONS.","active":["br","api"],"values":{"br":"OPTIONS"}},
+  {"title":"Decide what is readable","note":"The page sees the response only if the headers allow its origin.","active":["api","br","page"],"values":{"api":"allow?"}},
+]} />
+
+## Try it
+
+A simplified model of the browser. **Reflecting** whatever origin arrives, with credentials, lets a **hostile** site read your data. A **wildcard** allows reading only **without** cookies. An **allowlist** serves your app and blocks others. A hostile JSON PUT stops at the preflight, but a plain form-style POST **is sent**, even though the reply cannot be read.
+
+<CodeRunner language="python" timeoutMs={30000} code={`SAFE_METHODS = {"GET", "HEAD", "POST"}
+SAFE_TYPES = {"application/x-www-form-urlencoded", "multipart/form-data", "text/plain"}
+
+def needs_preflight(method, headers):
+    custom = [h for h in headers if h not in ("accept", "content-type", "content-language")]
+    content_type = headers.get("content-type", "text/plain")
+    return method not in SAFE_METHODS or bool(custom) or content_type not in SAFE_TYPES
+
+def browser_request(server, origin, method="GET", headers=None, credentials=False):
+    # a simplified model of what the browser does for a page from another origin
+    headers = headers or {}
+    log = []
+    if needs_preflight(method, headers):
+        reply = server("OPTIONS", origin, {})
+        log.append("preflight")
+        permitted = (allowed(reply, origin, credentials) and method in reply.get("allow-methods", "").split(",")
+                     and all(h in reply.get("allow-headers", "").split(",") for h in headers))
+        if not permitted:
+            return log, False                          # the real request is never sent
+    reply = server(method, origin, headers)
+    log.append("request sent")
+    return log, allowed(reply, origin, credentials)    # False: the page may not read the response
+
+def allowed(reply, origin, credentials):
+    allow = reply.get("allow-origin")
+    if credentials:
+        return allow == origin and reply.get("allow-credentials") == "true"
+    return allow in ("*", origin)
+
+def make_server(policy):
+    def server(method, origin, headers):
+        reply = {"allow-methods": "GET,POST,PUT", "allow-headers": "content-type,authorization"}
+        if policy == "wildcard":
+            reply.update({"allow-origin": "*", "allow-credentials": "true"})
+        elif policy == "reflect":
+            reply.update({"allow-origin": origin, "allow-credentials": "true"})
+        elif policy == "allowlist" and origin == "https://app.example":
+            reply.update({"allow-origin": origin, "allow-credentials": "true"})
+        return reply
+    return server
+
+print("policy     origin                 cookies  result for a GET")
+for policy in ("none", "wildcard", "reflect", "allowlist"):
+    for origin in ("https://app.example", "https://evil.example"):
+        for credentials in (False, True):
+            _, readable = browser_request(make_server(policy), origin, credentials=credentials)
+            print("  %-9s %-22s %-7s %s" % (policy, origin, "yes" if credentials else "no", "readable" if readable else "blocked"))
+            if policy == "reflect":
+                assert readable                        # every site, including a hostile one
+            if policy == "wildcard":
+                assert readable != credentials
+            if policy == "allowlist":
+                assert readable == (origin == "https://app.example")
+
+log, _ = browser_request(make_server("allowlist"), "https://evil.example", "PUT", {"content-type": "application/json"})
+print("hostile PUT with JSON:", log)
+assert log == ["preflight"]
+log, readable = browser_request(make_server("allowlist"), "https://evil.example", "POST", {"content-type": "text/plain"})
+print("hostile plain form style POST:", log, "- response readable:", readable)
+assert log == ["request sent"] and not readable
+`} />
+
+The model leaves out preflight caching, exposed headers and several other rules.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a policy" rows={[
+  { option: "No CORS headers", pros: "Nothing extra is exposed", cons: "Other origins cannot read", chooseWhen: "Same-origin apps" },
+  { option: "Wildcard without credentials", pros: "Simple public access", cons: "No cookies", chooseWhen: "Public read-only data" },
+  { option: "Exact allowlist", pros: "Controlled access with cookies", cons: "Must be maintained", chooseWhen: "Your own front ends" },
+  { option: "Reflect any origin", pros: "Never blocks a caller", cons: "Exposes logged-in users", chooseWhen: "Never with credentials" }
+]} />
+
+## Pitfalls
+
+- Echoing the Origin header back with credentials allowed.
+- Matching origins with a loose substring or pattern that a hostile domain also satisfies.
+- Trusting the null origin.
+- Believing CORS protects the server from scripts and command line tools.
+- Relying on CORS instead of CSRF protection for state changes.
+- Forgetting to vary caches on the Origin header.
+
+## What would you choose and why?
+
+Your web app at one domain calls your API at another using cookies, and a partner wants browser access to one public endpoint. Write the policy for each.
+
+## Quiz
+
+<Quiz id="sd-m15-cors" tags={["security", "web"]} questions={[
+  { type: "mcq", q: "Who enforces CORS?", options: ["The browser", "The database", "The firewall"], answer: 0, explain: "Other clients ignore it." },
+  { type: "mcq", q: "When is a preflight sent?", options: ["For requests that are not simple", "For every GET", "Never"], answer: 0, explain: "Such as PUT or JSON bodies." },
+  { type: "mcq", q: "Can a wildcard be used with cookies?", options: ["No", "Yes", "Only on GET"], answer: 0, explain: "The browser rejects it." },
+  { type: "mcq", q: "Does CORS prevent forged form posts?", options: ["No", "Yes", "Only with HTTPS"], answer: 0, explain: "The request is still sent." }
+]} />

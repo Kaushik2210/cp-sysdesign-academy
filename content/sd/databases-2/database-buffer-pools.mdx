@@ -1,0 +1,135 @@
+---
+title: "Database Buffer Pools"
+track: sd
+module: databases-2
+order: 12
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/databases-2/btrees-vs-lsm-trees"]
+tags: [buffer-pool, page-cache, eviction, dirty-pages, databases]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: Resource consumption settings"
+    url: https://www.postgresql.org/docs/current/runtime-config-resource.html
+---
+
+## Intuition
+
+Disk is slow and tables are read in fixed **pages**. A database keeps recently used pages in memory, the **buffer pool**, and works on them there.
+
+## Changes stay in memory for a while
+
+An update changes the page in memory and marks it **dirty**. The disk copy is written **later**, so many updates to one page cost **one write**. To survive a crash, the change is first recorded in the **write-ahead log**, and that log record must reach disk **before** the dirty page does.
+
+## Choosing what to drop
+
+Least recently used sounds right, but **one large scan** reads thousands of pages once and pushes out everything useful. Databases resist this: PostgreSQL gives large sequential scans a **small ring of buffers**, and MySQL InnoDB inserts new pages into the **middle** of its list.
+
+<ConceptWalkthrough title="A scan meets a buffer pool" nodes={[
+  {"id":"disk","label":"Disk","x":17,"y":50},
+  {"id":"pool","label":"Pool","x":50,"y":50},
+  {"id":"ring","label":"Ring","x":83,"y":50},
+]} edges={[
+  {"from":"disk","to":"pool"},
+  {"from":"disk","to":"ring"},
+]} frames={[
+  {"title":"Hot pages settle","note":"Frequently read pages stay in memory and rarely touch the disk.","active":["disk","pool"],"values":{"pool":"hot"}},
+  {"title":"A scan arrives","note":"Reading a whole table through one list would push the hot pages out.","active":["pool"],"values":{"pool":"flood"}},
+  {"title":"Keep the scan aside","note":"The scan reuses a few frames of its own and the hot set survives.","active":["disk","ring"],"values":{"ring":"reuse"}},
+]} />
+
+## Try it
+
+A simulation with 100 frames, 80 hot pages and six scans of 600 pages. With one LRU list, only **43** of the 100 reads just after a scan hit memory; with scans kept in 8 frames, **100** do, and disk reads fall from **4,160** to **3,680**. Separately, **10,000** updates to 50 pages cost **50** page writes at the final flush.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from collections import OrderedDict
+
+class Pool:
+    def __init__(self, frames, ring=0):
+        self.frames, self.ring = frames, ring
+        self.main, self.scan = OrderedDict(), OrderedDict()   # page -> dirty
+        self.disk_reads = self.disk_writes = 0
+
+    def access(self, page, write=False, scanning=False):
+        for area in (self.main, self.scan):
+            if page in area:
+                area[page] |= write
+                area.move_to_end(page)
+                return True
+        self.disk_reads += 1
+        area, limit = self.main, self.frames - self.ring
+        if scanning and self.ring:
+            area, limit = self.scan, self.ring                # a scan recycles its own few frames
+        if len(area) >= limit:
+            _, dirty = area.popitem(last=False)               # least recently used goes
+            self.disk_writes += dirty                         # a changed page must be written back
+        area[page] = write
+        return False
+
+    def flush(self):
+        for area in (self.main, self.scan):
+            self.disk_writes += sum(area.values())
+            for page in area:
+                area[page] = False
+
+def workload(pool):
+    rng = random.Random(3)
+    after_scan = []
+    for step in range(30000):                                 # steady traffic on 80 hot pages
+        pool.access(rng.randrange(80), write=rng.random() < 0.2)
+        if step % 5000 == 2500:
+            for page in range(1000, 1600):                    # a report reads 600 pages once
+                pool.access(page, scanning=True)
+            after_scan.append(sum(pool.access(rng.randrange(80)) for _ in range(100)))
+    return sum(after_scan) / len(after_scan)
+
+print("100 frames, 80 hot pages, and six scans of 600 pages:")
+results = {}
+for name, ring in (("one LRU list", 0), ("scans kept in 8 frames", 8)):
+    pool = Pool(100, ring)
+    results[name] = workload(pool)
+    print("  %-24s hits in the 100 reads after a scan %3.0f, disk reads %d" % (name, results[name], pool.disk_reads))
+assert results["one LRU list"] < 60 and results["scans kept in 8 frames"] > 90
+
+pool = Pool(100)
+rng = random.Random(4)
+for _ in range(10000):
+    pool.access(rng.randrange(50), write=True)
+pool.flush()
+print("10000 updates to 50 pages cost %d page writes, because changes gather in memory" % pool.disk_writes)
+assert pool.disk_writes == 50 and pool.disk_reads == 50
+`} />
+
+The model omits the log, concurrency and pinned pages.
+
+## Trade-offs
+
+<TradeOffs caption="Keeping pages" rows={[
+  { option: "Plain LRU", pros: "Simple", cons: "A scan flushes the hot set", chooseWhen: "No large scans" },
+  { option: "Scan ring or midpoint insertion", pros: "Protects the hot set", cons: "Repeated scans may not stay cached", chooseWhen: "Mixed workloads" },
+  { option: "Flush early", pros: "Shorter recovery, fewer write stalls", cons: "More total writes", chooseWhen: "Latency matters" },
+  { option: "Flush late", pros: "More updates merged", cons: "Longer recovery and bursts", chooseWhen: "Write-heavy and tolerant" }
+]} />
+
+## Pitfalls
+
+- Sizing the pool without leaving memory for connections and the operating system.
+- Reading a high hit rate as health while a few slow misses dominate latency.
+- Running large reports on the primary without thinking about what they evict.
+- Forgetting that a restart begins with a cold pool.
+- Writing a dirty page before its log record.
+- Caching the same data twice, in the pool and the operating system, without meaning to.
+
+## What would you choose and why?
+
+A nightly report scans a 200 GB table on a server that also serves user requests from 16 GB of memory. What would you change, and how would you know it worked?
+
+## Quiz
+
+<Quiz id="sd-m07-buffer-pool" tags={["databases", "performance"]} questions={[
+  { type: "mcq", q: "What is a dirty page?", options: ["One changed in memory but not yet on disk", "A corrupted page", "A deleted page"], answer: 0, explain: "It must be written back later." },
+  { type: "mcq", q: "What must reach disk first?", options: ["The log record", "The data page", "The index"], answer: 0, explain: "That is write-ahead logging." },
+  { type: "mcq", q: "Why can a scan hurt a plain LRU cache?", options: ["It evicts useful pages with pages read once", "It locks the disk", "It deletes rows"], answer: 0, explain: "Recency is not the same as usefulness." },
+  { type: "mcq", q: "Why do delayed writes help?", options: ["Many changes to a page become one write", "They skip the disk forever", "They enlarge pages"], answer: 0, explain: "Updates gather in memory." }
+]} />
