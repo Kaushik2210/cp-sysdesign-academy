@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("529");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("532");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 273 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 276 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1989,6 +1989,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/consensus-and-coordination/byzantine-fault-tolerance/", [
       ["A liar between two groups","Add a fourth node"],
+    ], true],
+    ["/cp/game-theory-and-counting/misere-and-staircase-nim/", [
+      ["Only odd steps count","So play the odd steps"],
+    ], true],
+    ["/cp/math-basics/eulerian-numbers/", [
+      ["Insert the largest","Add the contributions"],
+    ], true],
+    ["/cp/dynamic-programming/regular-expression-matching/", [
+      ["Skip the star or use it","Take one more"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
