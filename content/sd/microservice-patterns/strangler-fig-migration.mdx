@@ -1,0 +1,130 @@
+---
+title: "Migrating with the Strangler Fig"
+track: sd
+module: microservice-patterns
+order: 9
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/microservice-patterns/service-boundaries-and-availability"]
+tags: [migration, strangler-fig, shadow-comparison, incremental-rollout, legacy]
+type: lesson
+furtherReading:
+  - title: "Martin Fowler: Strangler Fig Application"
+    url: https://martinfowler.com/bliki/StranglerFigApplication.html
+---
+
+## Intuition
+
+Rewriting a large system and switching over on one day is a gamble: the new one is untested on real traffic, and the old one keeps changing while you build. A **strangler fig** grows around a tree until it replaces it. Do the same: move **one piece at a time**.
+
+## The steps
+
+1. Put a **routing layer** in front of the old system.
+2. Build one capability in the new system.
+3. **Shadow** it: run both, serve the old answer, and record differences.
+4. Shift a **small percentage** of users, then more.
+5. Delete the old code, and repeat with the next piece.
+
+Route each user by a **stable hash**, so nobody flips back and forth while the percentage grows.
+
+<ConceptWalkthrough title="Move a slice at a time" nodes={[
+  {"id":"user","label":"Users","x":17,"y":50},
+  {"id":"route","label":"Router","x":50,"y":50},
+  {"id":"old","label":"Old","x":83,"y":22},
+  {"id":"new","label":"New","x":83,"y":78},
+]} edges={[
+  {"from":"user","to":"route"},
+  {"from":"route","to":"old"},
+  {"from":"route","to":"new"},
+]} frames={[
+  {"title":"Intercept","note":"All traffic passes through the router, which still sends it to the old system.","active":["user","route","old"],"values":{"route":"old"}},
+  {"title":"Compare quietly","note":"The new code runs too, and differences are recorded without affecting anyone.","active":["route","old","new"],"values":{"new":"shadow"}},
+  {"title":"Shift gradually","note":"A growing share is served by the new code, and can be sent back at once.","active":["route","new"],"values":{"new":"ramp"}},
+]} />
+
+## Try it
+
+The first rewrite rounds a discount to nearest instead of down. In shadow, **4,724** of 20,000 answers differ, by a single cent, and no customer is affected. The fixed version differs **0** times. As the setting goes from 1 to 100 percent, users only ever move from old to new.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import random
+
+def legacy_total(cents, items):
+    discount = cents // 10 if items >= 10 else 0          # ten percent, rounded down
+    return cents - discount
+
+def new_total_v1(cents, items):
+    discount = round(cents * 0.10) if items >= 10 else 0  # rounds to nearest: differs on some totals
+    return cents - discount
+
+def new_total_v2(cents, items):
+    discount = cents // 10 if items >= 10 else 0
+    return cents - discount
+
+def bucket(user):
+    return int(hashlib.sha256(user.encode()).hexdigest(), 16) % 100   # stable per user
+
+def serve(user, order, new, percent, shadow, mismatches):
+    old_answer = legacy_total(*order)
+    if shadow and new(*order) != old_answer:              # compare, but still answer from the old code
+        mismatches.append(order)
+    return new(*order) if bucket(user) < percent else old_answer
+
+rng = random.Random(23)
+traffic = [("user%d" % rng.randrange(3000), (rng.randrange(100, 100000), rng.randrange(1, 20))) for _ in range(20000)]
+
+for name, new in (("first rewrite", new_total_v1), ("fixed rewrite", new_total_v2)):
+    mismatches = []
+    for user, order in traffic:
+        assert serve(user, order, new, 0, True, mismatches) == legacy_total(*order)
+    print("%s in shadow: %d of %d answers differ, customers unaffected" % (name, len(mismatches), len(traffic)))
+    if new is new_total_v1:
+        assert len(mismatches) > 100
+        cents, items = mismatches[0]
+        print("  for example %d cents: old %d, new %d" % (cents, legacy_total(cents, items), new(cents, items)))
+    else:
+        assert not mismatches
+
+users = sorted({u for u, _ in traffic})
+previous = set()
+print("ramping the fixed rewrite:")
+for percent in (0, 1, 10, 50, 100):
+    on_new = {u for u in users if bucket(u) < percent}
+    print("  %3d percent setting: %4d of %d users on the new code" % (percent, len(on_new), len(users)))
+    assert previous <= on_new                              # nobody flips back as the ramp grows
+    previous = on_new
+assert previous == set(users)
+`} />
+
+Shadowing is safe here because the calculation changes nothing. Operations that **write** or call other systems must not be run twice without care.
+
+## Trade-offs
+
+<TradeOffs caption="Replacing a system" rows={[
+  { option: "Big bang rewrite", pros: "No temporary plumbing", cons: "All risk on one day", chooseWhen: "Very small systems" },
+  { option: "Strangler fig", pros: "Small reversible steps", cons: "Two systems and a router for a while", chooseWhen: "Large live systems" },
+  { option: "Refactor in place", pros: "One codebase", cons: "Limited by the old design", chooseWhen: "The design is still sound" },
+  { option: "Parallel run with reconciliation", pros: "Strong evidence before switching", cons: "Double processing cost", chooseWhen: "Money and compliance" }
+]} />
+
+## Pitfalls
+
+- Never removing the old system, leaving two forever.
+- Sharing one database between both with no clear owner of each table.
+- Comparing answers that legitimately differ, such as timestamps, and drowning in noise.
+- Sending side effects twice while shadowing.
+- Moving the hardest piece first.
+- Having no quick way back.
+
+## What would you choose and why?
+
+You must move order pricing out of a monolith that also sends confirmation emails in the same function. What would you shadow, what would you not run twice, and what would you move first?
+
+## Quiz
+
+<Quiz id="sd-m13-strangler-fig" tags={["migration", "architecture"]} questions={[
+  { type: "mcq", q: "What sits in front of both systems?", options: ["A routing layer", "A second database", "A compiler"], answer: 0, explain: "It decides who serves each request." },
+  { type: "mcq", q: "What is shadowing?", options: ["Running new code and comparing without serving its answer", "Deleting old code", "Copying the database"], answer: 0, explain: "Differences are found safely." },
+  { type: "mcq", q: "Why route by a stable hash?", options: ["So a user does not flip between systems", "To encrypt the user", "To speed up requests"], answer: 0, explain: "The experience stays consistent." },
+  { type: "mcq", q: "What needs care when shadowing?", options: ["Operations with side effects", "Pure calculations", "Reading a constant"], answer: 0, explain: "They must not happen twice." }
+]} />

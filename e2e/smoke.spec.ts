@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("520");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("523");
   });
 });
 
@@ -1962,6 +1962,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/graphs-ii/tournament-graphs/", [
       ["Insert a player","The chain grows"],
+    ], true],
+    ["/sd/distributed-theory/two-generals-problem/", [
+      ["The last message","There is always a last one"],
+    ], true],
+    ["/sd/databases-1/join-algorithms-and-query-planner/", [
+      ["Choosing a join","Run the cheapest"],
+    ], true],
+    ["/sd/microservice-patterns/strangler-fig-migration/", [
+      ["Move a slice at a time","Shift gradually"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

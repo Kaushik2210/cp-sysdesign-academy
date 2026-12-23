@@ -1,0 +1,122 @@
+---
+title: "The Two Generals Problem"
+track: sd
+module: distributed-theory
+order: 10
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/distributed-theory/failure-detection-and-gossip"]
+tags: [two-generals, impossibility, unreliable-networks, acknowledgements]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Two Generals' Problem"
+    url: https://en.wikipedia.org/wiki/Two_Generals%27_Problem
+---
+
+## Intuition
+
+Two armies must attack **together** or not at all. They can only send messengers who **may be captured**. General A sends "attack at dawn". Did it arrive? B replies. Did the reply arrive? Whoever sends the **last** message can never know.
+
+## It cannot be solved
+
+Suppose some protocol with a fixed number of messages always works. Its **last message might be lost**, and the sender cannot tell, so the sender must decide the same way without it. The receiver must then also decide the same way, or they disagree. So the last message was **unnecessary**. Remove it and repeat until no messages remain, which cannot work.
+
+## What this means in practice
+
+A service cannot know for sure whether its request was carried out after a timeout. So systems settle for **retries with idempotency keys**, **status queries** and **reconciliation**: agreement becomes eventual and checkable, not certain at a single moment.
+
+<ConceptWalkthrough title="The last message" nodes={[
+  {"id":"a","label":"A","x":17,"y":50},
+  {"id":"net","label":"Valley","x":50,"y":50},
+  {"id":"b","label":"B","x":83,"y":50},
+]} edges={[
+  {"from":"a","to":"net"},
+  {"from":"net","to":"b"},
+  {"from":"b","to":"net"},
+  {"from":"net","to":"a"},
+]} frames={[
+  {"title":"Send the order","note":"A does not know whether the messenger gets through.","active":["a","net","b"],"values":{"a":"send"}},
+  {"title":"Acknowledge it","note":"Now B does not know whether the reply gets through.","active":["b","net","a"],"values":{"b":"ack"}},
+  {"title":"There is always a last one","note":"However many replies are added, the final sender is left uncertain.","active":["net"],"values":{"net":"lost?"}},
+]} />
+
+## Try it
+
+The demo checks **11,435** threshold rules for protocols of up to **30** messages in this alternating model: none both agrees in every run and attacks only when messages arrive. Repeating the order helps with **probability** only: at 10 percent loss, 8 copies leave a disagreement chance of **0.00000001**, never zero.
+
+<CodeRunner language="python" timeoutMs={30000} code={`def received(delivered):
+    # messages alternate A to B, B to A, ...; once one is lost, no further reply is sent
+    return delivered // 2, (delivered + 1) // 2          # received by A, received by B
+
+def judge(k, need_a, need_b):
+    runs = [(received(d)[0] >= need_a, received(d)[1] >= need_b) for d in range(k + 1)]
+    if any(a != b for a, b in runs):
+        return "disagree"
+    if runs[0] != (False, False):
+        return "attack with no word at all"
+    if runs[k] != (True, True):
+        return "never attack"
+    return "works"
+
+checked = 0
+for k in range(1, 31):
+    outcomes = set()
+    for need_a in range(k + 2):
+        for need_b in range(k + 2):
+            outcomes.add(judge(k, need_a, need_b))
+            checked += 1
+    assert "works" not in outcomes
+print("checked %d decision rules for protocols of 1 to 30 messages: none is safe and useful" % checked)
+
+k, need_a, need_b = 6, 3, 3
+print("six messages, each side waits for three:")
+for d in range(k + 1):
+    a, b = received(d)
+    print("  %d delivered: A %-6s B %-6s%s" % (d, "attack" if a >= need_a else "wait", "attack" if b >= need_b else "wait",
+          "   <- disagreement" if (a >= need_a) != (b >= need_b) else ""))
+
+def disagreement(copies, loss):
+    # A sends the order several times and attacks regardless; B attacks if any copy arrives
+    return loss ** copies
+
+print("with 10 percent loss, chance of disagreement when A repeats the order:")
+previous = 1.0
+for copies in (1, 2, 4, 8):
+    risk = disagreement(copies, 0.1)
+    print("  %d copies: %.8f" % (copies, risk))
+    assert 0 < risk < previous
+    previous = risk
+`} />
+
+The enumeration illustrates the proof; the argument above is what rules out every protocol.
+
+## Trade-offs
+
+<TradeOffs caption="Living with the uncertainty" rows={[
+  { option: "Send once", pros: "Cheap", cons: "Silent loss", chooseWhen: "Losing it does not matter" },
+  { option: "Retry with an idempotency key", pros: "Safe to repeat until acknowledged", cons: "The server must remember keys", chooseWhen: "Payments and orders" },
+  { option: "Query status later", pros: "Resolves unknown outcomes", cons: "Needs a status interface", chooseWhen: "Long running operations" },
+  { option: "Periodic reconciliation", pros: "Catches anything missed", cons: "Delayed correction", chooseWhen: "Money and inventory" }
+]} />
+
+## Pitfalls
+
+- Treating a timeout as a failure when the work may have happened.
+- Assuming a protocol over a reliable transport removes the problem. Connections also break.
+- Promising exactly-once delivery without deduplication.
+- Retrying a non-idempotent operation blindly.
+- Confusing this with the Byzantine problem, where participants can lie.
+- Adding more acknowledgements in the hope of certainty.
+
+## What would you choose and why?
+
+A payment request times out. The customer is waiting. What do you show them, what do you retry, and how do you find out what happened?
+
+## Quiz
+
+<Quiz id="sd-m11-two-generals" tags={["distributed-systems", "reliability"]} questions={[
+  { type: "mcq", q: "Why can the problem not be solved?", options: ["The last sender cannot know its message arrived", "The generals are slow", "Messages are encrypted"], answer: 0, explain: "So no message can be essential." },
+  { type: "mcq", q: "What does repeating a message achieve?", options: ["It lowers the chance of failure but not to zero", "Certainty", "Nothing at all"], answer: 0, explain: "Loss of all copies stays possible." },
+  { type: "mcq", q: "After a timeout, what is true?", options: ["The outcome is unknown", "The request failed", "The request succeeded"], answer: 0, explain: "The reply may have been lost." },
+  { type: "mcq", q: "Which makes retries safe?", options: ["Idempotency keys", "Longer messages", "Faster networks"], answer: 0, explain: "Duplicates have no extra effect." }
+]} />

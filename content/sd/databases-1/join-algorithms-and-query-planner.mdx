@@ -1,0 +1,153 @@
+---
+title: "Join Algorithms and the Query Planner"
+track: sd
+module: databases-1
+order: 5
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/databases-1/indexes-and-query-plans"]
+tags: [joins, hash-join, nested-loop, query-planner, statistics]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: Planner and optimizer"
+    url: https://www.postgresql.org/docs/current/planner-optimizer.html
+---
+
+## Intuition
+
+To join users with orders you could check **every user against every order**. That is fine for one user and hopeless for millions. Databases have several methods, and the **planner** picks one by estimating cost.
+
+## Three methods
+
+- **Nested loop:** for each left row, scan the right. Cost is the product of the sizes.
+- **Index nested loop:** for each left row, look up matches in an index. Excellent when the left side is **small**.
+- **Hash join:** build a hash table from one side and probe it with the other. Cost is the **sum** of the sizes, plus memory.
+
+A **merge join** walks two inputs sorted on the key.
+
+## Estimates decide
+
+The planner cannot see the answer in advance. It uses **statistics** about the tables. If they are stale or columns are correlated, it can badly misjudge the row count and pick the **wrong method**.
+
+<ConceptWalkthrough title="Choosing a join" nodes={[
+  {"id":"stats","label":"Stats","x":17,"y":50},
+  {"id":"plan","label":"Planner","x":50,"y":50},
+  {"id":"join","label":"Join","x":83,"y":50},
+]} edges={[
+  {"from":"stats","to":"plan"},
+  {"from":"plan","to":"join"},
+]} frames={[
+  {"title":"Estimate the rows","note":"Table statistics say how many rows each filter is likely to keep.","active":["stats","plan"],"values":{"stats":"rows"}},
+  {"title":"Price each method","note":"Nested loop, index lookups and hashing are each given a cost.","active":["plan"],"values":{"plan":"cost"}},
+  {"title":"Run the cheapest","note":"The choice is only as good as the estimate it came from.","active":["plan","join"],"values":{"join":"run"}},
+]} />
+
+## Try it
+
+Joining **20,000** orders to 1, 100 and 5,000 users, the index join wins for small inputs (**17** and **1,906** operations) and the hash join for large ones (**25,000** against 95,000 and 100,000,000). With a wrong estimate of 2 rows, the planner picks the index join and does **95,000** operations instead of 25,000.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import bisect
+import math
+import random
+from collections import defaultdict
+
+def nested_loop(left, right):
+    work, out = 0, []
+    for lk, lv in left:
+        for rk, rv in right:
+            work += 1
+            if lk == rk:
+                out.append((lv, rv))
+    return out, work
+
+def hash_join(left, right):
+    table, work = defaultdict(list), 0
+    for lk, lv in left:                                   # build on the left input
+        table[lk].append(lv)
+        work += 1
+    out = []
+    for rk, rv in right:                                  # probe with the right input
+        work += 1
+        out.extend((lv, rv) for lv in table.get(rk, ()))
+    return out, work
+
+def index_join(left, right_index, right_keys):
+    # right side already has a sorted index, so only matching rows are touched
+    work, out = 0, []
+    for lk, lv in left:
+        work += math.ceil(math.log2(len(right_keys) + 1))
+        i = bisect.bisect_left(right_keys, lk)
+        while i < len(right_keys) and right_keys[i] == lk:
+            out.append((lv, right_index[i][1]))
+            work += 1
+            i += 1
+    return out, work
+
+def plan(left_rows, right_rows):
+    costs = {"nested loop": left_rows * right_rows,
+             "hash join": left_rows + right_rows,
+             "index join": left_rows * (math.ceil(math.log2(right_rows + 1)) + 1)}
+    return min(costs, key=costs.get)
+
+rng = random.Random(19)
+orders = sorted((rng.randrange(5000), "order%d" % i) for i in range(20000))
+keys = [k for k, _ in orders]
+
+def run(name, left):
+    if name == "nested loop":
+        return nested_loop(left, orders)
+    if name == "hash join":
+        return hash_join(left, orders)
+    return index_join(left, orders, keys)
+
+for n in (1, 100, 5000):
+    users = [(k, "user%d" % k) for k in rng.sample(range(5000), n)]
+    results = {name: run(name, users) for name in ("nested loop", "hash join", "index join")}
+    answers = {tuple(sorted(out)) for out, _ in results.values()}
+    assert len(answers) == 1                              # all three give the same rows
+    chosen = plan(n, len(orders))
+    print("%4d users joined to 20000 orders, row operations:" % n)
+    for name, (_, work) in results.items():
+        print("    %-12s %10d%s" % (name, work, "   <- planner's choice" if name == chosen else ""))
+    assert results[chosen][1] == min(w for _, w in results.values())
+
+users = [(k, "user%d" % k) for k in range(5000)]
+guess = plan(2, len(orders))                              # stale statistics say the filter keeps 2 users
+right = plan(len(users), len(orders))
+bad, good = run(guess, users)[1], run(right, users)[1]
+print("planner expects 2 rows and gets 5000: it picks the %s and does %d operations, not %d" % (guess, bad, good))
+assert guess == "index join" and right == "hash join" and bad > 2 * good
+`} />
+
+The demo counts row operations with a toy cost model. Real planners also weigh disk access, caching and memory limits.
+
+## Trade-offs
+
+<TradeOffs caption="Join methods" rows={[
+  { option: "Nested loop", pros: "No preparation; any condition", cons: "Quadratic on large inputs", chooseWhen: "Tiny inputs" },
+  { option: "Index nested loop", pros: "Touches only matching rows", cons: "Needs an index; many random reads", chooseWhen: "Few driving rows" },
+  { option: "Hash join", pros: "Linear for large inputs", cons: "Memory; equality only", chooseWhen: "Large unsorted inputs" },
+  { option: "Merge join", pros: "Cheap when already sorted", cons: "Sorting costs otherwise", chooseWhen: "Inputs ordered on the key" }
+]} />
+
+## Pitfalls
+
+- Missing an index on the join column.
+- Stale statistics after a large load.
+- Joining on columns of different types, which can stop index use.
+- Forcing a plan with hints and forgetting it as data grows.
+- Assuming the plan in development matches production data.
+- Not reading the actual row counts beside the estimated ones.
+
+## What would you choose and why?
+
+A report that ran in one second now takes ten minutes after a data import. What would you look at first, and in what order would you try fixes?
+
+## Quiz
+
+<Quiz id="sd-m04-join-algorithms" tags={["databases", "performance"]} questions={[
+  { type: "mcq", q: "Which join builds a table in memory?", options: ["Hash join", "Nested loop", "Merge join"], answer: 0, explain: "Then the other side probes it." },
+  { type: "mcq", q: "When is an index nested loop best?", options: ["When few rows drive the join", "When both sides are huge", "Never"], answer: 0, explain: "Only a few lookups are needed." },
+  { type: "mcq", q: "What most often causes a bad plan?", options: ["Wrong row estimates", "Too many comments", "Short table names"], answer: 0, explain: "Costs follow the estimates." },
+  { type: "mcq", q: "Which condition does a hash join need?", options: ["Equality on the key", "A range", "No condition"], answer: 0, explain: "Hashing matches equal values." }
+]} />
