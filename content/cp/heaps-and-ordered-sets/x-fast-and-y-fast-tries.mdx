@@ -1,0 +1,156 @@
+---
+title: "X-Fast and Y-Fast Tries"
+track: cp
+module: heaps-and-ordered-sets
+order: 14
+difficulty: hard
+estMinutes: 35
+prerequisites: ["cp/heaps-and-ordered-sets/van-emde-boas-trees"]
+tags: [x-fast-trie, y-fast-trie, predecessor, hashing, integer-keys]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: X-fast trie"
+    url: https://en.wikipedia.org/wiki/X-fast_trie
+  - title: "Wikipedia: Y-fast trie"
+    url: https://en.wikipedia.org/wiki/Y-fast_trie
+---
+
+## Intuition
+
+For 32 bit integers, you want the **largest stored key not above q**. A balanced tree takes about log n steps. Using the **bits** of the key, you can do it in about **log of the word length**.
+
+## X-fast: binary search on the prefix
+
+Keep one **hash table per prefix length**, holding the prefixes that exist, with the smallest and largest key under each. The prefixes of q that exist are exactly those up to some length, so **binary search** for the longest. For 32 bits that is **5 probes**.
+
+Where the prefix stops, the whole subtree is on one side of q. If q turns right, its **largest** key is the answer. If q turns left, it is the key **before** its smallest, found through a sorted linked list.
+
+The cost is space: up to **32 entries per key**.
+
+## Y-fast: keep fewer keys in the trie
+
+Cut the sorted keys into **buckets** of about 32, and store only one representative per bucket in the trie. Search the trie, then search inside the bucket. Space drops to **linear** and time stays about the same.
+
+<ConceptWalkthrough title="Search by prefix length" nodes={[
+  {"id":"q","label":"Query","x":18,"y":50},
+  {"id":"len","label":"Length","x":50,"y":24},
+  {"id":"tab","label":"Tables","x":50,"y":76},
+  {"id":"ans","label":"Answer","x":83,"y":50},
+]} edges={[
+  {"from":"q","to":"len"},
+  {"from":"len","to":"tab"},
+  {"from":"len","to":"ans"},
+]} frames={[
+  {"title":"Guess a length","note":"Test whether the first half of the bits of q exists.","active":["q","len","tab"],"values":{"len":"16"}},
+  {"title":"Halve the range","note":"Go longer after a hit and shorter after a miss, five probes in all.","active":["len","tab"],"values":{"len":"search"}},
+  {"title":"Read the neighbour","note":"The subtree where the match ends holds or borders the predecessor.","active":["len","ans"],"values":{"ans":"pred"}},
+]} />
+
+## Check it
+
+Both structures agree with binary search on a sorted list over **200 random sets**. Each query takes exactly **5.0** hash probes at 1,000 and 10,000 keys. At 10,000 keys the x-fast trie stores **198,228** entries and the y-fast trie **18,021**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import bisect
+import random
+
+W = 32                                    # keys are 32 bit integers
+probes = 0
+
+class XFast:
+    def __init__(self, keys):
+        self.keys = sorted(set(keys))
+        self.prev = {k: self.keys[i - 1] if i else None for i, k in enumerate(self.keys)}
+        self.level = [dict() for _ in range(W + 1)]      # prefix of length d -> (smallest, largest) below it
+        for k in self.keys:                              # in increasing order
+            for d in range(W + 1):
+                p = k >> (W - d)
+                first = self.level[d].get(p, (k, k))[0]
+                self.level[d][p] = (first, k)
+
+    def predecessor(self, q):
+        global probes
+        if not self.keys:
+            return None
+        low, high = 0, W                                 # longest prefix of q that exists
+        while low < high:
+            mid = (low + high + 1) // 2
+            probes += 1
+            if (q >> (W - mid)) in self.level[mid]:
+                low = mid
+            else:
+                high = mid - 1
+        if low == W:
+            return q
+        smallest, largest = self.level[low][q >> (W - low)]
+        if (q >> (W - low - 1)) & 1:                     # q goes right, everything here is to the left
+            return largest
+        return self.prev[smallest]                       # everything here is larger than q
+
+    def entries(self):
+        return sum(len(level) for level in self.level)
+
+class YFast:
+    def __init__(self, keys):
+        keys = sorted(set(keys))
+        self.buckets = {keys[i]: keys[i:i + W] for i in range(0, len(keys), W)}
+        self.index = XFast(self.buckets)                 # only one key in W goes into the x-fast trie
+
+    def predecessor(self, q):
+        first = self.index.predecessor(q)
+        if first is None:
+            return None
+        bucket = self.buckets[first]
+        return bucket[bisect.bisect_right(bucket, q) - 1]
+
+    def entries(self):
+        return self.index.entries() + sum(len(b) for b in self.buckets.values())
+
+def truth(keys, q):
+    i = bisect.bisect_right(keys, q)
+    return keys[i - 1] if i else None
+
+rng = random.Random(12)
+for trial in range(200):
+    keys = [rng.randrange(rng.choice((64, 2 ** W))) for _ in range(rng.randint(0, 150))]
+    x, y, s = XFast(keys), YFast(keys), sorted(set(keys))
+    for q in keys[:20] + [rng.randrange(2 ** W) for _ in range(40)] + [0, 2 ** W - 1, 70]:
+        assert x.predecessor(q) == truth(s, q) == y.predecessor(q)
+print("200 random sets: both tries agree with binary search on a sorted list")
+
+for n in (1000, 10000):
+    keys = rng.sample(range(2 ** W), n)
+    x, y = XFast(keys), YFast(keys)
+    queries = [rng.randrange(2 ** W) for _ in range(2000)]
+    probes = 0
+    for q in queries:
+        x.predecessor(q)
+    print("n = %5d: %.1f hash probes per query; stored entries: x-fast %7d, y-fast %6d"
+          % (n, probes / len(queries), x.entries(), y.entries()))
+    assert probes <= 6 * len(queries) and y.entries() * 8 < x.entries()
+`} />
+
+The demo builds both once and does not support insertion or deletion, which need bucket splitting and merging in the y-fast trie.
+
+## Pitfalls
+
+- Binary searching the keys instead of the prefix length.
+- Forgetting the case where q itself is present.
+- Losing the linked list, which is what finds the left neighbour.
+- Using them for small inputs, where a sorted array is simpler and faster.
+- Ignoring the cost of hashing and memory on real machines.
+- Assuming the bounds apply to strings or floating point keys without conversion.
+
+## Practice
+
+1. Add a successor query.
+2. Add insertion to the x-fast trie and count the tables touched.
+3. Compare the number of memory entries with a van Emde Boas tree.
+
+## Quiz
+
+<Quiz id="cp-m16-xfast-yfast" tags={["data-structures", "bits"]} questions={[
+  {type: "mcq", q: "What is binary searched in an x-fast trie?", options: ["The length of the matching prefix", "The number of keys", "The hash function"], answer: 0, explain: "Existing prefixes form a range of lengths."},
+  {type: "mcq", q: "How many probes for 32 bit keys?", options: ["About 5", "About 32", "About 1,000"], answer: 0, explain: "Log of the word length."},
+  {type: "mcq", q: "What does a y-fast trie improve?", options: ["Space", "Correctness", "Key size"], answer: 0, explain: "Only representatives go into the trie."},
+  {type: "mcq", q: "Where are the other keys kept?", options: ["In small sorted buckets", "In the hash tables only", "Nowhere"], answer: 0, explain: "The bucket is searched last."}
+]} />

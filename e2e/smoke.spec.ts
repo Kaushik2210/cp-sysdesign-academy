@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("511");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("514");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 264 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 267 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -1935,6 +1935,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/networking-and-apis/range-and-conditional-requests/", [
       ["Resume safely","Same file or start over"],
+    ], true],
+    ["/cp/heaps-and-ordered-sets/pairing-heaps/", [
+      ["Pair, then fold","Fold from the back"],
+    ], true],
+    ["/cp/recursion-and-bitmasks/method-of-four-russians/", [
+      ["Tabulate small blocks","Look up k bits at once"],
+    ], true],
+    ["/cp/heaps-and-ordered-sets/x-fast-and-y-fast-tries/", [
+      ["Search by prefix length","Read the neighbour"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

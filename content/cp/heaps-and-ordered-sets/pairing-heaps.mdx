@@ -1,0 +1,158 @@
+---
+title: "Pairing Heaps"
+track: cp
+module: heaps-and-ordered-sets
+order: 13
+difficulty: hard
+estMinutes: 30
+prerequisites: ["cp/heaps-and-ordered-sets/heap-internals-and-k-way-merge"]
+tags: [pairing-heap, mergeable-heap, amortised-analysis, priority-queue]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Pairing heap"
+    url: https://en.wikipedia.org/wiki/Pairing_heap
+---
+
+## Intuition
+
+A binary heap cannot **join two heaps** cheaply. A pairing heap can: it is just a tree where every parent is no larger than its children, with **any number of children**. To join two heaps, compare the roots and hang the larger one under the smaller. **One comparison.**
+
+Push is a join with a one item heap, so it is constant time too.
+
+## The work happens on removal
+
+Removing the root leaves a list of child heaps to combine, and the method matters. The **two pass** rule first joins them **in pairs**, then folds the results together **from the back**. This gives **amortised logarithmic** removal.
+
+Folding them left to right into one growing heap looks just as reasonable, but it can cost **linear** time on every removal.
+
+<ConceptWalkthrough title="Pair, then fold" nodes={[
+  {"id":"root","label":"Root","x":18,"y":50},
+  {"id":"kids","label":"Kids","x":50,"y":28},
+  {"id":"pairs","label":"Pairs","x":82,"y":50},
+]} edges={[
+  {"from":"root","to":"kids"},
+  {"from":"kids","to":"pairs"},
+  {"from":"pairs","to":"root"},
+]} frames={[
+  {"title":"Remove the root","note":"Its children are independent heaps, possibly very many.","active":["root","kids"],"values":{"root":"min"}},
+  {"title":"Join in pairs","note":"Neighbouring heaps are joined, which halves their number.","active":["kids","pairs"],"values":{"pairs":"half"}},
+  {"title":"Fold from the back","note":"The pairs are joined one after another, giving the new root.","active":["pairs","root"],"values":{"root":"new"}},
+]} />
+
+## Check it
+
+The demo matches a binary heap over **300 random runs**, including merges. Inserting 0, 1, 2 and so on and then removing everything, one left to right pass needs **248.5** comparisons per removal at 500 items and **998.5** at 2,000. Two passes need **1.5**, since this order is easy for it. With random insertion order, two passes need **12.0**, **14.0** and **16.2** at 500, 1,000 and 2,000.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import heapq
+import random
+
+compares = 0
+
+def meld(a, b):
+    # a heap is [key, list of child heaps]; the larger root becomes a child of the smaller
+    global compares
+    if a is None:
+        return b
+    if b is None:
+        return a
+    compares += 1
+    if b[0] < a[0]:
+        a, b = b, a
+    a[1].append(b)
+    return a
+
+def two_pass(children):
+    pairs = [meld(children[i], children[i + 1] if i + 1 < len(children) else None)
+             for i in range(0, len(children), 2)]          # first pass: pair up
+    root = None
+    for heap in reversed(pairs):                          # second pass: fold from the back
+        root = meld(heap, root)
+    return root
+
+def one_pass(children):
+    root = None
+    for heap in children:                                 # fold everything into one, left to right
+        root = meld(root, heap)
+    return root
+
+def push(root, key):
+    return meld(root, [key, []])
+
+def pop(root, combine):
+    return root[0], combine(root[1])
+
+rng = random.Random(4)
+for trial in range(300):
+    root, check = None, []
+    for step in range(rng.randint(1, 200)):
+        if check and rng.random() < 0.4:
+            key, root = pop(root, two_pass)
+            assert key == heapq.heappop(check)
+        else:
+            x = rng.randrange(50)
+            root = push(root, x)
+            heapq.heappush(check, x)
+    other, other_check = None, [rng.randrange(50) for _ in range(20)]
+    for x in other_check:
+        other = push(other, x)
+    root = meld(root, other)                              # merging two heaps is one comparison
+    for want in sorted(check + other_check):
+        key, root = pop(root, two_pass)
+        assert key == want
+print("300 random runs: pops match a binary heap, including after merging two heaps")
+
+print("insert 0, 1, 2, ... then remove everything, comparisons per removal:")
+results = {}
+for n in (500, 1000, 2000):
+    for name, combine in (("one left to right pass", one_pass), ("two passes", two_pass)):
+        root = None
+        for x in range(n):
+            root = push(root, x)
+        compares = 0
+        for x in range(n):
+            key, root = pop(root, combine)
+            assert key == x
+        results[name, n] = compares / n
+        print("  n = %4d, %-22s %8.1f" % (n, name, compares / n))
+print("insert the same keys in random order instead:")
+for n in (500, 1000, 2000):
+    keys = list(range(n))
+    rng.shuffle(keys)
+    root = None
+    for x in keys:
+        root = push(root, x)
+    compares = 0
+    for x in range(n):
+        key, root = pop(root, two_pass)
+        assert key == x
+    print("  n = %4d, two passes %18.1f" % (n, compares / n))
+    assert compares / n < 3 * n.bit_length()
+assert results["one left to right pass", 2000] > 500
+assert results["two passes", 2000] < 25
+`} />
+
+The demo counts comparisons, not time. A binary heap in an array is often faster in practice.
+
+## Pitfalls
+
+- Using a single pass to combine children.
+- Writing the combine step recursively and overflowing the stack on long child lists.
+- Expecting every single removal to be fast. The bound is amortised.
+- Adding decrease-key without keeping links to parents and siblings.
+- Choosing it when you never merge and never decrease keys.
+- Reusing a heap after it has been joined into another.
+
+## Practice
+
+1. Add decrease-key by cutting a subtree and joining it with the root.
+2. Use it in Dijkstra and compare comparison counts with a binary heap.
+3. Solve a problem that merges the heaps of child nodes up a tree.
+
+## Quiz
+
+<Quiz id="cp-m16-pairing-heaps" tags={["heaps", "data-structures"]} questions={[
+  {type: "mcq", q: "What does joining two pairing heaps cost?", options: ["One comparison", "Linear time", "Logarithmic time"], answer: 0, explain: "The larger root becomes a child."},
+  {type: "mcq", q: "What is the first pass after removing the root?", options: ["Join the children in pairs", "Sort the children", "Delete the smallest child"], answer: 0, explain: "It halves the number of heaps."},
+  {type: "mcq", q: "What is the removal cost?", options: ["Logarithmic, amortised", "Constant always", "Quadratic"], answer: 0, explain: "A single removal can still be linear."},
+  {type: "mcq", q: "When is a pairing heap worth choosing?", options: ["When heaps must be merged often", "When the data never changes", "When only the maximum of an array is needed"], answer: 0, explain: "Cheap merging is its strength."}
+]} />
