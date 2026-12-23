@@ -1,0 +1,129 @@
+---
+title: "Primary Key Order and Page Splits"
+track: sd
+module: databases-1
+order: 6
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/databases-1/indexes-and-query-plans"]
+tags: [primary-keys, uuid, btree, page-splits, indexes]
+type: lesson
+furtherReading:
+  - title: "RFC 9562: Universally Unique Identifiers (includes UUIDv7)"
+    url: https://www.rfc-editor.org/rfc/rfc9562
+---
+
+## Intuition
+
+An index keeps keys **sorted** inside fixed-size pages. Where a new key lands depends on its value, so the **shape of your IDs** decides how much of the index you touch on every insert.
+
+## Appending against scattering
+
+With an **increasing** key, inserts go to the **last page**. That page is in memory, and pages fill up and are left alone.
+
+With a **random** key such as a version 4 UUID, each insert can hit **any** page. When the index is bigger than memory, most inserts read from disk first, and full pages **split in half**, leaving free space behind.
+
+## Time-ordered IDs
+
+**UUIDv7** starts with a timestamp and ends with random bits. New keys stay near the end of the index, while still being generated without a central counter. The timestamp is **visible** to anyone who sees the ID, and many writers on one last page can contend.
+
+<ConceptWalkthrough title="Where the key lands" nodes={[
+  {"id":"old","label":"Old","x":17,"y":50},
+  {"id":"mid","label":"Middle","x":50,"y":50},
+  {"id":"last","label":"Last","x":83,"y":50},
+]} edges={[
+  {"from":"old","to":"mid"},
+  {"from":"mid","to":"last"},
+]} frames={[
+  {"title":"Increasing keys","note":"Every insert goes to the last page, which stays in memory.","active":["last"],"values":{"last":"append"}},
+  {"title":"Random keys","note":"Inserts scatter, and full pages split in the middle of the index.","active":["old","mid","last"],"values":{"mid":"split"}},
+  {"title":"Time first","note":"A timestamp prefix keeps new keys together near the end.","active":["mid","last"],"values":{"last":"UUIDv7"}},
+]} />
+
+## Try it
+
+A simulation of **100,000** inserts, 100 keys per page and a 50-page cache. The rightmost page keeps 90 percent when it splits. Sequential and time-ordered keys use **1,111** pages at 90 percent full with **1,111** cache misses. Random keys use **1,452** pages at 69 percent full with **84,320** misses.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import bisect
+import random
+from collections import OrderedDict
+
+CAP = 100                                              # keys per leaf page
+
+def build(keys, cache_pages=50):
+    pages, firsts, ids = [[]], [float("-inf")], [0]
+    cache, misses = OrderedDict(), 0
+    for key in keys:
+        i = bisect.bisect_right(firsts, key) - 1
+        pid = ids[i]
+        if pid in cache:
+            cache.move_to_end(pid)
+        else:
+            misses += 1
+            cache[pid] = True
+            if len(cache) > cache_pages:
+                cache.popitem(last=False)
+        page = pages[i]
+        bisect.insort(page, key)
+        if len(page) > CAP:
+            last = i == len(pages) - 1
+            cut = CAP * 9 // 10 if last else len(page) // 2    # the rightmost page splits 90/10
+            pages[i], right = page[:cut], page[cut:]
+            pages.insert(i + 1, right)
+            firsts.insert(i + 1, right[0])
+            ids.insert(i + 1, len(ids))
+    return pages, misses
+
+rng = random.Random(6)
+N = 100000
+sequential = list(range(N))                             # an auto-increment number
+random_keys = rng.sample(range(10 ** 12), N)            # like a random UUID
+time_ordered = [t * 10 ** 6 + rng.randrange(10 ** 6) for t in range(N // 10) for _ in range(10)]
+                                                        # like UUIDv7: a timestamp, then random bits
+
+results = {}
+print("%d inserts, %d keys per page, 50 pages of cache:" % (N, CAP))
+for name, keys in (("sequential", sequential), ("random", random_keys), ("time ordered", time_ordered)):
+    pages, misses = build(keys)
+    assert sum(map(len, pages)) == N
+    assert [k for p in pages for k in p] == sorted(keys)
+    fill = N / (len(pages) * CAP)
+    results[name] = (len(pages), fill, misses)
+    print("  %-13s %5d pages, %2.0f percent full, %6d cache misses" % (name, len(pages), 100 * fill, misses))
+assert results["sequential"][1] > 0.89
+assert results["random"][0] > 1.3 * results["sequential"][0] and results["random"][2] > 20 * results["sequential"][2]
+assert results["time ordered"][2] < results["random"][2] / 10
+`} />
+
+This counts leaf pages only and ignores upper levels, locking and storage engines that are not B-trees.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a key" rows={[
+  { option: "Database sequence", pros: "Small and ordered", cons: "Guessable; one source", chooseWhen: "A single writer database" },
+  { option: "Random UUIDv4", pros: "Generated anywhere; hard to guess the next", cons: "Scattered index writes", chooseWhen: "Small tables or public tokens" },
+  { option: "UUIDv7 or similar", pros: "Generated anywhere and mostly ordered", cons: "Reveals creation time", chooseWhen: "Large tables with many writers" },
+  { option: "Sequence inside, random outside", pros: "Fast index and opaque public ID", cons: "Two columns and two indexes", chooseWhen: "IDs are exposed" }
+]} />
+
+## Pitfalls
+
+- Treating a UUIDv7 as a secret.
+- Storing a UUID as 36 characters of text instead of 16 bytes.
+- Assuming time order is exact across machines with different clocks.
+- Forgetting that other indexes may store the primary key too.
+- Using increasing keys as a shard key in a range-partitioned store, which creates a hot shard.
+- Changing key type on a large live table without a migration plan.
+
+## What would you choose and why?
+
+An events table receives thousands of inserts a second from many services, and the IDs appear in URLs. What would you use as the key, and what would you expose?
+
+## Quiz
+
+<Quiz id="sd-m04-key-order" tags={["databases", "indexes"]} questions={[
+  { type: "mcq", q: "Where does an increasing key land in a B-tree?", options: ["On the last page", "On a random page", "On the first page"], answer: 0, explain: "It is larger than everything before." },
+  { type: "mcq", q: "What do random keys cause?", options: ["Scattered writes and half-full pages", "Smaller indexes", "No splits"], answer: 0, explain: "Any page may be touched." },
+  { type: "mcq", q: "What does UUIDv7 begin with?", options: ["A timestamp", "A machine name", "A counter only"], answer: 0, explain: "So new values sort late." },
+  { type: "mcq", q: "What is a privacy cost of time-ordered IDs?", options: ["They show when a record was made", "They expose passwords", "They cannot be indexed"], answer: 0, explain: "The time is readable." }
+]} />

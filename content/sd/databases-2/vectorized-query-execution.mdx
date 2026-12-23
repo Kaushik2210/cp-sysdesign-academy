@@ -1,0 +1,130 @@
+---
+title: "Vectorized Query Execution"
+track: sd
+module: databases-2
+order: 13
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/databases-1/join-algorithms-and-query-planner"]
+tags: [query-execution, vectorization, columnar, analytics]
+type: lesson
+furtherReading:
+  - title: "Boncz, Zukowski and Nes: MonetDB/X100, Hyper-Pipelining Query Execution"
+    url: https://www.cidrdb.org/cidr2005/papers/P19.pdf
+---
+
+## Intuition
+
+A query plan is a chain of operators: scan, filter, add up. The classic design passes **one row at a time** up that chain. For a few rows that is fine. For a hundred million, the **cost of passing rows around** can exceed the work on them.
+
+## Batches of columns
+
+A **vectorized** engine passes a **batch** of about a thousand values from each column. One call to an operator processes the whole batch in a tight loop, which can use processor caches and SIMD instructions well.
+
+A batch that is **too small** keeps the overhead. A batch that is **too large** no longer fits in the processor cache. Another approach is to **compile** the query into one loop.
+
+<ConceptWalkthrough title="Rows or batches" nodes={[
+  {"id":"scan","label":"Scan","x":17,"y":50},
+  {"id":"filt","label":"Filter","x":50,"y":50},
+  {"id":"sum","label":"Sum","x":83,"y":50},
+]} edges={[
+  {"from":"scan","to":"filt"},
+  {"from":"filt","to":"sum"},
+]} frames={[
+  {"title":"One row per call","note":"Each row costs a trip through every operator.","active":["scan","filt","sum"],"values":{"scan":"1 row"}},
+  {"title":"Send a batch","note":"One call hands over a slice of each needed column.","active":["scan","filt"],"values":{"scan":"1024"}},
+  {"title":"Loop inside","note":"The work happens in a tight loop with little overhead.","active":["filt","sum"],"values":{"sum":"loop"}},
+]} />
+
+## Try it
+
+The same sum over **100,000** rows. Counting calls to the scan and filter operators: **200,000** one row at a time, **3,126** with batches of 64, **196** with batches of 1,024. All give the same answer.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+calls = 0
+
+def scan_rows(table):
+    global calls
+    for row in table:
+        calls += 1
+        yield row
+
+def filter_rows(rows, limit):
+    global calls
+    for row in rows:
+        calls += 1
+        if row[0] < limit:
+            yield row
+
+def sum_rows(rows):
+    return sum(price * qty for _, price, qty in rows)
+
+def scan_batches(columns, size):
+    global calls
+    for start in range(0, len(columns[0]), size):
+        calls += 1                                     # one call hands over a whole slice of each column
+        yield [c[start:start + size] for c in columns]
+
+def filter_batches(batches, limit):
+    global calls
+    for day, price, qty in batches:
+        calls += 1
+        keep = [i for i, d in enumerate(day) if d < limit]
+        yield [price[i] for i in keep], [qty[i] for i in keep]
+
+def sum_batches(batches):
+    return sum(sum(p * q for p, q in zip(price, qty)) for price, qty in batches)
+
+rng = random.Random(8)
+rows = [(rng.randrange(365), rng.randrange(1, 100), rng.randrange(1, 10)) for _ in range(100000)]
+columns = [list(c) for c in zip(*rows)]
+
+calls = 0
+want = sum_rows(filter_rows(scan_rows(rows), 180))
+row_calls = calls
+print("sum of price times quantity for the first 180 days of 100000 rows:")
+print("  one row at a time    %7d operator calls" % row_calls)
+for size in (1, 64, 1024, 100000):
+    calls = 0
+    got = sum_batches(filter_batches(scan_batches(columns, size), 180))
+    assert got == want
+    print("  batches of %-9d %7d operator calls" % (size, calls))
+    if size == 1024:
+        assert calls == 2 * 98 and row_calls > 500 * calls
+    if size == 1:
+        assert calls == row_calls
+print("same answer every time:", want)
+`} />
+
+This counts **operator calls**, not time, and Python cannot show SIMD or cache effects.
+
+## Trade-offs
+
+<TradeOffs caption="Execution styles" rows={[
+  { option: "Row at a time", pros: "Simple; stops early cheaply", cons: "High overhead per row", chooseWhen: "Point lookups and short queries" },
+  { option: "Vectorized batches", pros: "Low overhead and cache friendly", cons: "More complex operators", chooseWhen: "Scans and aggregates" },
+  { option: "Query compilation", pros: "Very tight loops", cons: "Compile time and harder debugging", chooseWhen: "Long repeated queries" }
+]} />
+
+## Pitfalls
+
+- Expecting big gains when a query waits mostly on disk or the network.
+- Assuming fewer calls means proportionally less time.
+- Using huge batches that fall out of cache.
+- Reading all columns when only a few are needed.
+- Forgetting that batching can do extra work before a LIMIT is satisfied.
+- Comparing engines with different data layouts and crediting only execution.
+
+## What would you choose and why?
+
+A service does mostly single-row lookups but runs a heavy report every hour. Would you want one engine style for both? What would you measure first?
+
+## Quiz
+
+<Quiz id="sd-m07-vectorized" tags={["databases", "performance"]} questions={[
+  { type: "mcq", q: "What overhead does batching reduce?", options: ["Calls between operators per row", "Disk size", "Network distance"], answer: 0, explain: "One call covers many values." },
+  { type: "mcq", q: "Why keep batches moderate?", options: ["So they fit in processor caches", "So they sort faster", "To save disk"], answer: 0, explain: "Very large ones spill out." },
+  { type: "mcq", q: "Which workload gains most?", options: ["Large scans and aggregates", "Single-row lookups", "Creating tables"], answer: 0, explain: "Overhead repeats per row there." },
+  { type: "mcq", q: "Which storage layout suits it well?", options: ["Columnar", "Linked lists", "One file per row"], answer: 0, explain: "Columns arrive as arrays." }
+]} />

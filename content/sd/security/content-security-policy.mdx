@@ -1,0 +1,121 @@
+---
+title: "Content Security Policy"
+track: sd
+module: security
+order: 9
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/security/web-and-api-attacks"]
+tags: [csp, xss, nonce, web-security, headers]
+type: lesson
+furtherReading:
+  - title: "MDN: Content Security Policy"
+    url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP
+---
+
+## Intuition
+
+If an attacker slips script into your page, the browser normally runs it. A **Content Security Policy** is a response header that tells the browser **which scripts are allowed**, so an injection that gets through still may not run. It is a **second** line of defence, not a replacement for escaping output.
+
+## Lists of hosts against nonces
+
+A policy can list **hosts**, such as your own site. That blocks inline script, but anything an attacker can place **on an allowed host**, such as an uploaded file, still runs. Adding **unsafe-inline** gives the inline protection away.
+
+A **nonce** is a random value created for **each response** and put on your real script tags. Injected tags do not know it. **strict-dynamic** lets trusted scripts load further scripts and makes host lists ignored.
+
+<ConceptWalkthrough title="Who gets to run" nodes={[
+  {"id":"srv","label":"Server","x":17,"y":50},
+  {"id":"br","label":"Browser","x":50,"y":50},
+  {"id":"js","label":"Script","x":83,"y":50},
+]} edges={[
+  {"from":"srv","to":"br"},
+  {"from":"js","to":"br"},
+]} frames={[
+  {"title":"Send a policy","note":"The response carries the header and a fresh nonce.","active":["srv","br"],"values":{"srv":"nonce"}},
+  {"title":"Check each script","note":"The browser compares every script with the policy.","active":["br","js"],"values":{"br":"match?"}},
+  {"title":"Block the rest","note":"An injected tag without the nonce does not run.","active":["js"],"values":{"js":"blocked"}},
+]} />
+
+## Try it
+
+A simplified check of the script rule against two real scripts and three injected ones. With no policy all **five** run. A host list still runs an injected **upload on our own site**. Adding unsafe-inline lets the injected inline script run. A nonce policy runs **only the two real scripts**, but if the nonce never changes, an attacker who learns it gets through.
+
+<CodeRunner language="python" timeoutMs={30000} code={`SITE = "https://shop.example"
+
+def allows(policy, script):
+    # a simplified check of the script-src directive; script is (kind, origin, nonce)
+    kind, origin, nonce = script
+    if policy is None:
+        return True
+    nonces = {s[7:-1] for s in policy if s.startswith("'nonce-")}
+    if nonce is not None and nonce in nonces:
+        return True
+    if "'strict-dynamic'" in policy:
+        return False                                  # host lists are ignored: only trusted scripts load
+    if kind == "inline":
+        return "'unsafe-inline'" in policy and not nonces
+    if "'self'" in policy and origin == SITE:
+        return True
+    return origin in policy
+
+page = {
+    "app bundle": ("src", SITE, "r4nd0m"),
+    "analytics tag": ("src", "https://stats.example", "r4nd0m"),
+    "injected inline script": ("inline", None, None),
+    "injected remote script": ("src", "https://evil.example", None),
+    "injected upload on our site": ("src", SITE, None),
+}
+policies = {
+    "no policy": None,
+    "self and a host": ["'self'", "https://stats.example"],
+    "with unsafe-inline": ["'self'", "https://stats.example", "'unsafe-inline'"],
+    "nonce": ["'nonce-r4nd0m'", "'strict-dynamic'"],
+}
+results = {}
+for name, policy in policies.items():
+    ran = [script for script, s in page.items() if allows(policy, s)]
+    results[name] = ran
+    print("%-19s runs: %s" % (name, ", ".join(ran)))
+assert len(results["no policy"]) == 5
+assert "injected inline script" not in results["self and a host"]
+assert "injected upload on our site" in results["self and a host"]
+assert "injected inline script" in results["with unsafe-inline"]
+assert results["nonce"] == ["app bundle", "analytics tag"]
+
+reused = ("inline", None, "r4nd0m")
+print("an attacker who learns a nonce that never changes:", "runs" if allows(policies["nonce"], reused) else "blocked")
+assert allows(policies["nonce"], reused)
+`} />
+
+The model covers only script loading, not the other directives or every matching rule.
+
+## Trade-offs
+
+<TradeOffs caption="Ways to write the policy" rows={[
+  { option: "Host allowlist", pros: "Easy to read", cons: "Weak if any allowed host can serve attacker content", chooseWhen: "Static sites with few scripts" },
+  { option: "Per-response nonce", pros: "Strong against injected tags", cons: "Needs server rendering per response", chooseWhen: "Dynamic pages" },
+  { option: "Script hashes", pros: "Works for fixed inline scripts", cons: "Must update when a script changes", chooseWhen: "Static builds" },
+  { option: "Report only", pros: "Finds breakage safely", cons: "Blocks nothing", chooseWhen: "While rolling out" }
+]} />
+
+## Pitfalls
+
+- Leaving unsafe-inline or unsafe-eval in the policy.
+- Reusing a nonce, or caching a page that contains one.
+- Copying the nonce onto script tags built from user input.
+- Treating the policy as a substitute for output encoding.
+- Ignoring the other directives, such as object-src and base-uri.
+- Turning on enforcement without first reading violation reports.
+
+## What would you choose and why?
+
+A static documentation site loads one analytics script and has one small inline script. Which policy would you write, and why would a nonce be awkward?
+
+## Quiz
+
+<Quiz id="sd-m15-csp" tags={["security", "web"]} questions={[
+  { type: "mcq", q: "What does a script policy control?", options: ["Which scripts the browser may run", "Which users may log in", "Which tables are read"], answer: 0, explain: "It is enforced by the browser." },
+  { type: "mcq", q: "Why is unsafe-inline risky?", options: ["Injected inline script runs", "It slows the page", "It breaks cookies"], answer: 0, explain: "That is the usual injection." },
+  { type: "mcq", q: "How often should a nonce change?", options: ["Every response", "Every year", "Never"], answer: 0, explain: "A fixed one can be copied." },
+  { type: "mcq", q: "Is a policy enough on its own against injection?", options: ["No, still escape output", "Yes", "Only with HTTPS"], answer: 0, explain: "It is defence in depth." }
+]} />
