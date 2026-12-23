@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("538");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("541");
   });
 });
 
@@ -2016,6 +2016,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/recursion-and-bitmasks/vertex-cover-kernel-and-branching/", [
       ["Force, then branch","Try both ends"],
+    ], true],
+    ["/sd/security/subresource-integrity/", [
+      ["Hash before running","Refuse a change"],
+    ], true],
+    ["/sd/security/timing-attacks-on-secret-comparison/", [
+      ["One character at a time","Move on"],
+    ], true],
+    ["/sd/observability/percentile-sketches-and-t-digests/", [
+      ["Merge, then ask","Read a percentile"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

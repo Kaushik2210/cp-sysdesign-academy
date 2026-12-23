@@ -1,0 +1,108 @@
+---
+title: "Subresource Integrity"
+track: sd
+module: security
+order: 10
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/security/software-supply-chain-security"]
+tags: [subresource-integrity, cdn, hashing, web-security, supply-chain]
+type: lesson
+furtherReading:
+  - title: "MDN: Subresource Integrity"
+    url: https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Subresource_Integrity
+---
+
+## Intuition
+
+Your page loads a script from someone else's server. If that server is broken into, the attacker's code runs **as your page**. **Subresource Integrity** lets you say: run this file **only if its bytes are exactly these**.
+
+## How it works
+
+You put a **hash** of the file in the script tag, in an integrity attribute such as sha384 followed by the digest. The browser downloads the file, hashes it, and **refuses to run it** on a mismatch. For a file from another origin, the server must also allow it through CORS.
+
+The cost is that a legitimate change breaks the page too, so it suits **versioned** files that never change.
+
+<ConceptWalkthrough title="Hash before running" nodes={[
+  {"id":"cdn","label":"CDN","x":17,"y":50},
+  {"id":"br","label":"Browser","x":50,"y":50},
+  {"id":"run","label":"Run?","x":83,"y":50},
+]} edges={[
+  {"from":"cdn","to":"br"},
+  {"from":"br","to":"run"},
+]} frames={[
+  {"title":"Download","note":"The browser fetches the file named in the tag.","active":["cdn","br"],"values":{"cdn":"file"}},
+  {"title":"Hash and compare","note":"It computes the digest and compares it with your value.","active":["br"],"values":{"br":"sha384"}},
+  {"title":"Refuse a change","note":"Any difference, even one byte, stops the script.","active":["br","run"],"values":{"run":"blocked"}},
+]} />
+
+## Try it
+
+A model of the check. The reviewed file runs. A file with a stealer appended, one with a single extra space and a **new release at the same URL** all run without integrity and are **blocked** with it. If the attacker can also edit **your page**, they change the hash too and it runs.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import base64
+import hashlib
+
+def integrity(data):
+    return "sha384-" + base64.b64encode(hashlib.sha384(data).digest()).decode()
+
+def browser_load(served, expected):
+    # a simplified model: the file runs only if its hash matches the tag
+    if expected is None:
+        return "runs"
+    return "runs" if integrity(served) == expected else "blocked"
+
+library = b"export function add(a, b) { return a + b }"
+tag = integrity(library)
+print("integrity value in your page:")
+print(" ", tag[:40] + "...")
+
+cases = {
+    "the reviewed file": library,
+    "a script with a stealer appended": library + b";send(document.cookie)",
+    "one extra space": library + b" ",
+    "a new release at the same URL": b"export function add(a, b) { return b + a }",
+}
+print("%-34s without integrity  with integrity" % "served by the CDN")
+results = {}
+for name, served in cases.items():
+    results[name] = (browser_load(served, None), browser_load(served, tag))
+    print("  %-32s %-18s %s" % ((name,) + results[name]))
+assert all(r[0] == "runs" for r in results.values())
+assert [r[1] for r in results.values()] == ["runs", "blocked", "blocked", "blocked"]
+
+page = tag
+attacker_controls_page = integrity(cases["a script with a stealer appended"])
+print("if the attacker can also edit your page:", browser_load(cases["a script with a stealer appended"], attacker_controls_page))
+assert browser_load(cases["a script with a stealer appended"], attacker_controls_page) == "runs"
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Serving third-party code" rows={[
+  { option: "Plain CDN link", pros: "Updates arrive by themselves", cons: "You trust the host completely", chooseWhen: "Rarely for executable code" },
+  { option: "CDN with integrity", pros: "Keeps CDN speed; detects changes", cons: "Must update the hash on upgrade", chooseWhen: "Versioned third-party files" },
+  { option: "Self-host", pros: "Full control of what is served", cons: "You ship updates and bandwidth", chooseWhen: "Code you depend on heavily" }
+]} />
+
+## Pitfalls
+
+- Pinning a URL that always serves the latest version, so the page breaks on each release.
+- Hashing a file you never reviewed, which only freezes whatever was there.
+- Forgetting the crossorigin attribute for another origin.
+- Assuming scripts loaded **by** that script are covered. They are not.
+- Using it as the only defence when your own page can be altered.
+- Removing the attribute to fix a failure without finding out why it failed.
+
+## What would you choose and why?
+
+Your checkout page loads a payment provider's script that the provider updates without notice. Can you use integrity here? What else would you do?
+
+## Quiz
+
+<Quiz id="sd-m15-sri" tags={["security", "web"]} questions={[
+  { type: "mcq", q: "What does the integrity value contain?", options: ["A hash of the expected file", "The file's size", "A password"], answer: 0, explain: "The browser recomputes it." },
+  { type: "mcq", q: "What happens on a mismatch?", options: ["The script does not run", "A warning only", "The page reloads"], answer: 0, explain: "It is blocked." },
+  { type: "mcq", q: "Which file suits it best?", options: ["A pinned version that never changes", "A file updated daily at one URL", "A dynamic response"], answer: 0, explain: "The hash must stay valid." },
+  { type: "mcq", q: "What can defeat it?", options: ["An attacker who edits your page", "A slower network", "A longer file name"], answer: 0, explain: "They replace the hash too." }
+]} />

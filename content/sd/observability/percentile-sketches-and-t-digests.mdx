@@ -1,0 +1,133 @@
+---
+title: "Percentile Sketches and t-digests"
+track: sd
+module: observability
+order: 11
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/observability/logs-metrics-and-traces"]
+tags: [percentiles, t-digest, sketches, metrics]
+type: lesson
+furtherReading:
+  - title: "Dunning and Ertl: Computing Extremely Accurate Quantiles Using t-Digests"
+    url: https://arxiv.org/abs/1902.04023
+---
+
+## Intuition
+
+You want the **99th percentile** latency across twenty servers. You cannot send every measurement, and **averaging the twenty p99s is wrong**: a percentile of a group is not built from percentiles of its parts.
+
+## A summary that can be merged
+
+A **t-digest** keeps the values as **clusters**, each a mean and a count. Clusters in the **middle** may be large, but clusters near the **tails** stay tiny, because that is where you need precision.
+
+Because a digest is just a list of clusters, two of them **merge** by pooling and compressing again. Each server builds one, and a collector combines them.
+
+<ConceptWalkthrough title="Merge, then ask" nodes={[
+  {"id":"a","label":"Server A","x":20,"y":24},
+  {"id":"b","label":"Server B","x":20,"y":76},
+  {"id":"m","label":"Merged","x":55,"y":50},
+  {"id":"q","label":"p99","x":85,"y":50},
+]} edges={[
+  {"from":"a","to":"m"},
+  {"from":"b","to":"m"},
+  {"from":"m","to":"q"},
+]} frames={[
+  {"title":"Summarise locally","note":"Each server keeps clusters, small at the tails.","active":["a","b"],"values":{"a":"digest","b":"digest"}},
+  {"title":"Pool the clusters","note":"The collector sorts them together and compresses.","active":["a","b","m"],"values":{"m":"merge"}},
+  {"title":"Read a percentile","note":"Walk the clusters until the wanted share is passed.","active":["m","q"],"values":{"q":"tail"}},
+]} />
+
+## Try it
+
+A simplified digest over 20 servers, one of them ten times slower, with 5,000 measurements each. The true p99 is **324 ms**, the merged digests say **322 ms**, and the average of the server p99s says **132 ms**, hiding the problem.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import bisect
+import random
+
+def compress(points, size=100):
+    # points are (mean, count); merge neighbours, keeping clusters small near both tails
+    points = sorted(points)
+    total = sum(c for _, c in points)
+    out, done = [], 0
+    mean, count = points[0]
+    for m, c in points[1:]:
+        q = (done + (count + c) / 2) / total
+        if count + c <= max(1, 4 * total * q * (1 - q) / size):
+            mean = (mean * count + m * c) / (count + c)
+            count += c
+        else:
+            out.append((mean, count))
+            done += count
+            mean, count = m, c
+    out.append((mean, count))
+    return out
+
+def quantile(digest, q):
+    total = sum(c for _, c in digest)
+    seen = 0
+    for mean, count in digest:
+        seen += count
+        if seen >= q * total:
+            return mean
+    return digest[-1][0]
+
+rng = random.Random(7)
+servers = []
+for s in range(20):
+    slow = s == 0                                       # one server is struggling
+    base = 200.0 if slow else 20.0
+    servers.append([rng.expovariate(1 / base) for _ in range(5000)])
+everything = sorted(x for s in servers for x in s)
+true_p99 = everything[int(0.99 * len(everything))]
+
+digests = [compress([(x, 1) for x in s]) for s in servers]
+merged = compress([p for d in digests for p in d])
+averaged = sum(sorted(s)[int(0.99 * len(s))] for s in servers) / len(servers)
+
+estimate = quantile(merged, 0.99)
+print("true p99 across 20 servers      %6.0f ms" % true_p99)
+print("merged digests                  %6.0f ms, from %d clusters" % (estimate, len(merged)))
+print("average of the 20 server p99s   %6.0f ms" % averaged)
+assert abs(estimate - true_p99) / true_p99 < 0.05
+assert abs(averaged - true_p99) / true_p99 > 0.2
+
+for q in (0.5, 0.99, 0.999):
+    got = quantile(merged, q)
+    rank = bisect.bisect_left(everything, got) / len(everything)
+    print("  asked q=%.3f, the estimate sits at q=%.4f" % (q, rank))
+    assert abs(rank - q) < (0.02 if q == 0.5 else 0.003)
+print("values kept: %d per server instead of 5000" % max(len(d) for d in digests))
+`} />
+
+This is a teaching version with a loose size limit. Production libraries are tighter and give stated behaviour at the extremes.
+
+## Trade-offs
+
+<TradeOffs caption="Ways to get percentiles" rows={[
+  { option: "Keep raw values", pros: "Exact", cons: "Large and costly to move", chooseWhen: "Small volumes" },
+  { option: "Fixed-bucket histogram", pros: "Simple; merges exactly by adding", cons: "Accuracy depends on chosen boundaries", chooseWhen: "Known latency ranges" },
+  { option: "t-digest", pros: "Accurate tails; no preset range", cons: "Approximate; merge results can vary slightly", chooseWhen: "Unknown or wide ranges" }
+]} />
+
+## Pitfalls
+
+- Averaging percentiles across servers or time windows.
+- Reporting p99.9 from a few hundred samples.
+- Assuming the error is stated in milliseconds. It is roughly in rank.
+- Mixing endpoints with very different latency in one digest.
+- Choosing histogram buckets that all miss the region of interest.
+- Measuring only requests that completed.
+
+## What would you choose and why?
+
+Your dashboard shows p99 per minute for 500 instances. What would each instance send, and how would you compute an hourly figure?
+
+## Quiz
+
+<Quiz id="sd-m16-tdigest" tags={["observability", "metrics"]} questions={[
+  { type: "mcq", q: "Why not average percentiles?", options: ["The result is not the percentile of the whole", "It is slow", "It needs sorting"], answer: 0, explain: "Percentiles do not combine that way." },
+  { type: "mcq", q: "Where are t-digest clusters smallest?", options: ["Near the tails", "In the middle", "Everywhere equal"], answer: 0, explain: "Tail precision matters most." },
+  { type: "mcq", q: "Why are digests useful across servers?", options: ["They can be merged", "They are exact", "They need no memory"], answer: 0, explain: "Pool clusters and compress." },
+  { type: "mcq", q: "What do fixed buckets depend on?", options: ["The chosen boundaries", "The server count", "The clock"], answer: 0, explain: "Detail between boundaries is lost." }
+]} />
