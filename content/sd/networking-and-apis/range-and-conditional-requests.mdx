@@ -1,0 +1,133 @@
+---
+title: "Range and Conditional Requests"
+track: sd
+module: networking-and-apis
+order: 14
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/networking-and-apis/client-server-and-http"]
+tags: [http, range-requests, etag, resumable-downloads, caching]
+type: lesson
+furtherReading:
+  - title: "RFC 9110: HTTP Semantics"
+    url: https://www.rfc-editor.org/rfc/rfc9110
+---
+
+## Intuition
+
+A 2 GB download fails at 90 percent. Starting again wastes almost two gigabytes. And a client that already holds a copy of a page should not have to download it again just to learn that **nothing changed**. HTTP has tools for both.
+
+## Range requests
+
+The client sends **Range: bytes=1000-** and the server answers **206 Partial Content** with only that part. The client appends it to what it has.
+
+## Validators
+
+The server labels each version with an **ETag**.
+
+- **If-None-Match:** send the body only if the version differs, otherwise **304 Not Modified** with no body.
+- **If-Range:** give me the rest **only if the file is still the version I started with**; otherwise send the whole new file with status 200.
+- **If-Match** on writes: apply my change only if nobody else changed it first, which is **optimistic concurrency**.
+
+Without If-Range, a resumed download can **splice two different versions** together.
+
+<ConceptWalkthrough title="Resume safely" nodes={[
+  {"id":"cli","label":"Client","x":18,"y":50},
+  {"id":"srv","label":"Server","x":82,"y":50},
+  {"id":"file","label":"File","x":82,"y":80},
+]} edges={[
+  {"from":"cli","to":"srv"},
+  {"from":"srv","to":"cli"},
+  {"from":"srv","to":"file"},
+]} frames={[
+  {"title":"The connection drops","note":"The client keeps the bytes it received and remembers the version tag.","active":["cli","srv"],"values":{"cli":"40%"}},
+  {"title":"Ask for the rest","note":"It sends a byte range together with If-Range and the tag.","active":["cli","srv","file"],"values":{"cli":"Range"}},
+  {"title":"Same file or start over","note":"Unchanged means 206 and the remainder. Changed means 200 and the whole new file.","active":["srv","cli"],"values":{"srv":"206/200"}},
+]} />
+
+## Try it
+
+A 1,000,000 byte file downloads 400,000 bytes per connection. If it does not change, resuming sends exactly 1,000,000 bytes. If it **changes** mid-download, resuming **without** If-Range finishes but the result is **corrupt**. **With** If-Range it is correct after 4 requests and 1,400,000 bytes. Revalidating an unchanged copy costs a **304** with no body.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import random
+
+class Server:
+    def __init__(self, data):
+        self.data = data
+    def etag(self):
+        return hashlib.sha256(self.data).hexdigest()[:16]
+    def get(self, start=0, if_range=None, if_none_match=None, limit=None):
+        tag = self.etag()
+        if if_none_match == tag:
+            return 304, tag, b"", 0                       # not modified: no body
+        partial = start > 0 and (if_range is None or if_range == tag)
+        offset = start if partial else 0
+        body = self.data[offset:]
+        if limit is not None:
+            body = body[:limit]                           # the connection drops after this much
+        return (206 if partial else 200), tag, body, offset
+
+def download(server, drop_after, change_between, use_if_range, rng):
+    have, tag, sent = b"", None, 0
+    for attempt in range(10):
+        status, new_tag, body, offset = server.get(len(have), tag if use_if_range else None, limit=drop_after)
+        sent += len(body)
+        have = have[:offset] + body                       # a 200 reply replaces what we had
+        tag = new_tag
+        if len(have) >= len(server.data):
+            return have, sent, attempt + 1
+        if attempt == 0 and change_between:
+            server.data = bytes(rng.randrange(256) for _ in range(len(server.data)))
+    raise AssertionError("did not finish")
+
+rng = random.Random(2)
+size = 1000000
+for change in (False, True):
+    for use_if_range in (False, True):
+        server = Server(bytes(rng.randrange(256) for _ in range(size)))
+        got, sent, tries = download(server, 400000, change, use_if_range, rng)
+        ok = got == server.data
+        print("file %-9s If-Range %-3s: %d requests, %7d bytes sent, result %s"
+              % ("changed," if change else "the same,", "yes" if use_if_range else "no", tries, sent, "correct" if ok else "CORRUPT"))
+        assert ok == (use_if_range or not change)
+
+server = Server(b"a" * size)
+_, tag, body, _ = server.get()
+status, _, again, _ = server.get(if_none_match=tag)
+print("revalidating an unchanged copy: status %d, %d bytes instead of %d" % (status, len(again), len(body)))
+assert status == 304 and not again
+`} />
+
+The demo models the rules in memory; it does not speak real HTTP.
+
+## Trade-offs
+
+<TradeOffs caption="Delivering large files" rows={[
+  { option: "Plain download", pros: "Simplest", cons: "Restarts from zero", chooseWhen: "Small files" },
+  { option: "Ranges with If-Range", pros: "Resumes safely; allows parallel parts", cons: "Server must support ranges and stable tags", chooseWhen: "Large downloads and media" },
+  { option: "Versioned immutable URLs", pros: "A file never changes under you; caches well", cons: "Clients must learn the new URL", chooseWhen: "Releases and static assets" },
+  { option: "Chunk manifest with hashes", pros: "Verify and fetch parts from anywhere", cons: "Extra metadata and client logic", chooseWhen: "Software updates and sync" }
+]} />
+
+## Pitfalls
+
+- Resuming without any version check.
+- ETags that differ between servers for the same file, so every check fails.
+- Ignoring a 200 reply to a range request and appending it to the partial file.
+- Compressing on the fly and then applying ranges to a different byte stream.
+- Not verifying a checksum at the end of an important download.
+- Forgetting that many small ranges cost many requests.
+
+## What would you choose and why?
+
+You ship a 3 GB game update through a content network and republish fixes under the same name. What could go wrong for a player who resumes, and what would you change about the URLs and headers?
+
+## Quiz
+
+<Quiz id="sd-m14-range-requests" tags={["http", "reliability"]} questions={[
+  { type: "mcq", q: "Which status means partial content?", options: ["206", "200", "304"], answer: 0, explain: "The body is only the requested range." },
+  { type: "mcq", q: "What does a 304 reply contain?", options: ["No body, since the copy is current", "The whole file", "An error page"], answer: 0, explain: "It saves the transfer." },
+  { type: "mcq", q: "What does If-Range protect against?", options: ["Joining parts of two different versions", "Slow networks", "Large files"], answer: 0, explain: "A changed file is sent whole." },
+  { type: "mcq", q: "Which header guards a write against lost updates?", options: ["If-Match", "Range", "Accept"], answer: 0, explain: "The write applies only to the expected version." }
+]} />

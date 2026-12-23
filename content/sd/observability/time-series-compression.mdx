@@ -1,0 +1,180 @@
+---
+title: "Compressing Time Series"
+track: sd
+module: observability
+order: 10
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/observability/logs-metrics-and-traces"]
+tags: [time-series, compression, delta-of-delta, metrics, gorilla]
+type: lesson
+furtherReading:
+  - title: "Pelkonen and others, Gorilla: a fast, scalable, in-memory time series database"
+    url: https://www.vldb.org/pvldb/vol8/p1816-teller.pdf
+---
+
+## Intuition
+
+A metrics system records millions of points. Stored plainly, each is a **64-bit time** and a **64-bit value**: 16 bytes. But neighbouring points are very alike, and that is what compression uses.
+
+## Timestamps: delta of delta
+
+Points arrive every 10 seconds, so the gap is almost always the same. Store the **change in the gap**. When it is zero, which is usual, write a **single bit**. Small changes take a few more bits.
+
+## Values: XOR with the previous
+
+Two similar floating point numbers share their sign, exponent and leading digits. **XOR** them and most bits are zero. Unchanged value: one bit. Otherwise store where the non-zero bits start, how many there are, and those bits.
+
+This is the scheme from the **Gorilla** paper. The encoding below is **simplified**: in particular it does not reuse the previous bit window, which the paper does.
+
+<ConceptWalkthrough title="Store only the change" nodes={[
+  {"id":"raw","label":"Points","x":18,"y":50},
+  {"id":"time","label":"Time","x":50,"y":24},
+  {"id":"val","label":"Value","x":50,"y":76},
+  {"id":"bits","label":"Bits","x":83,"y":50},
+]} edges={[
+  {"from":"raw","to":"time"},
+  {"from":"raw","to":"val"},
+  {"from":"time","to":"bits"},
+  {"from":"val","to":"bits"},
+]} frames={[
+  {"title":"Regular timestamps","note":"The gap between points rarely changes, so most timestamps cost one bit.","active":["raw","time","bits"],"values":{"time":"0"}},
+  {"title":"Similar values","note":"XOR with the previous value leaves only the bits that differ.","active":["raw","val","bits"],"values":{"val":"xor"}},
+  {"title":"Decode in order","note":"Each point is rebuilt from the one before, so a block is read from its start.","active":["bits"],"values":{"bits":"block"}},
+]} />
+
+## Try it
+
+On 5,000 points, a steady interval with a constant value takes **0.25 bytes** per point, small integer steps **0.94**, the same with jittery timestamps **1.69**, and **random decimals 8.19**. Every series decodes exactly. The gain depends on the data: noisy floating point values compress poorly.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+import struct
+
+def to_bits(value):
+    return struct.unpack(">Q", struct.pack(">d", value))[0]
+
+def encode(points):
+    out = []                                              # a list of 0 and 1 characters
+    def put(value, width):
+        out.append(format(value & ((1 << width) - 1), "0%db" % width))
+    prev_t, prev_delta, prev_v = points[0][0], 0, to_bits(points[0][1])
+    put(prev_t, 64)
+    put(prev_v, 64)
+    for t, v in points[1:]:
+        delta = t - prev_t
+        dod = delta - prev_delta                          # the change in the interval, usually zero
+        if dod == 0:
+            put(0, 1)
+        elif -63 <= dod <= 64:
+            put(2, 2)
+            put(dod + 63, 7)
+        elif -2047 <= dod <= 2048:
+            put(6, 3)
+            put(dod + 2047, 12)
+        else:
+            put(7, 3)
+            put(dod, 64)
+        bits = to_bits(v)
+        x = bits ^ prev_v                                 # similar floats share most of their bits
+        if x == 0:
+            put(0, 1)
+        else:
+            lead = min(64 - x.bit_length(), 31)
+            trail = (x & -x).bit_length() - 1
+            width = 64 - lead - trail
+            put(1, 1)
+            put(lead, 5)
+            put(width - 1, 6)
+            put(x >> trail, width)
+        prev_t, prev_delta, prev_v = t, delta, bits
+    return "".join(out)
+
+def decode(stream, count):
+    pos = 0
+    def take(width):
+        nonlocal pos
+        value = int(stream[pos:pos + width], 2)
+        pos += width
+        return value
+    t, v = take(64), take(64)
+    delta = 0
+    points = [(t, struct.unpack(">d", struct.pack(">Q", v))[0])]
+    for _ in range(count - 1):
+        if take(1):
+            if not take(1):
+                dod = take(7) - 63
+            elif not take(1):
+                dod = take(12) - 2047
+            else:
+                dod = take(64)
+                dod -= (1 << 64) if dod >> 63 else 0
+        else:
+            dod = 0
+        delta += dod
+        t += delta
+        if take(1):
+            lead = take(5)
+            width = take(6) + 1
+            v ^= take(width) << (64 - lead - width)
+        points.append((t, struct.unpack(">d", struct.pack(">Q", v))[0]))
+    assert pos == len(stream)
+    return points
+
+rng = random.Random(6)
+N = 5000
+def series(jitter, value):
+    t, v, out = 1700000000, 50.0, []
+    for i in range(N):
+        t += 10 + (rng.randint(-jitter, jitter) if jitter else 0)
+        v = value(v)
+        out.append((t, v))
+    return out
+
+cases = (
+    ("steady interval, constant value", 0, lambda v: 50.0),
+    ("steady interval, small integer steps", 0, lambda v: float(max(0, v + rng.choice((-1, 0, 0, 0, 1))))),
+    ("jittery interval, small integer steps", 2, lambda v: float(max(0, v + rng.choice((-1, 0, 0, 0, 1))))),
+    ("steady interval, random decimals", 0, lambda v: rng.random() * 100),
+)
+print("%d points per series; raw size is 16 bytes per point" % N)
+sizes = []
+for name, jitter, value in cases:
+    points = series(jitter, value)
+    stream = encode(points)
+    assert decode(stream, N) == points                   # lossless
+    per_point = len(stream) / 8 / N
+    sizes.append(per_point)
+    print("  %-38s %5.2f bytes per point" % (name, per_point))
+assert sizes[0] < 0.3 and sizes[1] < sizes[2] < sizes[3] and sizes[3] > 6
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Storing metrics" rows={[
+  { option: "Raw points", pros: "Random access and simple", cons: "16 bytes each", chooseWhen: "Tiny volumes" },
+  { option: "Delta and XOR blocks", pros: "Far smaller; fast to scan", cons: "A block must be decoded from the start", chooseWhen: "Recent high resolution data" },
+  { option: "Downsampling", pros: "Much less data for old periods", cons: "Detail is gone for good", chooseWhen: "Long retention" },
+  { option: "General compression on blocks", pros: "Easy to add", cons: "Slower and unaware of structure", chooseWhen: "Cold archives" }
+]} />
+
+## Pitfalls
+
+- Expecting good ratios for noisy floating point data.
+- Using very large blocks, which makes reading one recent point slow.
+- Storing counters as floats with many decimal places when integers would do.
+- Assuming points arrive in order; late data needs its own handling.
+- Downsampling by averaging only, which hides spikes. Keep the maximum too.
+- Ignoring the index: many short-lived series can cost more than the points.
+
+## What would you choose and why?
+
+A system takes a sample every second from 2 million series and keeps 30 days at full resolution. Estimate the storage with 16 bytes and with 1.5 bytes per point, and say what you would do with older data.
+
+## Quiz
+
+<Quiz id="sd-m10-time-series-compression" tags={["observability", "storage"]} questions={[
+  { type: "mcq", q: "Why do steady timestamps compress so well?", options: ["The change in the interval is zero", "Time is random", "They are strings"], answer: 0, explain: "A zero can be written as one bit." },
+  { type: "mcq", q: "What does XOR of similar floats give?", options: ["Mostly zero bits", "Mostly one bits", "The average"], answer: 0, explain: "Shared bits cancel." },
+  { type: "mcq", q: "Which data compresses worst?", options: ["Random decimals", "A constant", "A slowly rising integer"], answer: 0, explain: "Most bits change every time." },
+  { type: "mcq", q: "What is the cost of delta encoding?", options: ["Decoding must start from the beginning of a block", "Loss of accuracy", "No timestamps"], answer: 0, explain: "Each point depends on the previous one." }
+]} />
