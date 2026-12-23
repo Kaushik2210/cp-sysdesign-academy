@@ -1,0 +1,128 @@
+---
+title: "Zero-Copy Data Paths"
+track: sd
+module: networking-and-apis
+order: 15
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/networking-and-apis/client-server-and-http"]
+tags: [zero-copy, sendfile, buffers, performance, io]
+type: lesson
+furtherReading:
+  - title: "Linux manual: sendfile(2)"
+    url: https://man7.org/linux/man-pages/man2/sendfile.2.html
+---
+
+## Intuition
+
+Serving a file the obvious way means **read** it into your program and **write** it to the socket. The bytes move from disk to the kernel, up into your program, back down into the kernel and out to the network card. Your program often **never looks at them**.
+
+## Skip the round trip
+
+**sendfile** asks the kernel to move data from a file to a socket directly, without bringing it into user space. That saves copies and switches between user and kernel mode. How many copies remain depends on the hardware and kernel.
+
+The same idea applies **inside your program**: slicing a byte string usually **copies** it, while a **view** (memoryview in Python, slices in Go or Rust) points at the same memory.
+
+<ConceptWalkthrough title="Two paths to the network" nodes={[
+  {"id":"disk","label":"File","x":17,"y":50},
+  {"id":"kern","label":"Kernel","x":50,"y":24},
+  {"id":"app","label":"App","x":50,"y":76},
+  {"id":"net","label":"Socket","x":83,"y":50},
+]} edges={[
+  {"from":"disk","to":"kern"},
+  {"from":"kern","to":"app"},
+  {"from":"app","to":"kern"},
+  {"from":"kern","to":"net"},
+]} frames={[
+  {"title":"Read into the program","note":"The data is copied from the kernel up into a buffer you own.","active":["disk","kern","app"],"values":{"app":"copy"}},
+  {"title":"Write it back down","note":"The same bytes are copied into the kernel again for the socket.","active":["app","kern","net"],"values":{"app":"copy"}},
+  {"title":"Let the kernel do it","note":"With sendfile the program only says what to send, and the bytes stay below.","active":["disk","kern","net"],"values":{"app":"idle"}},
+]} />
+
+## Try it
+
+This demo measures the **in-program** version only; it cannot call sendfile. Handling a 1 MB buffer in 1 KB pieces, slicing the rest off the front copies **537,395,200** bytes, 512 times the data. Keeping an offset copies it once. **Memoryview** windows copy **nothing**. It also shows the catch: a view sees later changes to the buffer.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+
+SIZE, CHUNK = 1 << 20, 1024                    # a 1 MB receive buffer consumed 1 KB at a time
+data = bytes(range(256)) * (SIZE // 256)
+
+def consume_by_slicing(buf):
+    copied, digest = 0, hashlib.sha256()
+    while buf:
+        head, buf = buf[:CHUNK], buf[CHUNK:]   # both slices are new bytes objects
+        copied += len(head) + len(buf)
+        digest.update(head)
+    return copied, digest.hexdigest()
+
+def consume_by_offset(buf):
+    copied, digest = 0, hashlib.sha256()
+    for start in range(0, len(buf), CHUNK):
+        head = buf[start:start + CHUNK]        # copies only the piece being handled
+        copied += len(head)
+        digest.update(head)
+    return copied, digest.hexdigest()
+
+def consume_with_views(buf):
+    copied, digest = 0, hashlib.sha256()
+    view = memoryview(buf)
+    for start in range(0, len(buf), CHUNK):
+        head = view[start:start + CHUNK]       # a window onto the same memory
+        assert head.obj is buf
+        digest.update(head)
+    return copied, digest.hexdigest()
+
+want = hashlib.sha256(data).hexdigest()
+print("handling a 1 MB buffer in 1 KB pieces:")
+results = {}
+for name, fn in (("slice off the front", consume_by_slicing), ("keep an offset", consume_by_offset), ("memoryview windows", consume_with_views)):
+    copied, got = fn(data)
+    assert got == want                          # every approach sees the same bytes
+    results[name] = copied
+    print("  %-22s %11d bytes copied (%.1f times the data)" % (name, copied, copied / SIZE))
+assert results["memoryview windows"] == 0 and results["keep an offset"] == SIZE and results["slice off the front"] > 500 * SIZE
+
+shared = bytearray(b"header:hello")
+window = memoryview(shared)[7:]
+shared[7:12] = b"HELLO"                         # a view shares memory, so it sees later writes
+print("view after the buffer was reused:", bytes(window))
+assert bytes(window) == b"HELLO"
+try:
+    shared.extend(b"!")
+except BufferError:
+    print("resizing a buffer with a live view is refused")
+else:
+    raise AssertionError("expected BufferError")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Moving bytes" rows={[
+  { option: "Read then write", pros: "Simple; you can inspect and change data", cons: "Extra copies and mode switches", chooseWhen: "Data must be transformed" },
+  { option: "sendfile and relatives", pros: "Cheap for large static content", cons: "You cannot alter the bytes on the way", chooseWhen: "Files and log segments" },
+  { option: "Views into a buffer", pros: "No copying while parsing", cons: "Lifetime and mutation hazards", chooseWhen: "Protocol parsing" },
+  { option: "Copy on purpose", pros: "Safe and independent", cons: "Costs memory and time", chooseWhen: "Data outlives the buffer" }
+]} />
+
+## Pitfalls
+
+- Consuming a stream by repeatedly slicing off the front, which is quadratic.
+- Keeping a view after its buffer is reused for the next message.
+- Holding a tiny view that keeps a huge buffer alive.
+- Expecting sendfile to help when data is compressed or encrypted in user space.
+- Ignoring partial transfers, which must be retried from where they stopped.
+- Optimising copies when the time is really spent waiting for the network.
+
+## What would you choose and why?
+
+A server streams large video files, and a proxy rewrites one header in each request before forwarding it. Which of these would use a zero-copy path, and which would copy?
+
+## Quiz
+
+<Quiz id="sd-m15-zero-copy" tags={["performance", "networking"]} questions={[
+  { type: "mcq", q: "What does sendfile avoid?", options: ["Bringing the data into user space", "Using the network", "Reading the disk"], answer: 0, explain: "The kernel moves it directly." },
+  { type: "mcq", q: "Why is repeatedly slicing off the front slow?", options: ["The remainder is copied every time", "Hashing is slow", "Memory is encrypted"], answer: 0, explain: "The total grows with the square of the size." },
+  { type: "mcq", q: "What is a risk of a view?", options: ["The underlying buffer can change", "It doubles memory", "It loses bytes"], answer: 0, explain: "The memory is shared." },
+  { type: "mcq", q: "When can sendfile not be used as is?", options: ["When the program must modify the bytes", "When the file is large", "When there are many clients"], answer: 0, explain: "The program never sees them." }
+]} />

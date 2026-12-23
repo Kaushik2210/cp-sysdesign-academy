@@ -1,0 +1,115 @@
+---
+title: "False Sharing"
+track: sd
+module: scalability
+order: 14
+difficulty: hard
+estMinutes: 25
+prerequisites: ["sd/scalability/scaling-stateless-autoscaling"]
+tags: [false-sharing, cache-lines, cache-coherence, concurrency, performance]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: False sharing"
+    url: https://en.wikipedia.org/wiki/False_sharing
+---
+
+## Intuition
+
+You give each thread **its own counter**, so there is no lock and nothing shared. Yet adding cores does not help, and may make it slower. The counters are **neighbours in memory**.
+
+## Cache lines move as a unit
+
+A processor caches memory in **lines**, commonly **64 bytes**. To write to a line, a core needs it **exclusively**, so every other copy is thrown away. If two counters sit in the same line, each write by one core takes the line from the other, though **neither reads the other's data**.
+
+The fixes: **pad** or align per-thread data onto separate lines, or **count locally** and publish occasionally.
+
+<ConceptWalkthrough title="A line bouncing between cores" nodes={[
+  {"id":"c1","label":"Core 1","x":17,"y":50},
+  {"id":"line","label":"Line","x":50,"y":50},
+  {"id":"c2","label":"Core 2","x":83,"y":50},
+]} edges={[
+  {"from":"c1","to":"line"},
+  {"from":"line","to":"c2"},
+]} frames={[
+  {"title":"Core 1 writes","note":"It takes the whole line and the other copy becomes invalid.","active":["c1","line"],"values":{"line":"mine"}},
+  {"title":"Core 2 writes","note":"Its counter is different but lives in the same line, so the line moves.","active":["c2","line"],"values":{"line":"moved"}},
+  {"title":"Separate the counters","note":"On different lines each core keeps its own and nothing moves.","active":["c1","c2"],"values":{"line":"two"}},
+]} />
+
+## Try it
+
+This is a **simplified model** that counts line transfers; it does not measure hardware. With 100,000 increments taken in turn, packed counters cause **100,000** transfers. Padded counters cause **2, 4 and 8** for 2, 4 and 8 cores. Packed but published every 1,000 increments causes about **100**. In random order on 8 cores, packed still costs **87,478**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+LINE = 64                                      # bytes in a cache line
+
+def simulate(cores, writes, spacing, publish_every=1, order="round"):
+    rng = random.Random(1)
+    owner = {}                                 # cache line -> core that holds it exclusively
+    total, local = [0] * cores, [0] * cores
+    transfers = 0
+    def publish(core):
+        nonlocal transfers
+        line = core * spacing // LINE
+        if owner.get(line) != core:            # someone else held it: fetch it and invalidate them
+            transfers += 1
+            owner[line] = core
+        total[core] += local[core]
+        local[core] = 0
+    for step in range(writes):
+        core = step % cores if order == "round" else rng.randrange(cores)
+        local[core] += 1
+        if local[core] == publish_every:
+            publish(core)
+    for core in range(cores):
+        if local[core]:
+            publish(core)
+    assert sum(total) == writes                # no update is lost in any layout
+    return transfers
+
+WRITES = 100000
+print("%d increments, each core only ever touching its own counter" % WRITES)
+for cores in (2, 4, 8):
+    packed = simulate(cores, WRITES, spacing=8)
+    padded = simulate(cores, WRITES, spacing=LINE)
+    batched = simulate(cores, WRITES, spacing=8, publish_every=1000)
+    print("  %d cores: line transfers packed %6d, padded %2d, packed but batched %3d" % (cores, packed, padded, batched))
+    assert packed == WRITES and padded == cores and batched <= WRITES // 1000 + cores
+mixed = simulate(8, WRITES, spacing=8, order="random")
+print("  8 cores in random order, packed: %d transfers" % mixed)
+assert 0.8 * WRITES < mixed < 0.95 * WRITES
+`} />
+
+Real slowdowns depend on the processor, on how often writes truly overlap and on the compiler. Measure before changing layouts.
+
+## Trade-offs
+
+<TradeOffs caption="Per-thread counters" rows={[
+  { option: "Packed array", pros: "Smallest memory", cons: "Cores fight over lines", chooseWhen: "Rarely written data" },
+  { option: "Padding or alignment", pros: "No false sharing", cons: "More memory and poorer density", chooseWhen: "Hot per-thread fields" },
+  { option: "Local then publish", pros: "Very few shared writes", cons: "Totals lag behind", chooseWhen: "Statistics and metrics" },
+  { option: "One shared atomic", pros: "Always exact and current", cons: "True contention on every write", chooseWhen: "Low write rates" }
+]} />
+
+## Pitfalls
+
+- Assuming separate variables mean no sharing.
+- Padding everything, which wastes cache and can slow reads.
+- Assuming every processor uses 64 byte lines.
+- Letting the memory allocator place hot objects of different threads together.
+- Benchmarking with one thread, where the problem cannot appear.
+- Confusing it with true sharing, which padding cannot fix.
+
+## What would you choose and why?
+
+A request counter is incremented by 32 threads millions of times a second and read once a second. Which design would you use, and what accuracy are you giving up?
+
+## Quiz
+
+<Quiz id="sd-m14-false-sharing" tags={["performance", "concurrency"]} questions={[
+  { type: "mcq", q: "What causes false sharing?", options: ["Independent data sharing one cache line", "Two threads taking one lock", "Running out of memory"], answer: 0, explain: "Ownership is per line." },
+  { type: "mcq", q: "Which fix separates the data?", options: ["Padding to a line boundary", "Adding more threads", "Using recursion"], answer: 0, explain: "Each counter gets its own line." },
+  { type: "mcq", q: "Why does batching help?", options: ["Shared memory is written far less often", "It enlarges the line", "It removes cores"], answer: 0, explain: "Most updates stay local." },
+  { type: "mcq", q: "What is true sharing?", options: ["Threads really use the same variable", "Threads use different lines", "Threads never write"], answer: 0, explain: "Padding does not help there." }
+]} />

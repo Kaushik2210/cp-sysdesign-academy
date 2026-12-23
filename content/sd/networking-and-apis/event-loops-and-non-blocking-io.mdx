@@ -1,0 +1,137 @@
+---
+title: "Event Loops and Non-Blocking I/O"
+track: sd
+module: networking-and-apis
+order: 16
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/networking-and-apis/client-server-and-http"]
+tags: [event-loop, non-blocking-io, concurrency, epoll, latency]
+type: lesson
+furtherReading:
+  - title: "Linux manual: epoll(7)"
+    url: https://man7.org/linux/man-pages/man7/epoll.7.html
+---
+
+## Intuition
+
+A web server spends most of its time **waiting**: for the client, the database, another service. Giving every connection its own thread means thousands of threads mostly asleep, each with its own stack.
+
+## One thread, many waits
+
+An **event loop** asks the operating system which connections are **ready**, using facilities such as **epoll**, runs a little code for each, and goes back to asking. A waiting connection costs only a small amount of state. This is the model behind Node.js, nginx and Python asyncio.
+
+The rule that comes with it: **never block the loop**. One long calculation or blocking call stops **everyone**, because there is only one thread. Send such work to a **worker pool** or process.
+
+<ConceptWalkthrough title="One loop, many connections" nodes={[
+  {"id":"conn","label":"Waits","x":17,"y":50},
+  {"id":"loop","label":"Loop","x":50,"y":50},
+  {"id":"pool","label":"Workers","x":83,"y":50},
+]} edges={[
+  {"from":"conn","to":"loop"},
+  {"from":"loop","to":"conn"},
+  {"from":"loop","to":"pool"},
+]} frames={[
+  {"title":"Ask what is ready","note":"Many connections are waiting and cost almost nothing while they do.","active":["conn","loop"],"values":{"conn":"1000s"}},
+  {"title":"Run briefly, then yield","note":"Each ready handler does a little work and returns control.","active":["loop","conn"],"values":{"loop":"short"}},
+  {"title":"Push heavy work aside","note":"Long calculations go to workers so the loop keeps turning.","active":["loop","pool"],"values":{"pool":"CPU"}},
+]} />
+
+## Try it
+
+This is a simulation with **virtual time**, not a real server. **1,000** connections each waiting 100 ms all finish after **300 ms** on one thread. Put one **500 ms calculation on the loop** and the 99th percentile of other requests becomes **800 ms**; send it to a worker and it stays at **300 ms**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import heapq
+
+def run(handlers, workers=0):
+    # one thread, virtual time in milliseconds; a handler yields what it does next
+    clock, seq, ready, done = 0, 0, [], {}
+    worker_free = [0] * workers
+    for i, h in enumerate(handlers):
+        heapq.heappush(ready, (0, seq, i, h))
+        seq += 1
+    while ready:
+        when, _, i, h = heapq.heappop(ready)
+        clock = max(clock, when)
+        try:
+            kind, ms = next(h)
+        except StopIteration:
+            done[i] = clock
+            continue
+        if kind == "io":                        # waiting costs the loop nothing
+            resume = clock + ms
+        elif kind == "cpu":                     # computing occupies the only thread
+            clock += ms
+            resume = clock
+        else:                                   # "offload": a worker computes, the loop carries on
+            w = worker_free.index(min(worker_free))
+            worker_free[w] = max(worker_free[w], clock) + ms
+            resume = worker_free[w]
+        heapq.heappush(ready, (resume, seq, i, h))
+        seq += 1
+    return done
+
+def normal():
+    yield "cpu", 0.1
+    yield "io", 100
+    yield "cpu", 0.1
+
+def heavy(kind):
+    yield kind, 500
+    yield "io", 1
+
+def p99(times):
+    times = sorted(times)
+    return times[len(times) * 99 // 100]
+
+N = 1000
+base = run([normal() for _ in range(N)])
+print("%d connections each waiting 100 ms: all finished after %.0f ms on one thread" % (N, max(base.values())))
+assert max(base.values()) < 320
+
+for name, kind, workers in (("one 500 ms calculation on the loop", "cpu", 0), ("the same work sent to a worker", "offload", 1)):
+    handlers = [heavy(kind)] + [normal() for _ in range(N)]
+    done = run(handlers, workers)
+    others = [t for i, t in done.items() if i > 0]
+    print("  %-36s other requests p99 %4.0f ms" % (name, p99(others)))
+    if kind == "cpu":
+        assert p99(others) > 600
+    else:
+        assert p99(others) < 320
+
+print("memory for 10,000 idle connections, assuming 1 MB per thread stack and 2 KB per task:")
+print("  one thread each %6d MB, one loop %3d MB" % (10000 * 1, 10000 * 2 // 1024))
+`} />
+
+The memory line is arithmetic on assumed sizes. A thread stack is usually **reserved** address space, so real resident memory is lower than the reservation.
+
+## Trade-offs
+
+<TradeOffs caption="Handling many connections" rows={[
+  { option: "Thread per connection", pros: "Simple blocking code", cons: "Memory and switching grow with connections", chooseWhen: "Modest concurrency" },
+  { option: "Event loop", pros: "Very many idle connections cheaply", cons: "Blocking calls stall everything", chooseWhen: "I/O bound servers" },
+  { option: "Loop plus worker pool", pros: "Handles occasional heavy work", cons: "Two models to reason about", chooseWhen: "Mixed workloads" },
+  { option: "Lightweight threads", pros: "Blocking style at large scale", cons: "Depends on runtime support", chooseWhen: "Go, or Java virtual threads" }
+]} />
+
+## Pitfalls
+
+- Calling a blocking library from a handler.
+- Parsing or compressing huge payloads on the loop.
+- Creating unlimited tasks with no backpressure.
+- Forgetting timeouts, so abandoned connections pile up.
+- Assuming one loop uses all CPU cores. Run one per core if needed.
+- Watching only averages, which hide loop stalls.
+
+## What would you choose and why?
+
+A service proxies requests to slow back ends but also resizes images on upload. How would you divide the work, and what would you measure to notice the loop stalling?
+
+## Quiz
+
+<Quiz id="sd-m16-event-loops" tags={["concurrency", "networking"]} questions={[
+  { type: "mcq", q: "What is an event loop good at?", options: ["Many connections that mostly wait", "Heavy number crunching", "Using every core automatically"], answer: 0, explain: "Waiting is cheap." },
+  { type: "mcq", q: "What happens when a handler blocks?", options: ["All other handlers wait", "Only that connection waits", "A new thread is created"], answer: 0, explain: "There is one thread." },
+  { type: "mcq", q: "Where should a long calculation go?", options: ["A worker pool", "The loop", "The socket"], answer: 0, explain: "The loop stays responsive." },
+  { type: "mcq", q: "Which facility reports ready connections on Linux?", options: ["epoll", "sendfile", "fsync"], answer: 0, explain: "It watches many file descriptors." }
+]} />

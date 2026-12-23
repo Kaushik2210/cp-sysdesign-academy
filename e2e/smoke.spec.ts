@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("514");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("517");
   });
 });
 
@@ -1944,6 +1944,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/heaps-and-ordered-sets/x-fast-and-y-fast-tries/", [
       ["Search by prefix length","Read the neighbour"],
+    ], true],
+    ["/sd/networking-and-apis/zero-copy-data-paths/", [
+      ["Two paths to the network","Let the kernel do it"],
+    ], true],
+    ["/sd/networking-and-apis/event-loops-and-non-blocking-io/", [
+      ["One loop, many connections","Push heavy work aside"],
+    ], true],
+    ["/sd/scalability/false-sharing/", [
+      ["A line bouncing between cores","Separate the counters"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
