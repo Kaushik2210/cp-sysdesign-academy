@@ -46,4 +46,4 @@ Format: date — decision — why.
 
 - 2026-12-09 — Keep fixed demonstrations in the existing walkthrough player. Pair an explanation of the invariant with a worked input or failure path. Verify new algorithm examples against independent small-input oracles and system design examples with explicit state-transition assertions. Treat CI runs cancelled by later topic pushes as pending verification until a newer run deploys.
 
-- 2026-12-22 — CI runs the reference solution and template checks as their own matrix jobs beside the build, because they took more than half of each run. Both still run on every push and pull request, and deploy needs the build job and both of them, so nothing ships without the same checks.
+- 2026-12-22 — CI runs the reference solution and template checks as their own matrix jobs beside the build, with the reference solutions split into four shards by problem, because they took more than half of each run. Both still run on every push and pull request, and deploy needs the build job and both of them, so nothing ships without the same checks.
