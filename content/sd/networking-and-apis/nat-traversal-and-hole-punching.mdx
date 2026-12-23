@@ -1,0 +1,122 @@
+---
+title: "NAT Traversal and Hole Punching"
+track: sd
+module: networking-and-apis
+order: 17
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/networking-and-apis/real-time-communication"]
+tags: [nat, hole-punching, ice, stun, turn, peer-to-peer]
+type: lesson
+furtherReading:
+  - title: "RFC 8445: Interactive Connectivity Establishment (ICE)"
+    url: https://www.rfc-editor.org/rfc/rfc8445
+---
+
+## Intuition
+
+Home routers let many devices share one public address using **network address translation**. Replies to your requests get back in, but an **unsolicited** packet from a stranger is **dropped**. Two such devices cannot simply call each other.
+
+## Punching a hole
+
+Each peer first contacts a **public server**, which sees their public address and port and **tells the other**. Then **both send to each other at once**. Each outgoing packet opens a mapping in its own router, so the other's packets are now expected.
+
+This works when the router uses the **same public port** for every destination. A **symmetric** NAT picks a **new port per destination**, so the address the server saw is useless, and traffic must go through a **relay**. ICE tries the options in order, using STUN to discover addresses and TURN to relay.
+
+<ConceptWalkthrough title="Meet, then punch" nodes={[
+  {"id":"srv","label":"Server","x":50,"y":24},
+  {"id":"a","label":"Alice","x":18,"y":70},
+  {"id":"b","label":"Bob","x":82,"y":70},
+]} edges={[
+  {"from":"a","to":"srv"},
+  {"from":"b","to":"srv"},
+  {"from":"a","to":"b"},
+]} frames={[
+  {"title":"Report in","note":"Both contact the server, which sees their public ports.","active":["a","srv","b"],"values":{"srv":"ports"}},
+  {"title":"Swap addresses","note":"The server tells each one how to reach the other.","active":["srv","a","b"],"values":{"a":"B port","b":"A port"}},
+  {"title":"Send both ways","note":"Each outgoing packet opens its own router to the reply.","active":["a","b"],"values":{"a":"direct","b":"direct"}},
+]} />
+
+## Try it
+
+A model of two routers that only accept packets from addresses they have sent to. Two **cone** NATs connect directly. **Any** pairing with a **symmetric** NAT fails in this model and needs a relay. A packet arriving before Bob has sent anything is **dropped**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`class Nat:
+    # kind "cone": one public port per inside socket. "symmetric": a new one per destination.
+    def __init__(self, ip, kind, filtering=True):
+        self.ip, self.kind, self.filtering = ip, kind, filtering
+        self.ports, self.open, self.next = {}, set(), 5000
+
+    def send(self, inside, to):
+        key = inside if self.kind == "cone" else (inside, to)
+        if key not in self.ports:
+            self.ports[key] = (self.ip, self.next)
+            self.next += 1
+        public = self.ports[key]
+        self.open.add((public, to))                  # replies from this destination are now expected
+        return public
+
+    def accepts(self, public, source):
+        if public not in self.ports.values():
+            return False
+        return (public, source) in self.open if self.filtering else True
+
+def punch(kind_a, kind_b):
+    a, b = Nat("1.1.1.1", kind_a), Nat("2.2.2.2", kind_b)
+    server = ("9.9.9.9", 80)
+    seen_a = a.send("alice", server)                  # each learns how it looks from outside
+    seen_b = b.send("bob", server)
+    from_a = a.send("alice", seen_b)                  # both send to what the server reported
+    from_b = b.send("bob", seen_a)
+    a_to_b = b.accepts(seen_b, from_a)
+    b_to_a = a.accepts(seen_a, from_b)
+    a_again = a.send("alice", seen_b)
+    a_to_b = a_to_b or b.accepts(seen_b, a_again)     # a retry after both holes are open
+    return a_to_b and b_to_a
+
+print("direct connection after hole punching:")
+results = {}
+for x in ("cone", "symmetric"):
+    for y in ("cone", "symmetric"):
+        results[x, y] = punch(x, y)
+        print("  %-9s <-> %-9s  %s" % (x, y, "works" if results[x, y] else "fails, use a relay"))
+assert results["cone", "cone"]
+assert not results["cone", "symmetric"] and not results["symmetric", "symmetric"]
+
+a, b = Nat("1.1.1.1", "cone"), Nat("2.2.2.2", "cone")
+public_b = b.send("bob", ("9.9.9.9", 80))
+print("unsolicited packet to Bob before Bob sends to Alice:", b.accepts(public_b, ("1.1.1.1", 5000)))
+assert not b.accepts(public_b, ("1.1.1.1", 5000))
+`} />
+
+Real routers vary more than these two kinds, and some mixed pairs can connect when filtering is looser.
+
+## Trade-offs
+
+<TradeOffs caption="Connecting two peers" rows={[
+  { option: "Direct after hole punching", pros: "Low delay and cheap", cons: "Not always possible", chooseWhen: "Try first" },
+  { option: "Relay", pros: "Works almost everywhere", cons: "Bandwidth cost and extra delay", chooseWhen: "Fallback" },
+  { option: "Everything through your server", pros: "Simple; can record and mix", cons: "You pay for all traffic", chooseWhen: "Large group calls" }
+]} />
+
+## Pitfalls
+
+- Having no relay, so some users never connect.
+- Testing only on one office or home network.
+- Letting idle mappings expire without keep-alive packets.
+- Treating NAT as a security boundary.
+- Forgetting to authenticate peers who connect directly.
+- Revealing users' addresses to each other when that matters.
+
+## What would you choose and why?
+
+A video calling app has mostly two-person calls and a few of fifty. What would you use for each, and how would you estimate the relay bill?
+
+## Quiz
+
+<Quiz id="sd-m02-nat" tags={["networking"]} questions={[
+  { type: "mcq", q: "Why can an unknown sender not reach a device behind NAT?", options: ["No mapping expects it", "The device is off", "DNS blocks it"], answer: 0, explain: "Inbound packets need prior outbound traffic." },
+  { type: "mcq", q: "What is the server used for in hole punching?", options: ["Telling peers each other's public address", "Carrying all data", "Encrypting"], answer: 0, explain: "It is only a meeting point." },
+  { type: "mcq", q: "Why does symmetric NAT defeat it?", options: ["The port differs per destination", "It blocks all output", "It has no address"], answer: 0, explain: "The reported port is not the one used." },
+  { type: "mcq", q: "What is the fallback?", options: ["A relay", "A larger packet", "Retrying forever"], answer: 0, explain: "TURN carries the traffic." }
+]} />

@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("544");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("547");
   });
 });
 
@@ -2034,6 +2034,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/heaps-and-ordered-sets/the-skyline-problem/", [
       ["Sweep and keep the tallest","Record a change"],
+    ], true],
+    ["/sd/security/secret-sharing/", [
+      ["Points on a curve","Any three rebuild"],
+    ], true],
+    ["/sd/security/differential-privacy/", [
+      ["Add noise, spend budget","Publish and record"],
+    ], true],
+    ["/sd/networking-and-apis/nat-traversal-and-hole-punching/", [
+      ["Meet, then punch","Send both ways"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

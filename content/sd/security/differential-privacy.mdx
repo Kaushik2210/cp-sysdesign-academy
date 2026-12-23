@@ -1,0 +1,110 @@
+---
+title: "Differential Privacy"
+track: sd
+module: security
+order: 13
+difficulty: hard
+estMinutes: 30
+prerequisites: ["sd/security/tokenization-and-pii"]
+tags: [differential-privacy, laplace, privacy, analytics]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Differential privacy"
+    url: https://en.wikipedia.org/wiki/Differential_privacy
+---
+
+## Intuition
+
+Publishing exact counts can expose a person: compare the count **with** and **without** them. **Differential privacy** adds random noise so that the result looks **almost the same** whether or not any one person is in the data.
+
+## The guarantee
+
+With privacy parameter **epsilon**, any output is at most **e to the epsilon** times more likely with one person added. **Small** epsilon means **more privacy** and more noise.
+
+For a count, one person changes the answer by at most 1, so adding **Laplace noise** with scale 1 over epsilon is enough. Sums need scale according to the largest effect one person can have.
+
+Every answer **spends** some of a **privacy budget**. Ask the same question many times and the noise averages out.
+
+<ConceptWalkthrough title="Add noise, spend budget" nodes={[
+  {"id":"data","label":"Data","x":17,"y":50},
+  {"id":"noise","label":"Noise","x":50,"y":50},
+  {"id":"out","label":"Answer","x":83,"y":50},
+]} edges={[
+  {"from":"data","to":"noise"},
+  {"from":"noise","to":"out"},
+]} frames={[
+  {"title":"Count the truth","note":"One person can change this count by at most one.","active":["data"],"values":{"data":"1000"}},
+  {"title":"Add random noise","note":"The amount of noise depends on epsilon.","active":["data","noise"],"values":{"noise":"1/eps"}},
+  {"title":"Publish and record","note":"The answer is released and budget is used up.","active":["noise","out"],"values":{"out":"1001"}},
+]} />
+
+## Try it
+
+On a true count of 1,000, the typical error is about **10** at epsilon 0.1, **1** at 1 and **0.1** at 10. The likelihood ratio between 1,000 and 1,001 people never exceeds **e**. After **10,000** repeated answers the average is **1000.005**: the secret is back.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+import random
+
+def laplace(rng, scale):
+    u = rng.random() - 0.5
+    return -scale * math.copysign(math.log(1 - 2 * abs(u)), u)
+
+rng = random.Random(9)
+TRUE = 1000                                        # people in the data with some property
+
+print("epsilon   typical error   one answer")
+errors = {}
+for epsilon in (0.1, 1.0, 10.0):
+    noisy = [TRUE + laplace(rng, 1 / epsilon) for _ in range(20000)]
+    errors[epsilon] = sum(abs(v - TRUE) for v in noisy) / len(noisy)
+    print("  %5.1f    %8.2f        %8.1f" % (epsilon, errors[epsilon], noisy[0]))
+    assert abs(errors[epsilon] - 1 / epsilon) < 0.05 / epsilon
+
+# the guarantee: an output is at most e^epsilon times likelier with one person added
+epsilon = 1.0
+def density(answer, truth):
+    return math.exp(-abs(answer - truth) * epsilon) * epsilon / 2
+worst = max(density(a / 10, 1001) / density(a / 10, 1000) for a in range(9900, 10110))
+print("largest likelihood ratio between 1000 and 1001 people: %.4f, e^1 = %.4f" % (worst, math.e))
+assert worst <= math.e * 1.000001
+
+# asking the same question again and again averages the noise away
+for queries in (1, 100, 10000):
+    answers = [TRUE + laplace(rng, 1.0) for _ in range(queries)]
+    mean = sum(answers) / queries
+    print("  %5d answers at epsilon 1: average %.3f, privacy spent %d" % (queries, mean, queries))
+assert abs(mean - TRUE) < 0.1
+`} />
+
+This is a teaching model. Real systems must also handle floating-point leaks and limit each person's total contribution.
+
+## Trade-offs
+
+<TradeOffs caption="Sharing statistics" rows={[
+  { option: "Exact aggregates", pros: "Accurate", cons: "Differences can single people out", chooseWhen: "No sensitive data" },
+  { option: "Minimum group sizes", pros: "Easy", cons: "Overlapping queries defeat it", chooseWhen: "As a light first guard" },
+  { option: "Central differential privacy", pros: "Good accuracy with a stated guarantee", cons: "Trusts the collector", chooseWhen: "You hold the raw data" },
+  { option: "Local differential privacy", pros: "Collector never sees true values", cons: "Needs very large populations", chooseWhen: "Telemetry from many users" }
+]} />
+
+## Pitfalls
+
+- Quoting a method without saying its epsilon.
+- Allowing unlimited queries.
+- Assuming removing names makes data anonymous.
+- Forgetting that one user may contribute many rows.
+- Expecting useful answers about tiny groups.
+- Releasing the noisy and the exact figure through different paths.
+
+## What would you choose and why?
+
+Analysts want daily counts of a sensitive event by region, some with only a few users. What would you publish, and how would you track the budget over a year?
+
+## Quiz
+
+<Quiz id="sd-m15-differential-privacy" tags={["security", "privacy"]} questions={[
+  { type: "mcq", q: "What does a smaller epsilon give?", options: ["More privacy and more noise", "Less privacy", "No noise"], answer: 0, explain: "Outputs are harder to tell apart." },
+  { type: "mcq", q: "What noise scale suits a count?", options: ["1 over epsilon", "epsilon", "The count itself"], answer: 0, explain: "One person changes it by 1." },
+  { type: "mcq", q: "What happens with repeated queries?", options: ["Noise averages out", "Noise grows forever", "Nothing"], answer: 0, explain: "So a budget is needed." },
+  { type: "mcq", q: "Is removing names enough?", options: ["No", "Yes", "Only for numbers"], answer: 0, explain: "Other fields can identify people." }
+]} />
