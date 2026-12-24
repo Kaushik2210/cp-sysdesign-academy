@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("559");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("562");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 288 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 291 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2079,6 +2079,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/distributed-theory/tombstones-and-deleted-data/", [
       ["A delete is also a write","Repair spreads it"],
+    ], true],
+    ["/cp/math-basics/egyptian-fractions/", [
+      ["Take the biggest piece","Collect the terms"],
+    ], true],
+    ["/cp/sorting-and-searching/pancake-sorting/", [
+      ["Two flips place one item","Send it down"],
+    ], true],
+    ["/cp/math-basics/bezier-curves-de-casteljau/", [
+      ["Mix until one point is left","Repeat to the end"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

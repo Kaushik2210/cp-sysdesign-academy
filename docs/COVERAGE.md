@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 559 lessons there are 858 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 562 lessons there are 861 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 600 trackable steps and 2 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 603 trackable steps and 2 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -35,10 +35,10 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | --- | --- | --- |
 | 1 How CP works | Complete (4 lessons) | 4 |
 | 2 Language setup, fast I/O | Complete (5, including interactive problems with a local judge) | 5 |
-| 3 Math basics | Complete (20, including the secretary problem, Bresenham lines, shift registers, Eulerian numbers, linearity of expectation, the Josephus problem, sampling, the pigeonhole principle, segmented sieving, compressed subarray GCDs, permutation ranking with Lehmer codes, Zeckendorf representation with Fibonacci coding, Pisano periods, and Wilson's theorem with factorials near the modulus) | 20 |
+| 3 Math basics | Complete (22, including Egyptian fractions, Bezier curves, the secretary problem, Bresenham lines, shift registers, Eulerian numbers, linearity of expectation, the Josephus problem, sampling, the pigeonhole principle, segmented sieving, compressed subarray GCDs, permutation ranking with Lehmer codes, Zeckendorf representation with Fibonacci coding, Pisano periods, and Wilson's theorem with factorials near the modulus) | 22 |
 | 4 Complexity analysis | Complete (7, including Karatsuba multiplication and Freivalds’ verification) | 7 |
 | 5 Arrays, strings, windows | Complete (5) | 5 |
-| 6 Sorting and binary search | Complete (14, including the Erdos-Szekeres theorem, ratio optimisation with Dinkelbach, parallel binary search, dominance counting, CDQ time splits, fractional cascading, pair-sum selection, quickselect, and median of medians) | 14 |
+| 6 Sorting and binary search | Complete (15, including pancake sorting, the Erdos-Szekeres theorem, ratio optimisation with Dinkelbach, parallel binary search, dominance counting, CDQ time splits, fractional cascading, pair-sum selection, quickselect, and median of medians) | 15 |
 | 7 Stacks and queues | Complete (6, including noncommutative queue aggregation) | 6 |
 | 8 Hashing | Complete (6, including majority voting, heavy hitters, and Zobrist state hashing) | 7 |
 | 9 Recursion and bitmasks | Complete (14, including sliding puzzle parity, the knight's tour, Hamming codes, vertex cover by kernel and branching, the method of Four Russians, Gray codes, exact cover with Algorithm X, permutation generation and iterative deepening A*) | 14 |
