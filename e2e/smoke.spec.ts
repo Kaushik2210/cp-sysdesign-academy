@@ -207,10 +207,12 @@ test("roadmap shows ten phases, tracks progress and syncs with lesson completion
   await expect(page.getByRole("table", { name: /Roadmap phases/ }).getByRole("row")).toHaveCount(11); // header + 10 phases
 
   const overall = page.getByRole("progressbar", { name: "Overall roadmap progress" });
-  const before = Number(await overall.getAttribute("aria-valuenow"));
+  // The panel around the bar also prints "done/total steps". Assert on that count: the bar shows whole percents, so a few
+  // ticks round to zero once the roadmap is long enough.
+  const panel = overall.locator("..");
+  await expect(panel).toContainText(/(^|\D)0\/\d+ steps/);
 
-  // Self-reported steps persist across reloads and move overall progress. The bar shows whole percents and the roadmap
-  // has over 200 steps, so tick three of them to move it by at least one percent.
+  // Self-reported steps persist across reloads and move overall progress.
   const first = page.locator("#foundations").getByRole("checkbox").first();
   await first.check();
   await page.locator("#foundations").getByRole("checkbox").nth(1).check();
@@ -219,7 +221,7 @@ test("roadmap shows ten phases, tracks progress and syncs with lesson completion
   await page.reload();
   await page.waitForLoadState("networkidle");
   await expect(page.locator("#foundations").getByRole("checkbox").first()).toBeChecked();
-  expect(Number(await overall.getAttribute("aria-valuenow"))).toBeGreaterThan(before);
+  await expect(panel).toContainText(/(^|\D)3\/\d+ steps/);
 
   // A lesson step is backed by real lesson completion.
   const lessonBox = page.locator("#foundations").getByRole("checkbox").nth(4); // first lesson in the phase
