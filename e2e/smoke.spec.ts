@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("568");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("571");
   });
 });
 
@@ -2108,6 +2108,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/recursion-and-bitmasks/game-of-life-bitmasks/", [
       ["Count all columns together","Apply the rule"],
+    ], true],
+    ["/sd/load-balancing/outlier-ejection/", [
+      ["Step aside, then return","Let it back"],
+    ], true],
+    ["/sd/security/replay-protection/", [
+      ["Valid is not the same as new","Check the nonce"],
+    ], true],
+    ["/sd/storage/group-commit/", [
+      ["One flush for many commits","Flush together"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

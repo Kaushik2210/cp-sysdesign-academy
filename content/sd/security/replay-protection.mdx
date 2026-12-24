@@ -1,0 +1,125 @@
+---
+title: "Replay Protection for Signed Requests"
+track: sd
+module: security
+order: 15
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/security/web-and-api-attacks"]
+tags: [security, hmac, replay, api]
+type: lesson
+furtherReading:
+  - title: "Stripe documentation: Webhook signatures and replay attacks"
+    url: https://docs.stripe.com/webhooks#verify-manually
+---
+
+## Intuition
+
+A **signature** shows that a request was made by someone holding the key and was **not changed**. It does not show that it is **new**. Anyone who captures a valid request can **send it again**, and it still verifies.
+
+## Freshness
+
+Sign a **timestamp** too, and reject requests outside a short **window**. Inside the window a copy would still pass, so also sign a unique **nonce** and remember the ones seen.
+
+Because old requests are rejected by time anyway, the server only needs to remember nonces **for the length of the window**.
+
+<ConceptWalkthrough title="Valid is not the same as new" nodes={[
+  {"id":"req","label":"Request","x":17,"y":50},
+  {"id":"age","label":"Age","x":50,"y":50},
+  {"id":"seen","label":"Nonce","x":83,"y":50},
+]} edges={[
+  {"from":"req","to":"age"},
+  {"from":"age","to":"seen"},
+]} frames={[
+  {"title":"Check the signature","note":"Changed requests fail here.","active":["req"],"values":{"req":"signed"}},
+  {"title":"Check the time","note":"Old copies are turned away.","active":["req","age"],"values":{"age":"60 s"}},
+  {"title":"Check the nonce","note":"A second copy inside the window is caught.","active":["age","seen"],"values":{"seen":"once"}},
+]} />
+
+## Try it
+
+With only a signature the same payment is accepted **three** times. A 60 second window stops the late replay but not the early one. Adding a nonce stops both, and after 10,000 requests only **61** nonces are held.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import hmac
+
+KEY = b"demo-key-not-a-real-secret"
+
+def sign(method, path, body, ts, nonce):
+    message = "|".join((method, path, hashlib.sha256(body).hexdigest(), str(ts), nonce)).encode()
+    return hmac.new(KEY, message, hashlib.sha256).hexdigest()
+
+class Server:
+    def __init__(self, window=None, nonces=False):
+        self.window, self.check_nonce, self.seen = window, nonces, {}
+        self.paid = 0
+
+    def handle(self, request, now):
+        method, path, body, ts, nonce, tag = request
+        if not hmac.compare_digest(tag, sign(method, path, body, ts, nonce)):
+            return "bad signature"
+        if self.window is not None and abs(now - ts) > self.window:
+            return "stale"
+        if self.check_nonce:
+            for n, expires in list(self.seen.items()):
+                if expires < now:
+                    del self.seen[n]                        # older than the window: cannot be replayed anyway
+            if nonce in self.seen:
+                return "replay"
+            self.seen[nonce] = ts + self.window
+        self.paid += 1
+        return "paid"
+
+def request(ts, nonce, body=b'{"amount": 10}'):
+    return ("POST", "/pay", body, ts, nonce, sign("POST", "/pay", body, ts, nonce))
+
+original = request(1000, "n-1")
+for name, server in (("signature only", Server()),
+                     ("plus 60 s window", Server(window=60)),
+                     ("window and nonce", Server(window=60, nonces=True))):
+    results = [server.handle(original, now) for now in (1000, 1030, 5000)]
+    print("%-18s original, replay after 30 s, replay after 4000 s: %s" % (name, ", ".join(results)))
+
+s = Server(window=60, nonces=True)
+assert [s.handle(original, t) for t in (1000, 1030, 5000)] == ["paid", "replay", "stale"]
+changed = ("POST", "/pay", b'{"amount": 9999}', 1000, "n-1", original[5])
+print("changed amount with the old signature:", s.handle(changed, 1001))
+assert s.handle(changed, 1001) == "bad signature"
+
+for i in range(10000):
+    s.handle(request(2000 + i, "m-%d" % i), 2000 + i)
+print("nonces remembered after 10000 requests over 10000 s:", len(s.seen))
+assert len(s.seen) <= 61
+`} />
+
+The key here is a demo value. Real keys come from a secret store.
+
+## Trade-offs
+
+<TradeOffs caption="Stopping repeats" rows={[
+  { option: "Timestamp only", pros: "No state", cons: "Replays inside the window work", chooseWhen: "Harmless to repeat" },
+  { option: "Timestamp and nonce", pros: "Blocks repeats", cons: "Shared state across servers", chooseWhen: "State-changing calls" },
+  { option: "Idempotency key", pros: "Also helps honest retries", cons: "Stores results", chooseWhen: "Payments and orders" }
+]} />
+
+## Pitfalls
+
+- Signing the body but not the path or method.
+- Leaving the timestamp outside the signature.
+- Keeping nonces in one server's memory behind a balancer.
+- A very wide window because clocks were never synchronised.
+- Comparing signatures with an ordinary equality test.
+- Confusing a retry, which should get the same result, with an attack.
+
+## What would you choose and why?
+
+A partner retries a payment after a timeout. How should replay protection and safe retries work together?
+
+## Quiz
+
+<Quiz id="sd-m15-replay" tags={["security"]} questions={[
+  { type: "mcq", q: "What does a signature not prove?", options: ["That the request is new", "That it was not altered", "That the signer had the key"], answer: 0, explain: "A copy verifies too." },
+  { type: "mcq", q: "How long must nonces be kept?", options: ["As long as the time window", "Forever", "Never"], answer: 0, explain: "Older requests fail on time." },
+  { type: "mcq", q: "What must the signature cover?", options: ["Method, path, body, time and nonce", "Only the body", "Only the time"], answer: 0, explain: "Anything unsigned can be changed." },
+  { type: "mcq", q: "Where should nonces live with many servers?", options: ["In shared storage", "In each process", "On the client"], answer: 0, explain: "Otherwise another server accepts the copy." }
+]} />

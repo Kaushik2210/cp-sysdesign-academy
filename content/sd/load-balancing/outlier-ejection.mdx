@@ -1,0 +1,113 @@
+---
+title: "Outlier Ejection"
+track: sd
+module: load-balancing
+order: 8
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/load-balancing/balancing-algorithms"]
+tags: [load-balancing, outlier-detection, health-checks, resilience]
+type: lesson
+furtherReading:
+  - title: "Envoy documentation: Outlier detection"
+    url: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/outlier
+---
+
+## Intuition
+
+A server can answer its **health check** and still fail many real requests. **Outlier ejection** watches the **real traffic** and temporarily stops sending to a server that behaves much worse than the rest.
+
+## The rule and its guard
+
+A simple rule: after **5 failures in a row**, eject the server for a while, and **longer each time** it repeats. It comes back automatically to be tried again.
+
+The guard matters as much: **limit how many** can be ejected. If a shared dependency breaks, **every** server looks bad, and removing them all turns errors into a total outage.
+
+<ConceptWalkthrough title="Step aside, then return" nodes={[
+  {"id":"lb","label":"Balancer","x":17,"y":50},
+  {"id":"ok","label":"Healthy","x":62,"y":25},
+  {"id":"bad","label":"Failing","x":62,"y":75},
+]} edges={[
+  {"from":"lb","to":"ok"},
+  {"from":"lb","to":"bad"},
+]} frames={[
+  {"title":"Watch responses","note":"Count consecutive failures for each server.","active":["lb","bad"],"values":{"bad":"5 fails"}},
+  {"title":"Eject it","note":"Traffic goes to the others for a while.","active":["lb","ok"],"values":{"bad":"out"}},
+  {"title":"Let it back","note":"After the pause it is tried again.","active":["lb","bad"],"values":{"bad":"retry"}},
+]} />
+
+## Try it
+
+One of 10 servers fails half its requests. Ejection cuts errors from **5.85** to **1.38** percent. When **every** server fails half the time, an uncapped rule ejects **9** of 10; a 30 percent cap stops at **3**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def run(policy, bad_rate=0.5, servers=10, requests=200000, max_ejected_share=0.3, all_bad=False):
+    rng = random.Random(14)
+    fail_rate = [bad_rate if (all_bad or i == 0) else 0.01 for i in range(servers)]
+    streak = [0] * servers
+    out_until = [0] * servers
+    times = [0] * servers
+    failures = served_bad = 0
+    most_out = 0
+    for t in range(requests):
+        healthy = [i for i in range(servers) if out_until[i] <= t]
+        s = rng.choice(healthy)
+        failed = rng.random() < fail_rate[s]
+        failures += failed
+        served_bad += s == 0
+        streak[s] = streak[s] + 1 if failed else 0
+        if policy and streak[s] >= 5:
+            ejected = sum(u > t for u in out_until)
+            if ejected + 1 <= servers * (max_ejected_share if policy == "capped" else 1) and len(healthy) > 1:
+                times[s] += 1
+                out_until[s] = t + 1000 * times[s]       # longer each time it repeats
+                streak[s] = 0
+        most_out = max(most_out, sum(u > t for u in out_until))
+    return failures / requests, served_bad / requests, most_out
+
+print("one server of 10 fails half its requests:")
+base = run(None)
+ejecting = run("capped")
+for name, r in (("no ejection", base), ("ejection", ejecting)):
+    print("  %-12s errors %.2f percent, traffic to the bad server %.2f percent" % (name, 100 * r[0], 100 * r[1]))
+assert ejecting[0] < base[0] / 3
+
+print("every server starts failing half its requests (a shared dependency is down):")
+for name, policy in (("no cap", "uncapped"), ("cap 30 percent", "capped")):
+    err, _, most = run(policy, all_bad=True)
+    print("  %-15s most servers ejected at once: %d of 10, errors %.0f percent" % (name, most, 100 * err))
+assert run("uncapped", all_bad=True)[2] == 9 and run("capped", all_bad=True)[2] == 3
+`} />
+
+The model has no capacity limit, so it does not show the further damage: the servers left after mass ejection would also be overloaded.
+
+## Trade-offs
+
+<TradeOffs caption="Detecting bad servers" rows={[
+  { option: "Active health checks", pros: "Finds dead servers without real traffic", cons: "May pass while requests fail", chooseWhen: "Always, as a baseline" },
+  { option: "Outlier ejection", pros: "Reacts to real failures", cons: "Needs enough traffic and a cap", chooseWhen: "Many replicas behind one balancer" },
+  { option: "Circuit breaker", pros: "Protects the caller from a whole dependency", cons: "Coarser", chooseWhen: "The dependency as a whole is failing" }
+]} />
+
+## Pitfalls
+
+- No limit on ejections.
+- Counting client errors as server failures.
+- Ejecting on very few requests.
+- Sending a returning server its full share at once.
+- Not alerting on ejections, so a bad host stays unnoticed.
+- Using thresholds that treat one slow endpoint as a bad server.
+
+## What would you choose and why?
+
+One replica in a pool of four answers slowly but never errors. Would this rule catch it? What would you add?
+
+## Quiz
+
+<Quiz id="sd-m05-outlier" tags={["load-balancing", "reliability"]} questions={[
+  { type: "mcq", q: "What does outlier ejection observe?", options: ["Real request results", "Only health pings", "Server names"], answer: 0, explain: "It is passive checking." },
+  { type: "mcq", q: "Why cap ejections?", options: ["A shared failure could remove every server", "To save memory", "To speed DNS"], answer: 0, explain: "Keep capacity in service." },
+  { type: "mcq", q: "What happens after the ejection time?", options: ["The server is tried again", "It is deleted", "Nothing"], answer: 0, explain: "Recovery is automatic." },
+  { type: "mcq", q: "Why grow the ejection time?", options: ["Repeat offenders should be tried less", "To hide errors", "For compression"], answer: 0, explain: "It limits flapping." }
+]} />

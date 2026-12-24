@@ -1,0 +1,101 @@
+---
+title: "Group Commit"
+track: sd
+module: storage
+order: 10
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/storage/write-ahead-logging-and-recovery"]
+tags: [write-ahead-log, fsync, throughput, batching]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: WAL configuration"
+    url: https://www.postgresql.org/docs/current/wal-configuration.html
+---
+
+## Intuition
+
+A commit is durable only after the log is **flushed** to disk, and a flush takes a few milliseconds whether it carries one record or hundreds. Flushing **once per transaction** caps throughput at one commit per flush.
+
+## Ride together
+
+While a flush is running, new commits **queue**. When it ends, write **all of them** and flush **once**. Nobody is told "committed" before their record is on disk, so **durability is unchanged**.
+
+The batch size adapts by itself: with light traffic it is one, and under load it grows.
+
+<ConceptWalkthrough title="One flush for many commits" nodes={[
+  {"id":"tx","label":"Commits","x":17,"y":50},
+  {"id":"q","label":"Waiting","x":50,"y":50},
+  {"id":"disk","label":"Disk","x":83,"y":50},
+]} edges={[
+  {"from":"tx","to":"q"},
+  {"from":"q","to":"disk"},
+]} frames={[
+  {"title":"A flush is running","note":"Later commits cannot join it.","active":["disk"],"values":{"disk":"busy"}},
+  {"title":"They queue up","note":"Records collect while the disk works.","active":["tx","q"],"values":{"q":"10"}},
+  {"title":"Flush together","note":"One flush makes the whole group durable.","active":["q","disk"],"values":{"disk":"done"}},
+]} />
+
+## Try it
+
+With a 10 ms flush and a commit every millisecond, one flush per commit reaches **100** commits a second and waits pile into **seconds**. Group commit reaches about **995** with a mean wait of **14.5** ms using **201** flushes. At light load the two behave the same.
+
+<CodeRunner language="python" timeoutMs={30000} code={`def simulate(arrival_gap, flush_time=10, group=True, commits=2000):
+    # times in milliseconds; one log, one flush at a time
+    arrivals = [i * arrival_gap for i in range(commits)]
+    clock, i, flushes, waits = 0, 0, 0, []
+    while i < commits:
+        clock = max(clock, arrivals[i])
+        j = i + 1
+        if group:
+            while j < commits and arrivals[j] <= clock:      # everyone already waiting rides along
+                j += 1
+        clock += flush_time
+        flushes += 1
+        waits += [clock - a for a in arrivals[i:j]]
+        i = j
+    return flushes, sum(waits) / commits, max(waits), commits * 1000 / clock
+
+print("one flush takes 10 ms; 2000 commits")
+print("  gap between commits   mode     flushes   mean wait ms   commits/s")
+for gap in (20, 5, 1):
+    for name, group in (("single", False), ("group", True)):
+        flushes, mean, worst, rate = simulate(gap, group=group)
+        print("  %12d ms        %-7s %7d %13.1f %11.0f" % (gap, name, flushes, mean, rate))
+
+assert simulate(20, group=False)[0] == simulate(20)[0] == 2000
+single, grouped = simulate(1, group=False), simulate(1)
+assert single[3] < 101 and grouped[3] > 900 and grouped[2] <= 20
+`} />
+
+A simple single-disk model; real flush times vary.
+
+## Trade-offs
+
+<TradeOffs caption="Flushing the log" rows={[
+  { option: "Flush per commit", pros: "Simple", cons: "Throughput tied to flush time", chooseWhen: "Very low load" },
+  { option: "Group commit", pros: "Throughput rises with load, still durable", cons: "Waits for the current flush", chooseWhen: "Almost always" },
+  { option: "Asynchronous commit", pros: "Lowest latency", cons: "Recent commits can be lost in a crash", chooseWhen: "Loss of a moment of data is acceptable" }
+]} />
+
+## Pitfalls
+
+- Confusing group commit with asynchronous commit.
+- Adding a long artificial delay to gather bigger batches.
+- Assuming a write call makes data durable without a flush.
+- Trusting hardware that reports a flush before data is safe.
+- Very large transactions that dominate every batch.
+- Measuring with one client, which hides the benefit.
+
+## What would you choose and why?
+
+A service writes click events and account balances to the same database. Which commits, if any, would you make asynchronous?
+
+## Quiz
+
+<Quiz id="sd-m06-group-commit" tags={["storage", "databases"]} questions={[
+  { type: "mcq", q: "What limits one-flush-per-commit?", options: ["Flush time", "CPU cores", "Row size only"], answer: 0, explain: "One commit per flush." },
+  { type: "mcq", q: "Does group commit weaken durability?", options: ["No", "Yes", "Only on SSDs"], answer: 0, explain: "Replies wait for the flush." },
+  { type: "mcq", q: "When do batches grow?", options: ["Under load", "When idle", "Never"], answer: 0, explain: "More commits queue during a flush." },
+  { type: "mcq", q: "What can asynchronous commit lose?", options: ["Recently acknowledged commits", "Nothing", "Old data"], answer: 0, explain: "They may not be on disk yet." }
+]} />
