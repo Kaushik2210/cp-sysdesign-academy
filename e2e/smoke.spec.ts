@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("577");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("580");
   });
 });
 
@@ -793,7 +793,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 297 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 300 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2135,6 +2135,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/databases-2/online-index-builds/", [
       ["Catch changes while copying","Switch reads"],
+    ], true],
+    ["/cp/math-basics/farey-sequences/", [
+      ["Two terms give the third","Step forward"],
+    ], true],
+    ["/cp/math-basics/calendar-day-of-week/", [
+      ["One number per date","Take modulo seven"],
+    ], true],
+    ["/cp/arrays-and-windows/rotating-an-array-in-place/", [
+      ["Three flips make a rotation","Flip everything"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
