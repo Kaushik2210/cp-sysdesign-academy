@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("580");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("583");
   });
 });
 
@@ -2144,6 +2144,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/arrays-and-windows/rotating-an-array-in-place/", [
       ["Three flips make a rotation","Flip everything"],
+    ], true],
+    ["/sd/observability/trace-context-propagation/", [
+      ["Pass the identity along","Build the tree"],
+    ], true],
+    ["/sd/queues-and-streaming/claim-check-pattern/", [
+      ["Send the ticket","Fetch and verify"],
+    ], true],
+    ["/sd/databases-1/soft-deletes/", [
+      ["Marked, not removed","Remove later"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

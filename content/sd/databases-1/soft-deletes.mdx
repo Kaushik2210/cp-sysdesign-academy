@@ -1,0 +1,111 @@
+---
+title: "Soft Deletes"
+track: sd
+module: databases-1
+order: 7
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/databases-1/indexes-and-query-plans"]
+tags: [schema-design, soft-delete, partial-index, retention]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: Partial indexes"
+    url: https://www.postgresql.org/docs/current/indexes-partial.html
+---
+
+## Intuition
+
+Instead of removing a row, set a **deleted_at** time. Mistakes can be **undone** and history survives. But the row is still there, and everything must remember that.
+
+## What it changes
+
+**Every query** must filter out deleted rows; a **view** helps. A plain unique index still counts deleted rows, so use a **partial unique index** on live rows only. And keep a **purge** job, since data cannot be kept forever.
+
+<ConceptWalkthrough title="Marked, not removed" nodes={[
+  {"id":"row","label":"Row","x":17,"y":50},
+  {"id":"view","label":"Live view","x":55,"y":25},
+  {"id":"purge","label":"Purge","x":80,"y":75},
+]} edges={[
+  {"from":"row","to":"view"},
+  {"from":"row","to":"purge"},
+]} frames={[
+  {"title":"Set the time","note":"Deleting writes a timestamp.","active":["row"],"values":{"row":"deleted"}},
+  {"title":"Hide it","note":"Queries read through a filter.","active":["row","view"],"values":{"view":"skips"}},
+  {"title":"Remove later","note":"After the retention period it really goes.","active":["row","purge"],"values":{"purge":"30 days"}},
+]} />
+
+## Try it
+
+SQLite shows a deleted email **blocking** a new signup until the unique index covers **live rows only**. A query that forgets the filter counts **2** users instead of **1**. The purge removes nothing at time 120 and **1** row at time 200.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import sqlite3
+
+db = sqlite3.connect(":memory:")
+db.execute("create table users (id integer primary key, email text, deleted_at integer)")
+db.execute("create unique index users_email on users(email)")
+
+def add(email):
+    try:
+        db.execute("insert into users(email) values (?)", (email,))
+        return "ok"
+    except sqlite3.IntegrityError:
+        return "rejected"
+
+def soft_delete(email, when):
+    db.execute("update users set deleted_at = ? where email = ? and deleted_at is null", (when, email))
+
+add("a@example.com")
+soft_delete("a@example.com", 100)
+print("sign up again with the same email:", add("a@example.com"))
+assert add("a@example.com") == "rejected"
+
+db.execute("drop index users_email")
+db.execute("create unique index users_live_email on users(email) where deleted_at is null")
+print("with a unique index on live rows only:", add("a@example.com"))
+assert add("a@example.com") == "rejected"                 # a live one now exists
+
+all_rows = db.execute("select count(*) from users").fetchone()[0]
+live = db.execute("select count(*) from users where deleted_at is null").fetchone()[0]
+print("a query that forgets the filter counts %d users; the correct count is %d" % (all_rows, live))
+assert all_rows == 2 and live == 1
+
+db.execute("create view live_users as select * from users where deleted_at is null")
+assert db.execute("select count(*) from live_users").fetchone()[0] == 1
+
+# purge after a retention period
+def purge(now, keep):
+    return db.execute("delete from users where deleted_at is not null and deleted_at <= ?", (now - keep,)).rowcount
+
+print("purge at time 120 with 30 to keep: %d rows; at time 200: %d rows" % (purge(120, 30), purge(200, 30)))
+assert db.execute("select count(*) from users").fetchone()[0] == 1
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="How to delete" rows={[
+  { option: "Hard delete", pros: "Simple and really gone", cons: "No undo", chooseWhen: "Disposable or sensitive data" },
+  { option: "Soft delete", pros: "Undo and history", cons: "Every query must filter", chooseWhen: "User-facing items that people restore" },
+  { option: "Move to an archive table", pros: "Live table stays clean", cons: "Restore is a move back", chooseWhen: "Large volumes of dead rows" }
+]} />
+
+## Pitfalls
+
+- A report that forgets the filter.
+- Unique constraints that include deleted rows.
+- Child rows that stay visible after their parent is deleted.
+- Calling soft deletion enough for a legal erasure request.
+- Never purging, so the table fills with dead rows.
+- Indexes that do not include the filter.
+
+## What would you choose and why?
+
+A user asks for their account to be erased. What must happen to soft-deleted rows, backups and derived copies?
+
+## Quiz
+
+<Quiz id="sd-m03-soft-delete" tags={["databases"]} questions={[
+  { type: "mcq", q: "What does a soft delete do?", options: ["Marks the row", "Removes it at once", "Encrypts it"], answer: 0, explain: "The data remains." },
+  { type: "mcq", q: "How can a deleted email be reused?", options: ["A unique index on live rows only", "No index", "A longer column"], answer: 0, explain: "Deleted rows are excluded." },
+  { type: "mcq", q: "What helps avoid forgetting the filter?", options: ["A view of live rows", "More memory", "Sorting"], answer: 0, explain: "Queries use the view." },
+  { type: "mcq", q: "Is soft delete enough for erasure requests?", options: ["No", "Yes", "Always"], answer: 0, explain: "The data still exists." }
+]} />

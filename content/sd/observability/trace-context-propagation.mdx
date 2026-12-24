@@ -1,0 +1,116 @@
+---
+title: "Trace Context Propagation"
+track: sd
+module: observability
+order: 12
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/observability/logs-metrics-and-traces"]
+tags: [tracing, observability, context, sampling]
+type: lesson
+furtherReading:
+  - title: "W3C: Trace Context"
+    url: https://www.w3.org/TR/trace-context/
+---
+
+## Intuition
+
+One request passes through many services. To see it as **one story**, every service must know **which request** it is working on, and **who called it**.
+
+## A header that travels
+
+The first service creates a **trace id**. Each step creates a **span id**, and sends both on in a header such as the W3C **traceparent**. The next service records the received span as its **parent**.
+
+One service that **forgets to forward** it breaks the trace into pieces. The sampling decision travels in the same header, so all services keep or drop the **same** traces.
+
+<ConceptWalkthrough title="Pass the identity along" nodes={[
+  {"id":"a","label":"Edge","x":17,"y":50},
+  {"id":"b","label":"Orders","x":50,"y":50},
+  {"id":"c","label":"Payment","x":83,"y":50},
+]} edges={[
+  {"from":"a","to":"b"},
+  {"from":"b","to":"c"},
+]} frames={[
+  {"title":"Start a trace","note":"The entry service makes the ids.","active":["a"],"values":{"a":"trace T"}},
+  {"title":"Send them on","note":"The call carries the trace id and the caller span.","active":["a","b"],"values":{"b":"parent a"}},
+  {"title":"Build the tree","note":"Parents link the spans into one picture.","active":["b","c"],"values":{"c":"parent b"}},
+]} />
+
+## Try it
+
+Five spans form **1** tree when every service forwards the header and **3** separate traces when one drops it. Sampling 10 percent independently at 5 services leaves **2** complete traces in 200,000; deciding once keeps about **20,000**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def new_id(rng, size):
+    return "%0*x" % (size, rng.getrandbits(size * 4))
+
+def header(trace_id, span_id, sampled):
+    return "00-%s-%s-%s" % (trace_id, span_id, "01" if sampled else "00")
+
+def call(rng, spans, service, incoming, drop_at):
+    if incoming:
+        _, trace_id, parent, flags = incoming.split("-")
+    else:
+        trace_id, parent, flags = new_id(rng, 32), None, "01"
+    span_id = new_id(rng, 16)
+    spans.append((trace_id, span_id, parent, service))
+    out = None if service == drop_at else header(trace_id, span_id, flags == "01")
+    for child in {"edge": ["orders"], "orders": ["stock", "pay"], "pay": ["bank"]}.get(service, []):
+        call(rng, spans, child, out, drop_at)
+
+def trees(spans):
+    return len({s[0] for s in spans})
+
+def show(spans, parent=None, depth=0):
+    for trace_id, span_id, p, service in spans:
+        if p == parent:
+            print("  " * depth + service)
+            show(spans, span_id, depth + 1)
+
+for drop_at, label in ((None, "every service forwards the header"), ("orders", "one service drops it")):
+    spans = []
+    call(random.Random(21), spans, "edge", None, drop_at)
+    print("%s: %d spans in %d traces" % (label, len(spans), trees(spans)))
+    if not drop_at:
+        show(spans)
+    assert trees(spans) == (1 if not drop_at else 3)
+
+rng = random.Random(22)
+# independent sampling at each of 5 services keeps whole traces rarely
+p, services, n = 0.1, 5, 200000
+independent = sum(all(rng.random() < p for _ in range(services)) for _ in range(n))
+decided_once = sum(rng.random() < p for _ in range(n))
+print("sample 10 percent, 5 services: complete traces %d when each decides alone, %d when the first decides" % (independent, decided_once))
+assert independent < n * 0.0001 * 3 and abs(decided_once - n * p) < n * 0.005
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Choosing which traces to keep" rows={[
+  { option: "Head sampling", pros: "Cheap and consistent", cons: "May miss rare errors", chooseWhen: "High volume with uniform traffic" },
+  { option: "Tail sampling", pros: "Keeps slow and failed traces", cons: "Must buffer every span first", chooseWhen: "Debugging rare problems" },
+  { option: "Keep everything", pros: "Complete", cons: "Very costly", chooseWhen: "Low volume" }
+]} />
+
+## Pitfalls
+
+- Losing context when work moves to a thread pool or queue.
+- Creating a new trace id in a middle service.
+- Putting personal data in span attributes.
+- Trusting incoming trace headers from the public internet without limits.
+- Treating clocks on different machines as exact.
+- Instrumenting services but not the message queue between them.
+
+## What would you choose and why?
+
+Errors are one request in 10,000 and you keep 1 percent of traces. How would you make sure the failing ones are kept?
+
+## Quiz
+
+<Quiz id="sd-m12-trace-context" tags={["observability"]} questions={[
+  { type: "mcq", q: "What links spans into a tree?", options: ["The parent span id", "Timestamps only", "Service names"], answer: 0, explain: "Each span names its caller." },
+  { type: "mcq", q: "What happens if a service drops the header?", options: ["The trace splits", "Nothing", "The request fails"], answer: 0, explain: "Later spans start afresh." },
+  { type: "mcq", q: "Why decide sampling once?", options: ["To keep whole traces", "To save headers", "To sort spans"], answer: 0, explain: "Independent choices leave holes." },
+  { type: "mcq", q: "What does tail sampling need?", options: ["Buffering spans until the request ends", "No storage", "A new protocol"], answer: 0, explain: "It decides with the outcome." }
+]} />

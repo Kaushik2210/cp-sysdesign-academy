@@ -1,0 +1,126 @@
+---
+title: "The Claim-Check Pattern"
+track: sd
+module: queues-and-streaming
+order: 9
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/queues-and-streaming/why-queues"]
+tags: [messaging, large-payloads, object-storage]
+type: lesson
+furtherReading:
+  - title: "Microsoft Azure Architecture Center: Claim-Check pattern"
+    url: https://learn.microsoft.com/en-us/azure/architecture/patterns/claim-check
+---
+
+## Intuition
+
+Queues are built for **many small messages**, and most set a **size limit**. To send something large, leave it at the cloakroom and pass along the **ticket**.
+
+## Store, then announce
+
+The producer writes the payload to **object storage** and sends only a **reference**, with size and checksum. The consumer reads the reference and **fetches** the object.
+
+Order matters: **store first**, then send. The object must **outlive** the message, including retries, replays and time spent in a dead-letter queue.
+
+<ConceptWalkthrough title="Send the ticket" nodes={[
+  {"id":"p","label":"Producer","x":17,"y":50},
+  {"id":"s","label":"Storage","x":50,"y":75},
+  {"id":"q","label":"Queue","x":50,"y":22},
+  {"id":"c","label":"Consumer","x":83,"y":50},
+]} edges={[
+  {"from":"p","to":"s"},
+  {"from":"p","to":"q"},
+  {"from":"q","to":"c"},
+  {"from":"s","to":"c"},
+]} frames={[
+  {"title":"Store the payload","note":"The large object goes to storage first.","active":["p","s"],"values":{"s":"5 MB"}},
+  {"title":"Send a reference","note":"The message stays small.","active":["p","q"],"values":{"q":"key"}},
+  {"title":"Fetch and verify","note":"The consumer redeems the ticket and checks it.","active":["q","c","s"],"values":{"c":"data"}},
+]} />
+
+## Try it
+
+95 small payloads and 5 of 5 MB. Only the **5** large ones go to storage, and the queue carries under a **twentieth** of the bytes. Delete an object while its message waits and the data **cannot be recovered**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import json
+import random
+
+LIMIT = 256 * 1024
+
+class Store:
+    def __init__(self):
+        self.blobs = {}
+
+    def put(self, data):
+        key = hashlib.sha256(data).hexdigest()
+        self.blobs[key] = data
+        return key
+
+def send(queue, store, payload):
+    if len(payload) <= LIMIT:
+        message = {"inline": payload.hex()}
+    else:
+        key = store.put(payload)                      # store first, then announce
+        message = {"claim": key, "size": len(payload)}
+    body = json.dumps(message).encode()
+    assert len(body) <= 2 * LIMIT + 100
+    queue.append(body)
+    return len(body)
+
+def receive(body, store):
+    message = json.loads(body)
+    if "inline" in message:
+        return bytes.fromhex(message["inline"])
+    data = store.blobs[message["claim"]]
+    assert hashlib.sha256(data).hexdigest() == message["claim"] and len(data) == message["size"]
+    return data
+
+rng = random.Random(23)
+payloads = [rng.randbytes(2000) for _ in range(95)] + [rng.randbytes(5_000_000) for _ in range(5)]
+queue, store = [], Store()
+sent = sum(send(queue, store, p) for p in payloads)
+assert [receive(b, store) for b in queue] == payloads
+total = sum(map(len, payloads))
+print("payload bytes: %d" % total)
+print("bytes through the queue: %d, stored separately: %d objects" % (sent, len(store.blobs)))
+assert len(store.blobs) == 5 and sent < total / 20
+
+body = queue[-1]
+del store.blobs[json.loads(body)["claim"]]           # cleaned up while the message still waited
+try:
+    receive(body, store)
+except KeyError:
+    print("object expired before the message was read: the consumer cannot recover the data")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Moving large payloads" rows={[
+  { option: "Inline", pros: "One system and atomic", cons: "Size limits and slow brokers", chooseWhen: "Small messages" },
+  { option: "Claim check", pros: "Any size", cons: "Two systems and cleanup", chooseWhen: "Files, images, big documents" },
+  { option: "Split into parts", pros: "No extra store", cons: "Reassembly and ordering", chooseWhen: "Streaming within one consumer" }
+]} />
+
+## Pitfalls
+
+- Sending the message before the upload has finished.
+- Expiring objects sooner than messages can be replayed.
+- Never deleting objects, so storage grows without end.
+- Deleting after the first consumer when several subscribe.
+- A reference that lets a consumer read other tenants' data.
+- Skipping the checksum.
+
+## What would you choose and why?
+
+A topic has three independent subscribers and payloads of 20 MB. Who deletes the object, and when?
+
+## Quiz
+
+<Quiz id="sd-m08-claim-check" tags={["queues"]} questions={[
+  { type: "mcq", q: "What travels on the queue?", options: ["A reference", "The whole file", "Nothing"], answer: 0, explain: "The payload is stored elsewhere." },
+  { type: "mcq", q: "What must happen first?", options: ["Store the payload", "Send the message", "Delete the object"], answer: 0, explain: "A consumer may act at once." },
+  { type: "mcq", q: "How long must the object live?", options: ["At least as long as the message can be read", "One second", "Until upload ends"], answer: 0, explain: "Retries and replays need it." },
+  { type: "mcq", q: "Why send a checksum?", options: ["To detect a wrong or damaged object", "To compress it", "To order messages"], answer: 0, explain: "The consumer can verify." }
+]} />
