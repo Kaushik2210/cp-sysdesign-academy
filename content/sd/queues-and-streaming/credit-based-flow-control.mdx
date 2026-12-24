@@ -1,0 +1,126 @@
+---
+title: "Credit-Based Flow Control"
+track: sd
+module: queues-and-streaming
+order: 11
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/queues-and-streaming/backpressure-retries-and-dlq"]
+tags: [flow-control, backpressure, throughput]
+type: lesson
+furtherReading:
+  - title: "RFC 9113: HTTP/2, flow control"
+    url: https://www.rfc-editor.org/rfc/rfc9113#name-flow-control
+---
+
+## Intuition
+
+A fast sender can **drown** a slow receiver. Let the receiver hand out **credits**: the sender may send only while it **holds one**.
+
+## Spend and return
+
+Sending **spends** a credit; finishing an item **returns** it. The receiver's queue can never exceed the credits issued.
+
+Too few credits leave the receiver **idle** while credits travel back. The useful number is about **throughput times round trip**, and more than that only lengthens the queue.
+
+<ConceptWalkthrough title="No credit, no send" nodes={[
+  {"id":"s","label":"Sender","x":17,"y":50},
+  {"id":"q","label":"Queue","x":52,"y":50},
+  {"id":"r","label":"Receiver","x":83,"y":50},
+]} edges={[
+  {"from":"s","to":"q"},
+  {"from":"q","to":"r"},
+  {"from":"r","to":"s"},
+]} frames={[
+  {"title":"Start with credit","note":"The receiver grants a fixed number.","active":["r","s"],"values":{"s":"3"}},
+  {"title":"Spend it","note":"Each item sent uses one.","active":["s","q"],"values":{"s":"0","q":"3"}},
+  {"title":"Earn it back","note":"Finished work returns a credit.","active":["q","r","s"],"values":{"s":"1"}},
+]} />
+
+## Try it
+
+With no limit the queue grows to **995**. With **11** credits the receiver stays fully busy and the queue peaks at **6**. With 1 credit it completes only **100** items, and 40 credits add queue without adding work.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections import deque
+
+def run(credits, delay, ticks=2000):
+    # the sender may have at most "credits" items that are not yet acknowledged
+    free = credits
+    wire, back = deque(), deque()
+    queue = done = peak = 0
+    for t in range(ticks):
+        while back and back[0] <= t:
+            back.popleft()
+            free += 1
+        if free > 0:                      # it wants to send one item every tick
+            free -= 1
+            wire.append(t + delay)
+        while wire and wire[0] <= t:
+            wire.popleft()
+            queue += 1
+        peak = max(peak, queue)
+        if t % 2 == 0 and queue:          # the receiver handles one every two ticks
+            queue -= 1
+            done += 1
+            back.append(t + delay)
+    return done, peak
+
+def open_loop(delay, ticks=2000):
+    wire, queue = deque(), 0
+    done = peak = 0
+    for t in range(ticks):
+        wire.append(t + delay)
+        while wire and wire[0] <= t:
+            wire.popleft()
+            queue += 1
+        peak = max(peak, queue)
+        if t % 2 == 0 and queue:
+            queue -= 1
+            done += 1
+    return done, peak
+
+delay = 10
+done, peak = open_loop(delay)
+print("no flow control:  processed %4d, longest queue %4d" % (done, peak))
+assert peak > 900
+for credits in (1, 5, 11, 20, 40):
+    done, peak = run(credits, delay)
+    print("credits %2d:        processed %4d, longest queue %4d" % (credits, done, peak))
+    assert peak <= credits
+
+slow = run(1, delay)[0]
+enough = run(20, delay)[0]
+more = run(40, delay)[0]
+assert slow * 5 < enough and abs(more - enough) <= 2
+print("credits below the round trip leave the receiver idle; extra credits only make the queue longer")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Slowing a sender" rows={[
+  { option: "Credits", pros: "Hard bound on memory", cons: "Needs a return path and tuning", chooseWhen: "Long-lived streams" },
+  { option: "Drop when full", pros: "Simple", cons: "Data loss or retries", chooseWhen: "Telemetry and live media" },
+  { option: "Block on a full buffer", pros: "No protocol needed", cons: "Stalls can spread", chooseWhen: "Within one process" }
+]} />
+
+## Pitfalls
+
+- Losing a credit return and slowly grinding to a stop.
+- Granting far more than memory can hold.
+- A fixed number that is wrong when latency changes.
+- One shared pool that a slow stream exhausts.
+- Deadlock when two sides wait for each other's credit.
+- Counting messages when sizes vary greatly.
+
+## What would you choose and why?
+
+One connection carries many streams and one consumer stops reading. How should credits be divided so the others continue?
+
+## Quiz
+
+<Quiz id="sd-m08-credit-flow" tags={["queues"]} questions={[
+  { type: "mcq", q: "When may the sender send?", options: ["While it holds a credit", "Always", "Once per round trip"], answer: 0, explain: "Each send spends one." },
+  { type: "mcq", q: "What do too few credits cause?", options: ["An idle receiver", "Data loss", "A longer queue"], answer: 0, explain: "Time is spent waiting for returns." },
+  { type: "mcq", q: "What bounds the queue?", options: ["The number of credits", "The clock", "The sender speed"], answer: 0, explain: "Nothing more can be in flight." },
+  { type: "mcq", q: "What do extra credits beyond need add?", options: ["Queueing delay", "Throughput", "Safety"], answer: 0, explain: "The receiver is already busy." }
+]} />

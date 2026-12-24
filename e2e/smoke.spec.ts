@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("598");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("601");
   });
 });
 
@@ -2198,6 +2198,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/math-basics/negative-number-bases/", [
       ["Keep digits non-negative","Repeat"],
+    ], true],
+    ["/sd/networking-and-apis/optimistic-ui-updates/", [
+      ["Show first, confirm later","Settle the reply"],
+    ], true],
+    ["/sd/queues-and-streaming/credit-based-flow-control/", [
+      ["No credit, no send","Earn it back"],
+    ], true],
+    ["/sd/databases-2/bloom-filter-semi-joins/", [
+      ["Send the sieve first","Join for real"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

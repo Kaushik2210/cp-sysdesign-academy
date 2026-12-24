@@ -1,0 +1,126 @@
+---
+title: "Semi-Joins with Bloom Filters"
+track: sd
+module: databases-2
+order: 19
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/databases-2/distributed-joins"]
+tags: [joins, bloom-filter, network, query-execution]
+type: lesson
+furtherReading:
+  - title: "Apache Spark documentation: performance tuning"
+    url: https://spark.apache.org/docs/latest/sql-performance-tuning.html
+---
+
+## Intuition
+
+Two tables to be joined live on **different machines**, and only a few rows match. Instead of shipping a whole table, first send **which keys are wanted**, in a compact form.
+
+## Filter before you ship
+
+One side builds a **Bloom filter** of its keys and sends it over. The other sends **only rows that might match**. The filter has **no false negatives**, so nothing is lost; the real join removes the **false positives**.
+
+Size matters: too **small** a filter lets nearly everything through.
+
+<ConceptWalkthrough title="Send the sieve first" nodes={[
+  {"id":"a","label":"Keys","x":17,"y":30},
+  {"id":"b","label":"Orders","x":83,"y":30},
+  {"id":"j","label":"Join","x":50,"y":75},
+]} edges={[
+  {"from":"a","to":"b"},
+  {"from":"b","to":"j"},
+  {"from":"a","to":"j"},
+]} frames={[
+  {"title":"Build the filter","note":"Summarise the wanted keys in a few bits.","active":["a"],"values":{"a":"500"}},
+  {"title":"Screen the big side","note":"Only rows that pass are sent.","active":["a","b"],"values":{"b":"40000"}},
+  {"title":"Join for real","note":"False positives drop out here.","active":["b","j"],"values":{"j":"182"}},
+]} />
+
+## Try it
+
+Shipping every order costs **4,000,000** bytes. A 4,000 bit filter costs **107,800** with 891 rows sent by mistake, and a 16,000 bit filter **20,600**. Here sending the key list costs about the same, because there are only **500** keys.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import random
+
+class Bloom:
+    def __init__(self, bits, hashes):
+        self.m, self.k, self.data = bits, hashes, bytearray((bits + 7) // 8)
+
+    def places(self, key):
+        digest = hashlib.sha256(str(key).encode()).digest()
+        for i in range(self.k):
+            yield int.from_bytes(digest[4 * i:4 * i + 4], "big") % self.m
+
+    def add(self, key):
+        for p in self.places(key):
+            self.data[p // 8] |= 1 << (p % 8)
+
+    def maybe(self, key):
+        return all(self.data[p // 8] >> (p % 8) & 1 for p in self.places(key))
+
+rng = random.Random(30)
+# machine A has the chosen customers, machine B has all orders
+customers = set(rng.sample(range(100000), 500))
+orders = [(rng.randrange(100000), i) for i in range(40000)]
+KEY, ROW = 4, 100                                   # bytes on the network
+
+truth = sorted(o for o in orders if o[0] in customers)
+
+def cost_full():
+    return len(orders) * ROW
+
+def cost_keys():
+    return len(customers) * KEY + len(truth) * ROW
+
+def cost_bloom(bits):
+    f = Bloom(bits, 4)
+    for c in customers:
+        f.add(c)
+    sent = [o for o in orders if f.maybe(o[0])]
+    assert set(truth) <= set(sent)                   # nothing that matches is lost
+    assert sorted(o for o in sent if o[0] in customers) == truth
+    return len(f.data) + len(sent) * ROW, len(sent) - len(truth)
+
+print("orders that really match:", len(truth))
+print("ship every order:     %8d bytes" % cost_full())
+print("ship the key list:    %8d bytes" % cost_keys())
+results = {}
+for bits in (1000, 4000, 16000):
+    total, false_positives = cost_bloom(bits)
+    results[bits] = false_positives
+    print("filter of %5d bits:  %8d bytes, %5d rows sent by mistake" % (bits, total, false_positives))
+assert results[1000] > results[4000] > results[16000]
+assert cost_bloom(4000)[0] < cost_full() / 10
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Reducing data moved" rows={[
+  { option: "Ship the table", pros: "One step", cons: "Large transfer", chooseWhen: "Most rows match or the table is small" },
+  { option: "Send the key list", pros: "Exact", cons: "Grows with the keys", chooseWhen: "Few keys" },
+  { option: "Send a Bloom filter", pros: "Small and fixed size", cons: "Some false positives", chooseWhen: "Many keys and selective joins" }
+]} />
+
+## Pitfalls
+
+- A filter too small for the number of keys.
+- Skipping the real join and trusting the filter.
+- Adding the extra round trip when most rows match anyway.
+- Different hash functions on the two sides.
+- Ignoring the cost of scanning every row to test it.
+- Using a stale filter after keys were added.
+
+## What would you choose and why?
+
+The number of wanted keys is unknown until the query runs. How would the engine decide the filter size, or whether to use one at all?
+
+## Quiz
+
+<Quiz id="sd-m07-semi-join" tags={["databases"]} questions={[
+  { type: "mcq", q: "What is sent first?", options: ["A summary of the wanted keys", "The big table", "The result"], answer: 0, explain: "It screens the other side." },
+  { type: "mcq", q: "Can matching rows be lost?", options: ["No", "Often", "Only large ones"], answer: 0, explain: "Bloom filters have no false negatives." },
+  { type: "mcq", q: "What removes false positives?", options: ["The actual join", "A second filter only", "Nothing"], answer: 0, explain: "Keys are compared exactly." },
+  { type: "mcq", q: "When is it pointless?", options: ["When most rows match", "When few rows match", "When tables are far apart"], answer: 0, explain: "Little is saved." }
+]} />

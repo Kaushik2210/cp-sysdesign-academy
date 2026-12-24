@@ -1,0 +1,138 @@
+---
+title: "Optimistic UI Updates"
+track: sd
+module: networking-and-apis
+order: 20
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/networking-and-apis/real-time-communication"]
+tags: [frontend, latency, state, consistency]
+type: lesson
+furtherReading:
+  - title: "React documentation: useOptimistic"
+    url: https://react.dev/reference/react/useOptimistic
+---
+
+## Intuition
+
+A button that waits for the network **feels broken**. An **optimistic** interface shows the result **at once** and corrects itself if the server disagrees.
+
+## Confirmed plus pending
+
+Keep two things apart: the last state the **server confirmed**, and a list of **pending actions**. The screen shows the first with the second **applied on top**.
+
+On a reply, update the confirmed state and **drop that action**. A rejection then disappears by itself. Restoring a **saved copy** of the screen instead undoes later actions too.
+
+<ConceptWalkthrough title="Show first, confirm later" nodes={[
+  {"id":"u","label":"Action","x":17,"y":50},
+  {"id":"p","label":"Pending","x":50,"y":22},
+  {"id":"v","label":"Screen","x":50,"y":75},
+  {"id":"s","label":"Server","x":83,"y":50},
+]} edges={[
+  {"from":"u","to":"p"},
+  {"from":"p","to":"v"},
+  {"from":"p","to":"s"},
+]} frames={[
+  {"title":"Record the intent","note":"The action joins the pending list.","active":["u","p"],"values":{"p":"+5"}},
+  {"title":"Draw immediately","note":"The screen is confirmed state plus pending.","active":["p","v"],"values":{"v":"5"}},
+  {"title":"Settle the reply","note":"Accepted or not, the action leaves the list.","active":["p","s","v"],"values":{"s":"ok"}},
+]} />
+
+## Try it
+
+Restoring a snapshot after the first of two actions fails shows **0** instead of **7**. With confirmed plus pending, **2,000** random sessions all end matching the server.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Client:
+    def __init__(self):
+        self.confirmed = 0          # last value the server told us
+        self.pending = []           # (id, delta) not yet answered
+
+    def view(self):
+        return self.confirmed + sum(d for _, d in self.pending)
+
+    def act(self, op_id, delta):
+        self.pending.append((op_id, delta))
+
+    def reply(self, op_id, server_value):
+        self.confirmed = server_value
+        self.pending = [p for p in self.pending if p[0] != op_id]
+
+def server(value, delta):
+    # the server refuses to let the counter go below zero
+    return value + delta if value + delta >= 0 else value
+
+c = Client()
+c.act(1, +5)
+c.act(2, -8)
+print("shown at once:", c.view())
+assert c.view() == -3
+value = server(0, 5)
+c.reply(1, value)
+value = server(value, -8)          # rejected
+c.reply(2, value)
+print("after the server rejects the second action:", c.view())
+assert c.view() == 5
+
+def rollback_by_snapshot():
+    # a common mistake: save the screen before each action and restore it on failure
+    shown = 0
+    saved_before_first = shown
+    shown += 5
+    shown += 7                      # a second action
+    shown = saved_before_first      # the first one fails
+    return shown
+
+print("restoring a snapshot after the first of two actions fails shows", rollback_by_snapshot(), "(should be 7)")
+assert rollback_by_snapshot() != 7
+
+rng = random.Random(29)
+for _ in range(2000):
+    c, value, queue = Client(), 0, []
+    for op in range(rng.randint(1, 12)):
+        d = rng.randint(-5, 5)
+        c.act(op, d)
+        queue.append((op, d))
+        while queue and rng.random() < 0.4:            # replies arrive in order, later
+            i, delta = queue.pop(0)
+            value = server(value, delta)
+            c.reply(i, value)
+    for i, delta in queue:
+        value = server(value, delta)
+        c.reply(i, value)
+    assert c.view() == value and not c.pending
+print("2000 random sessions: the screen always ends equal to the server")
+`} />
+
+The demo assumes replies arrive in order. Unordered replies need a version number on the confirmed state.
+
+## Trade-offs
+
+<TradeOffs caption="When to show a change" rows={[
+  { option: "Wait for the server", pros: "Never wrong", cons: "Feels slow", chooseWhen: "Payments and irreversible actions" },
+  { option: "Optimistic", pros: "Instant", cons: "Must handle rejection", chooseWhen: "Likes, edits, reordering" },
+  { option: "Show as pending", pros: "Fast and honest", cons: "More interface states", chooseWhen: "Messages and uploads" }
+]} />
+
+## Pitfalls
+
+- Retrying an action without an idempotency key.
+- Rolling back to a snapshot that predates later actions.
+- Hiding a rejection so the change silently vanishes.
+- Letting an old reply overwrite newer state.
+- Leaving the page while actions are unsent.
+- Using it where the client cannot predict the result.
+
+## What would you choose and why?
+
+A seat booking screen could mark a seat as yours immediately. Should it, and what would you show instead?
+
+## Quiz
+
+<Quiz id="sd-m02-optimistic-ui" tags={["networking", "frontend"]} questions={[
+  { type: "mcq", q: "What does the screen show?", options: ["Confirmed state plus pending actions", "Only server state", "Only local guesses"], answer: 0, explain: "The pending list is layered on top." },
+  { type: "mcq", q: "What happens to a rejected action?", options: ["It is removed from the pending list", "It stays", "All actions are undone"], answer: 0, explain: "The view recomputes." },
+  { type: "mcq", q: "Why is restoring a snapshot risky?", options: ["It can undo later actions", "It is slow", "It needs a server"], answer: 0, explain: "The copy is older than them." },
+  { type: "mcq", q: "Where should you be cautious?", options: ["Irreversible actions", "Likes", "Sorting a list"], answer: 0, explain: "A wrong guess misleads." }
+]} />
