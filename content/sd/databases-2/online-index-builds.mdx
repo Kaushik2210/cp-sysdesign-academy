@@ -1,0 +1,122 @@
+---
+title: "Building an Index Without Blocking Writes"
+track: sd
+module: databases-2
+order: 17
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/databases-2/zero-downtime-schema-migrations"]
+tags: [indexes, online-migration, backfill]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: CREATE INDEX, building concurrently"
+    url: https://www.postgresql.org/docs/current/sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY
+---
+
+## Intuition
+
+Indexing a large table takes a long time. **Locking** it stops every write. But if you simply **copy while writes continue**, rows change **after** you have copied them and the index is **wrong**.
+
+## Capture changes, then backfill
+
+First make **new writes maintain the new index**, then **backfill** the old rows in small batches. Only when the backfill is complete and verified do queries **start using** the index.
+
+The order matters: capture must begin **before** the scan, or changes fall through the gap.
+
+<ConceptWalkthrough title="Catch changes while copying" nodes={[
+  {"id":"tab","label":"Table","x":17,"y":50},
+  {"id":"wr","label":"Writes","x":50,"y":20},
+  {"id":"idx","label":"Index","x":83,"y":50},
+]} edges={[
+  {"from":"tab","to":"idx"},
+  {"from":"wr","to":"idx"},
+  {"from":"wr","to":"tab"},
+]} frames={[
+  {"title":"Start capturing","note":"Every new write also updates the index.","active":["wr","idx"],"values":{"idx":"building"}},
+  {"title":"Backfill in batches","note":"Old rows are copied while writes continue.","active":["tab","idx"],"values":{"tab":"scan"}},
+  {"title":"Switch reads","note":"Queries use it only after it is complete.","active":["idx"],"values":{"idx":"ready"}},
+]} />
+
+## Try it
+
+1,000 rows with writes arriving between batches, over 20 runs. Locking gives **0** errors but blocks **300** writes a run. Copying while writing blocks none but leaves **3,679** wrong entries. Applying writes during the scan gives **0** errors and blocks nothing.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def build(strategy, seed, rows=1000, batch=10):
+    rng = random.Random(seed)
+    table = {i: rng.randrange(50) for i in range(rows)}
+    index, pending, blocked = {}, [], 0
+    next_id = rows
+    scan = sorted(table)
+    live = False                                        # are writes applied to the new index?
+    pos = 0
+    while pos < len(scan):
+        if strategy == "apply writes during scan":
+            live = True
+        for key in scan[pos:pos + batch]:               # backfill one batch
+            if key in table:
+                index[key] = table[key]
+        pos += batch
+        for _ in range(3):                              # writes arrive between batches
+            if strategy == "lock the table":
+                blocked += 1
+                continue
+            kind = rng.choice(("update", "insert", "delete"))
+            key = next_id if kind == "insert" else rng.choice(list(table))
+            next_id += kind == "insert"
+            if kind == "delete":
+                del table[key]
+            else:
+                table[key] = rng.randrange(50)
+            if live:
+                if kind == "delete":
+                    index.pop(key, None)
+                else:
+                    index[key] = table[key]
+    wrong = sum(index.get(k) != table.get(k) for k in set(index) | set(table))
+    return wrong, blocked
+
+for strategy in ("lock the table", "copy while writes continue", "apply writes during scan"):
+    results = [build(strategy, s) for s in range(20)]
+    wrong = sum(r[0] for r in results)
+    blocked = results[0][1]
+    print("%-28s wrong index entries (20 runs) %5d, writes blocked per run %4d" % (strategy, wrong, blocked))
+    if strategy == "copy while writes continue":
+        assert wrong > 0
+    else:
+        assert wrong == 0
+assert build("lock the table", 0)[1] == 300 and build("apply writes during scan", 0)[1] == 0
+`} />
+
+The model is one thread taking turns. Real engines also wait for older transactions and may need a second pass.
+
+## Trade-offs
+
+<TradeOffs caption="Adding an index" rows={[
+  { option: "Blocking build", pros: "Fast and simple", cons: "Writes stop", chooseWhen: "Small tables or a maintenance window" },
+  { option: "Online build", pros: "No write outage", cons: "Slower and can fail partway", chooseWhen: "Live tables" },
+  { option: "New table and switch", pros: "Allows bigger reshaping", cons: "Double writes and storage", chooseWhen: "Changing keys or layout" }
+]} />
+
+## Pitfalls
+
+- Starting the backfill before writes are captured.
+- A backfill batch overwriting a newer value in a real concurrent system.
+- Leaving a half built or invalid index behind after a failure.
+- Long open transactions that stall the build.
+- Running the backfill so fast it starves normal traffic.
+- Not verifying before queries rely on it.
+
+## What would you choose and why?
+
+A table of 500 million rows needs a new index and takes writes all day. What is your plan if the build fails after three hours?
+
+## Quiz
+
+<Quiz id="sd-m07-online-index" tags={["databases"]} questions={[
+  { type: "mcq", q: "What must happen before the backfill?", options: ["New writes update the index", "Reads switch over", "The table is locked"], answer: 0, explain: "Otherwise changes are missed." },
+  { type: "mcq", q: "Why copy in batches?", options: ["To limit load and lock time", "To sort rows", "To encrypt"], answer: 0, explain: "Normal traffic continues." },
+  { type: "mcq", q: "When may queries use the index?", options: ["After it is complete and checked", "Immediately", "Never"], answer: 0, explain: "A partial index misses rows." },
+  { type: "mcq", q: "What goes wrong copying without capture?", options: ["Later changes are missing", "Writes block", "The disk fills"], answer: 0, explain: "Copied rows go stale." }
+]} />

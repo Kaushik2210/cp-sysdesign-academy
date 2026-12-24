@@ -1,0 +1,122 @@
+---
+title: "Max-Min Fair Allocation"
+track: sd
+module: scalability
+order: 16
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/scalability/rate-limiting-algorithms"]
+tags: [fairness, quotas, multi-tenancy, allocation]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Max-min fairness"
+    url: https://en.wikipedia.org/wiki/Max-min_fairness
+---
+
+## Intuition
+
+Tenants share a limited resource and together ask for **more than exists**. Splitting **in proportion to demand** rewards whoever asks for most. **Max-min fairness** protects the small users first.
+
+## Water filling
+
+Give everyone an **equal share**. Anyone who needs less takes only what they need, and the **leftover is shared again** among the rest. Repeat until nothing is left.
+
+Nothing is wasted, nobody who is short gets **less than anyone else**, and **asking for more does not help**.
+
+<ConceptWalkthrough title="Fill from the bottom" nodes={[
+  {"id":"cap","label":"Capacity","x":17,"y":50},
+  {"id":"small","label":"Small","x":72,"y":22},
+  {"id":"big","label":"Large","x":72,"y":78},
+]} edges={[
+  {"from":"cap","to":"small"},
+  {"from":"cap","to":"big"},
+]} frames={[
+  {"title":"Equal shares","note":"Divide what there is by the number still waiting.","active":["cap"],"values":{"cap":"30"}},
+  {"title":"Small ones finish","note":"They take only what they asked for.","active":["cap","small"],"values":{"small":"done"}},
+  {"title":"Leftover to the rest","note":"Their unused share is divided again.","active":["cap","big"],"values":{"big":"16"}},
+]} />
+
+## Try it
+
+Capacity 30 with demands 2, 4, 8 and 86: proportional sharing gives the first user **0.6**, max-min gives **2, 4, 8 and 16**. Across **3,000** random cases nothing is wasted. The heavy user asking 100 times more still gets **16**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from fractions import Fraction
+
+def max_min(capacity, demands):
+    give = [Fraction(0)] * len(demands)
+    left = Fraction(capacity)
+    active = [i for i, d in enumerate(demands) if d > 0]
+    while active and left > 0:
+        share = left / len(active)
+        done = [i for i in active if demands[i] - give[i] <= share]
+        if not done:
+            for i in active:
+                give[i] += share
+            left = 0
+        else:
+            for i in done:                            # small demands are met in full
+                left -= demands[i] - give[i]
+                give[i] = Fraction(demands[i])
+            active = [i for i in active if i not in done]
+    return give
+
+def proportional(capacity, demands):
+    total = sum(demands)
+    return [min(d, Fraction(capacity) * d / total) for d in demands]
+
+demands = [2, 4, 8, 86]
+for name, fn in (("in proportion to demand", proportional), ("max-min fair", max_min)):
+    print("%-24s capacity 30, demands %s gives %s" % (name, demands, [round(float(x), 2) for x in fn(30, demands)]))
+assert max_min(30, demands) == [2, 4, 8, 16]
+
+rng = random.Random(19)
+for _ in range(3000):
+    d = [rng.randint(0, 20) for _ in range(rng.randint(1, 8))]
+    cap = rng.randint(0, 60)
+    a = max_min(cap, d)
+    assert all(0 <= x <= y for x, y in zip(a, d))
+    assert sum(a) == min(cap, sum(d))                 # nothing is wasted
+    for i in range(len(d)):
+        if a[i] < d[i]:                               # anyone left short gets at least as much as anybody
+            assert all(a[i] >= a[j] for j in range(len(d)))
+print("3000 random cases: nothing wasted, and nobody short gets less than anyone else")
+
+greedy = [2, 4, 8, 86]
+bigger = [2, 4, 8, 8000]
+print("the heavy user asks for 100 times more: max-min share goes from %s to %s" % (max_min(30, greedy)[3], max_min(30, bigger)[3]))
+assert max_min(30, greedy)[3] == max_min(30, bigger)[3] == 16
+assert proportional(30, bigger)[0] < proportional(30, greedy)[0]
+`} />
+
+Real schedulers add weights and handle several resources at once, such as processor and memory.
+
+## Trade-offs
+
+<TradeOffs caption="Sharing a limit" rows={[
+  { option: "First come first served", pros: "Simple", cons: "One tenant can take all", chooseWhen: "Trusted single user" },
+  { option: "Fixed quotas", pros: "Predictable", cons: "Unused capacity is wasted", chooseWhen: "Strict isolation or billing" },
+  { option: "Max-min fair", pros: "Protects small users and wastes nothing", cons: "Needs demand information", chooseWhen: "Shared multi-tenant systems" }
+]} />
+
+## Pitfalls
+
+- Treating one tenant with many identities as many tenants.
+- Dividing by all tenants, including idle ones.
+- Reacting slowly to changes in demand.
+- Ignoring that requests differ in cost.
+- Fairness on one resource while another is the real limit.
+- No minimum guarantee when there are very many tenants.
+
+## What would you choose and why?
+
+A shared API serves 1,000 customers and one runs a bulk export. How should the capacity be split, and how would you measure demand?
+
+## Quiz
+
+<Quiz id="sd-m10-max-min" tags={["scalability", "fairness"]} questions={[
+  { type: "mcq", q: "Who is satisfied first?", options: ["Those asking least", "Those asking most", "Random tenants"], answer: 0, explain: "Small demands fit in the equal share." },
+  { type: "mcq", q: "Does inflating demand help?", options: ["No", "Yes", "Only if first"], answer: 0, explain: "The share is capped by the equal level." },
+  { type: "mcq", q: "What happens to unused share?", options: ["It is redistributed", "It is wasted", "It is saved"], answer: 0, explain: "The others split it." },
+  { type: "mcq", q: "What is a drawback of fixed quotas?", options: ["Unused capacity is wasted", "They are unfair by design", "They need demand data"], answer: 0, explain: "Idle shares are not lent out." }
+]} />

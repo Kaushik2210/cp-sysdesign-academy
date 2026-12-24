@@ -1,0 +1,113 @@
+---
+title: "Secondary Indexes Across Shards"
+track: sd
+module: databases-2
+order: 16
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/databases-2/choosing-a-shard-key"]
+tags: [sharding, secondary-index, scatter-gather]
+type: lesson
+furtherReading:
+  - title: "Amazon DynamoDB documentation: Global secondary indexes"
+    url: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html
+---
+
+## Intuition
+
+Data is sharded by **one key**, say the user. A query by **city** then has no idea which shard to ask. There are two places to put the index, and each makes one side cheap.
+
+## Local or global
+
+A **local** index lives with the rows on each shard: a write touches **one** shard, but a query by city must ask **all of them**.
+
+A **global** index is itself sharded by city: the query asks **one** shard, but a write usually updates a **second** one, often **asynchronously**, so the index can lag.
+
+<ConceptWalkthrough title="Where the index lives" nodes={[
+  {"id":"q","label":"Query","x":17,"y":50},
+  {"id":"s1","label":"Shard 1","x":75,"y":22},
+  {"id":"s2","label":"Shard 2","x":75,"y":78},
+]} edges={[
+  {"from":"q","to":"s1"},
+  {"from":"q","to":"s2"},
+]} frames={[
+  {"title":"Local index asks all","note":"Every shard may hold matching rows.","active":["q","s1","s2"],"values":{"q":"city?"}},
+  {"title":"Global index asks one","note":"All entries for a city are together.","active":["q","s1"],"values":{"s1":"city"}},
+  {"title":"The write pays","note":"The row and its index entry are on different shards.","active":["s1","s2"],"values":{"s2":"row","s1":"entry"}},
+]} />
+
+## Try it
+
+16 shards and 20,000 rows. A city query contacts **16** shards with local indexes and **1** with a global one, while **94** percent of writes touch two shards. If each shard is slow 1 percent of the time, a query over 16 of them waits for a slow one **14.9** percent of the time.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+import zlib
+
+SHARDS = 16
+
+def shard_of(text):
+    return zlib.crc32(text.encode()) % SHARDS
+
+rng = random.Random(18)
+rows = [("user%d" % i, "city%d" % rng.randrange(200)) for i in range(20000)]
+
+local = [dict() for _ in range(SHARDS)]          # each shard indexes only its own rows
+glob = [dict() for _ in range(SHARDS)]           # index entries are sharded by the city itself
+for user, city in rows:
+    home = shard_of(user)
+    local[home].setdefault(city, []).append(user)
+    glob[shard_of(city)].setdefault(city, []).append(user)
+
+def find_local(city):
+    found = []
+    for shard in local:                          # must ask everyone
+        found += shard.get(city, [])
+    return found, SHARDS
+
+def find_global(city):
+    return glob[shard_of(city)].get(city, []), 1
+
+for i in range(200):
+    city = "city%d" % i
+    want = sorted(u for u, c in rows if c == city)
+    assert sorted(find_local(city)[0]) == want == sorted(find_global(city)[0])
+
+two = sum(shard_of(u) != shard_of(c) for u, c in rows) / len(rows)
+print("shards contacted to find one city: local index %d, global index %d" % (find_local("city7")[1], find_global("city7")[1]))
+print("writes that touch two shards: local index 0 percent, global index %.0f percent" % (100 * two))
+assert two > 0.85
+
+for busy_shards in (1, 4, 16):
+    p = 0.01                                     # chance any one shard is slow
+    print("chance a query over %2d shards waits for a slow one: %4.1f percent" % (busy_shards, 100 * (1 - (1 - p) ** busy_shards)))
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Indexing a sharded table" rows={[
+  { option: "Local index", pros: "Cheap consistent writes", cons: "Scatter and gather reads", chooseWhen: "Queries usually include the shard key" },
+  { option: "Global index", pros: "Targeted reads", cons: "Cross-shard writes and lag", chooseWhen: "Frequent lookups by another field" },
+  { option: "Separate search system", pros: "Rich queries", cons: "Another copy to keep in step", chooseWhen: "Many ad hoc filters" }
+]} />
+
+## Pitfalls
+
+- Reading your own write from a lagging global index.
+- A popular index value creating a hot shard.
+- Scatter queries on a user-facing path with many shards.
+- Forgetting that uniqueness is hard to enforce across shards.
+- Adding indexes without counting the extra write cost.
+- Paginating scattered results without a stable order.
+
+## What would you choose and why?
+
+Users log in by email but data is sharded by user id. Where does the email lookup live, and how do you keep emails unique?
+
+## Quiz
+
+<Quiz id="sd-m07-secondary-index" tags={["databases", "sharding"]} questions={[
+  { type: "mcq", q: "What does a local index make expensive?", options: ["Queries without the shard key", "Writes", "Storage only"], answer: 0, explain: "They must ask every shard." },
+  { type: "mcq", q: "How is a global index partitioned?", options: ["By the indexed value", "By the row key", "Randomly"], answer: 0, explain: "So one shard answers." },
+  { type: "mcq", q: "What is the usual risk with a global index?", options: ["It lags behind the table", "It cannot be queried", "It blocks reads"], answer: 0, explain: "Updates are often asynchronous." },
+  { type: "mcq", q: "What grows with more shards in a scatter query?", options: ["The chance of waiting for a slow one", "Accuracy", "Nothing"], answer: 0, explain: "Any one can delay it." }
+]} />
