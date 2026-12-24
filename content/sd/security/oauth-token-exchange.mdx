@@ -1,0 +1,130 @@
+---
+title: "OAuth Token Exchange"
+track: sd
+module: security
+order: 16
+difficulty: hard
+estMinutes: 20
+prerequisites: ["sd/security/tokens-oauth-and-jwt"]
+tags: [oauth, tokens, least-privilege, microservices]
+type: lesson
+furtherReading:
+  - title: "RFC 8693: OAuth 2.0 Token Exchange"
+    url: https://www.rfc-editor.org/rfc/rfc8693
+---
+
+## Intuition
+
+A user calls a gateway, which calls a service, which calls another. **Forwarding the user's token** gives every service all the user's power. Instead, **swap it** for a narrower one at each hop.
+
+## Narrower at every hop
+
+A trusted issuer takes the incoming token and returns one with a single **audience**, **reduced scope**, a **short life** and a record of who is **acting**. Each service accepts **only tokens addressed to it**.
+
+It costs an extra call to the issuer, so results are often cached briefly.
+
+<ConceptWalkthrough title="A new token for each hop" nodes={[
+  {"id":"g","label":"Gateway","x":17,"y":50},
+  {"id":"i","label":"Issuer","x":50,"y":22},
+  {"id":"s","label":"Orders","x":83,"y":60},
+]} edges={[
+  {"from":"g","to":"i"},
+  {"from":"i","to":"s"},
+  {"from":"g","to":"s"},
+]} frames={[
+  {"title":"Present the token","note":"The gateway holds the user's token.","active":["g","i"],"values":{"g":"all"}},
+  {"title":"Issue a narrow one","note":"One audience, fewer scopes, short life.","active":["i"],"values":{"i":"orders"}},
+  {"title":"Call with it","note":"Orders accepts it; billing would not.","active":["g","s"],"values":{"s":"ok"}},
+]} />
+
+## Try it
+
+Billing refuses both the original token and the one meant for orders, the gateway may not skip a hop, and an edited name fails the signature. The final token names the user and **both services that acted**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import hmac
+import json
+
+SECRET = b"demo-only-signing-key"
+POLICY = {"gateway": {"orders"}, "orders": {"billing"}}        # who may call whom on a user's behalf
+
+def sign(claims):
+    body = json.dumps(claims, sort_keys=True)
+    return body, hmac.new(SECRET, body.encode(), hashlib.sha256).hexdigest()
+
+def check(token, me, now):
+    body, mac = token
+    if not hmac.compare_digest(mac, sign(json.loads(body))[1]):
+        raise PermissionError("bad signature")
+    claims = json.loads(body)
+    if claims["aud"] != me:
+        raise PermissionError("token is for " + claims["aud"])
+    if now >= claims["exp"]:
+        raise PermissionError("expired")
+    return claims
+
+def exchange(token, caller, audience, scope, now):
+    claims = check(token, caller, now)
+    if audience not in POLICY.get(caller, set()):
+        raise PermissionError(caller + " may not call " + audience)
+    granted = sorted(set(claims["scope"]) & set(scope))          # scope can only shrink
+    return sign({"sub": claims["sub"], "aud": audience, "scope": granted,
+                 "exp": min(claims["exp"], now + 60), "act": [caller] + claims.get("act", [])})
+
+def attempt(label, action):
+    try:
+        action()
+        print("%-40s allowed" % label)
+        return True
+    except PermissionError as e:
+        print("%-40s refused: %s" % (label, e))
+        return False
+
+user = sign({"sub": "asha", "aud": "gateway", "scope": ["orders:read", "orders:write", "billing:charge"], "exp": 3600})
+to_orders = exchange(user, "gateway", "orders", ["orders:write", "billing:charge", "admin"], 0)
+to_billing = exchange(to_orders, "orders", "billing", ["billing:charge"], 1)
+final = check(to_billing, "billing", 2)
+print("billing sees:", final)
+assert final["sub"] == "asha" and final["act"] == ["orders", "gateway"] and final["scope"] == ["billing:charge"]
+assert "admin" not in check(to_orders, "orders", 2)["scope"]
+
+assert not attempt("billing accepts the user's original token", lambda: check(user, "billing", 2))
+assert not attempt("billing accepts the token meant for orders", lambda: check(to_orders, "billing", 2))
+assert not attempt("the gateway calls billing directly", lambda: exchange(user, "gateway", "billing", ["billing:charge"], 0))
+assert not attempt("a stolen billing token a minute later", lambda: check(to_billing, "billing", 70))
+forged = (to_billing[0].replace("asha", "ravi"), to_billing[1])
+assert not attempt("the user name is edited", lambda: check(forged, "billing", 2))
+assert attempt("billing accepts its own token in time", lambda: check(to_billing, "billing", 30))
+`} />
+
+The demo uses a shared secret and its own claim format to stay short. Real systems use an authorization server and usually public key signatures.
+
+## Trade-offs
+
+<TradeOffs caption="Passing identity between services" rows={[
+  { option: "Forward the user token", pros: "Simple", cons: "Every service can do everything", chooseWhen: "A single trusted service" },
+  { option: "Service credential only", pros: "Easy to manage", cons: "User identity is lost", chooseWhen: "Background jobs" },
+  { option: "Token exchange", pros: "Least privilege with identity", cons: "Extra calls and policy", chooseWhen: "Chains of services" }
+]} />
+
+## Pitfalls
+
+- Not checking the audience claim.
+- Letting the new token gain scopes.
+- Long lifetimes that survive a theft.
+- Trusting claims before verifying the signature.
+- No policy on who may exchange for what.
+- Logging whole tokens.
+
+## What would you choose and why?
+
+A service processes a user's request hours later from a queue. What identity should it use then?
+
+## Quiz
+
+<Quiz id="sd-m15-token-exchange" tags={["security"]} questions={[
+  { type: "mcq", q: "Why not forward the user token?", options: ["Each service gets all its power", "It is too long", "It cannot be sent"], answer: 0, explain: "A compromise anywhere exposes everything." },
+  { type: "mcq", q: "What does the audience claim do?", options: ["Names who may accept it", "Sets the lifetime", "Encrypts it"], answer: 0, explain: "Others must refuse." },
+  { type: "mcq", q: "Can exchange add scopes?", options: ["It should not", "Always", "Only admin"], answer: 0, explain: "Power only narrows." },
+  { type: "mcq", q: "What records the services involved?", options: ["The actor claim", "The expiry", "The signature length"], answer: 0, explain: "It shows the delegation chain." }
+]} />

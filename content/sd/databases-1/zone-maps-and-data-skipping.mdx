@@ -1,0 +1,114 @@
+---
+title: "Zone Maps and Data Skipping"
+track: sd
+module: databases-1
+order: 11
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/databases-1/indexes-and-query-plans"]
+tags: [indexes, analytics, storage]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Block Range Index"
+    url: https://en.wikipedia.org/wiki/Block_Range_Index
+---
+
+## Intuition
+
+A full index over a huge table is **large** and costly to maintain. Instead, remember just the **smallest and largest** value in each block, and **skip** blocks that cannot match.
+
+## Two numbers per block
+
+A query for a range checks each block's **summary** first. It can only prove a block **irrelevant**, never that it matches, so surviving blocks are still **scanned**.
+
+It works when values are **physically clustered**, as with timestamps.
+
+<ConceptWalkthrough title="Skip what cannot match" nodes={[
+  {"id":"q","label":"Query","x":17,"y":50},
+  {"id":"a","label":"0-999","x":60,"y":20},
+  {"id":"b","label":"50000+","x":83,"y":50},
+  {"id":"c","label":"90000+","x":60,"y":78},
+]} edges={[
+  {"from":"q","to":"a"},
+  {"from":"q","to":"b"},
+  {"from":"q","to":"c"},
+]} frames={[
+  {"title":"Ask for a range","note":"Rows from 50000 to 50999.","active":["q"],"values":{"q":"range"}},
+  {"title":"Rule blocks out","note":"Their ranges do not overlap the query.","active":["a","c"],"values":{"a":"skip","c":"skip"}},
+  {"title":"Scan the rest","note":"Only one block must be read.","active":["q","b"],"values":{"b":"scan"}},
+]} />
+
+## Try it
+
+In order, finding 1,000 rows reads **1** of 100 blocks. Nearly in order reads **5**. Shuffled reads **all 100**. A single wild value makes its block match almost anything.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+BLOCK = 1000
+
+def build(values):
+    blocks = [values[i:i + BLOCK] for i in range(0, len(values), BLOCK)]
+    return blocks, [(min(b), max(b)) for b in blocks]      # two numbers per block
+
+def query(blocks, zones, lo, hi):
+    read, found = 0, 0
+    for block, (small, large) in zip(blocks, zones):
+        if large < lo or small > hi:
+            continue                                        # cannot contain a match
+        read += 1
+        found += sum(lo <= v <= hi for v in block)
+    return found, read
+
+rng = random.Random(65)
+ordered = list(range(100000))                               # like an insert timestamp
+almost = sorted(ordered, key=lambda v: v + rng.randint(-2000, 2000))
+shuffled = ordered[:]
+rng.shuffle(shuffled)
+
+for name, data in [("in order", ordered), ("nearly in order", almost), ("shuffled", shuffled)]:
+    blocks, zones = build(data)
+    found, read = query(blocks, zones, 50000, 50999)
+    assert found == sum(50000 <= v <= 50999 for v in data) == 1000
+    print("%-16s read %3d of %d blocks to find %d rows" % (name, read, len(blocks), found))
+
+blocks, zones = build(ordered)
+assert query(blocks, zones, 50000, 50999)[1] == 1
+blocks, zones = build(shuffled)
+assert query(blocks, zones, 50000, 50999)[1] == 100
+
+with_outlier = ordered[:]
+with_outlier[10] = 10**9                                    # one wild value widens its zone
+blocks, zones = build(with_outlier)
+print("one outlier: first block now spans", zones[0], "and is read by this query:", query(blocks, zones, 50000, 50999)[1], "blocks")
+assert query(blocks, zones, 50000, 50999)[1] == 2
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Finding rows" rows={[
+  { option: "B-tree index", pros: "Precise lookups", cons: "Large and slows writes", chooseWhen: "Selective point queries" },
+  { option: "Zone map", pros: "Tiny and cheap", cons: "Needs clustered data", chooseWhen: "Append-only analytics" },
+  { option: "Full scan", pros: "Nothing to maintain", cons: "Reads everything", chooseWhen: "Small tables or broad queries" }
+]} />
+
+## Pitfalls
+
+- Expecting benefit from randomly ordered data.
+- Updates that scatter values and widen ranges.
+- Outliers that stretch one block's summary.
+- Stale summaries after deletes.
+- Blocks so large that skipping saves little.
+- Assuming a surviving block contains a match.
+
+## What would you choose and why?
+
+Events arrive late by up to a day, and queries filter by event time. Would a zone map still help, and what would you change?
+
+## Quiz
+
+<Quiz id="sd-m03-zone-maps" tags={["databases"]} questions={[
+  { type: "mcq", q: "What is stored per block?", options: ["Minimum and maximum", "Every value", "A hash"], answer: 0, explain: "Two numbers summarise it." },
+  { type: "mcq", q: "What can it prove?", options: ["A block has no match", "A block has a match", "The row position"], answer: 0, explain: "Overlap only means maybe." },
+  { type: "mcq", q: "When does it help most?", options: ["Clustered values", "Random values", "Tiny tables"], answer: 0, explain: "Ranges stay narrow." },
+  { type: "mcq", q: "What does an outlier do?", options: ["Widens a range", "Deletes the map", "Nothing"], answer: 0, explain: "The block is read more often." }
+]} />

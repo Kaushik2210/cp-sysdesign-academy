@@ -1,0 +1,118 @@
+---
+title: "Consistent Hashing with Bounded Loads"
+track: sd
+module: load-balancing
+order: 9
+difficulty: hard
+estMinutes: 20
+prerequisites: ["sd/load-balancing/rendezvous-jump-and-maglev-hashing"]
+tags: [consistent-hashing, load-balancing, hot-keys]
+type: lesson
+furtherReading:
+  - title: "Google Research: Consistent hashing with bounded loads"
+    url: https://research.google/blog/consistent-hashing-with-bounded-loads/
+---
+
+## Intuition
+
+Consistent hashing keeps a key on the **same server**, which helps caching. But one **popular key** can overload that server. Give every server a **ceiling**, and let the overflow walk on.
+
+## Cap, then walk the ring
+
+Set the cap at a **factor** times the average load. A request goes to its usual server unless that one is **full**, in which case it takes the **next** one on the ring with room.
+
+A tight factor balances well but **moves more keys** off their home.
+
+<ConceptWalkthrough title="Spill to the next server" nodes={[
+  {"id":"k","label":"Key","x":17,"y":50},
+  {"id":"a","label":"Home","x":50,"y":25},
+  {"id":"b","label":"Next","x":83,"y":60},
+]} edges={[
+  {"from":"k","to":"a"},
+  {"from":"a","to":"b"},
+]} frames={[
+  {"title":"Hash the key","note":"It points at its home server.","active":["k","a"],"values":{"a":"ok"}},
+  {"title":"Home is full","note":"The load has reached the cap.","active":["a"],"values":{"a":"full"}},
+  {"title":"Walk on","note":"The next server with room takes it.","active":["a","b"],"values":{"b":"takes"}},
+]} />
+
+## Try it
+
+With no bound the busiest server gets **2,175** requests against an average of 1,000. A factor of **1.25** holds it at 1,250 with 22 percent moved; **1.05** holds 1,050 with 35 percent moved.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import bisect
+import hashlib
+import math
+import random
+
+def h(text):
+    return int(hashlib.sha1(text.encode()).hexdigest()[:12], 16)
+
+SERVERS = ["s%d" % i for i in range(10)]
+RING = sorted((h("%s#%d" % (s, v)), s) for s in SERVERS for v in range(100))
+POINTS = [p for p, _ in RING]
+
+def place(keys, factor=None):
+    load = {s: 0 for s in SERVERS}
+    where = []
+    for i, key in enumerate(keys):
+        # cap = factor times the average load, counting the key being placed
+        cap = math.inf if factor is None else math.ceil(factor * (i + 1) / len(SERVERS))
+        j = bisect.bisect(POINTS, h(key)) % len(RING)
+        while load[RING[j][1]] >= cap:
+            j = (j + 1) % len(RING)          # full: walk on to the next server
+        load[RING[j][1]] += 1
+        where.append(RING[j][1])
+    return load, where
+
+rng = random.Random(64)
+weights = [1 / (i + 1) for i in range(500)]                 # a few very popular keys
+keys = ["user%d" % k for k in rng.choices(range(500), weights, k=10000)]
+
+for factor in (None, 2.0, 1.25, 1.05):
+    load, where = place(keys, factor)
+    home = place(keys)[1]
+    moved = sum(a != b for a, b in zip(where, home)) / len(keys)
+    name = "no bound" if factor is None else "bound %.2f" % factor
+    print("%-11s busiest %4d, average 1000, moved off the home server %.0f%%" % (name, max(load.values()), 100 * moved))
+    if factor:
+        assert max(load.values()) <= math.ceil(factor * 1000)
+    assert sum(load.values()) == 10000
+
+plain = max(place(keys)[0].values())
+assert plain > 1250 >= max(place(keys, 1.25)[0].values())
+top = max(set(keys), key=keys.count)
+print("the most popular key has", keys.count(top), "requests; with bound 1.25 it is spread over", len({w for k, w in zip(keys, place(keys, 1.25)[1]) if k == top}), "servers")
+`} />
+
+The demo assigns requests once and never releases them. A live balancer counts requests in flight.
+
+## Trade-offs
+
+<TradeOffs caption="Keeping keys and load in order" rows={[
+  { option: "Plain consistent hashing", pros: "Best locality", cons: "Hot spots", chooseWhen: "Even key popularity" },
+  { option: "Bounded loads", pros: "Caps the busiest server", cons: "Some keys lose locality", chooseWhen: "Skewed traffic with caches" },
+  { option: "Least connections", pros: "Very even", cons: "No locality", chooseWhen: "Stateless servers" }
+]} />
+
+## Pitfalls
+
+- A factor so close to 1 that keys constantly move.
+- Load counts that differ between balancers.
+- Forgetting to release load when requests finish.
+- Expecting one key to stay on one server.
+- Capping by request count when costs differ widely.
+- Too few virtual nodes, which unbalances the ring itself.
+
+## What would you choose and why?
+
+Ten balancers each see only their own requests. How would that change the cap, and what could go wrong?
+
+## Quiz
+
+<Quiz id="sd-m05-bounded-loads" tags={["load-balancing"]} questions={[
+  { type: "mcq", q: "When does a request leave its home server?", options: ["When that server is at the cap", "Always", "At random"], answer: 0, explain: "Otherwise locality is kept." },
+  { type: "mcq", q: "What does a smaller factor cost?", options: ["More keys moved", "More servers", "Higher peak load"], answer: 0, explain: "Servers fill sooner." },
+  { type: "mcq", q: "What is the cap relative to?", options: ["The average load", "The largest key", "The clock"], answer: 0, explain: "It grows with total load." },
+  { type: "mcq", q: "Where does overflow go?", options: ["The next server on the ring with room", "A queue", "Nowhere"], answer: 0, explain: "The walk is deterministic." }
+]} />
