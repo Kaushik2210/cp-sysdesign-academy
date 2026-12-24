@@ -1,0 +1,138 @@
+---
+title: "Content-Addressed Storage"
+track: sd
+module: databases-2
+order: 18
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/databases-2/consistent-hashing"]
+tags: [hashing, deduplication, integrity, storage]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Content-addressable storage"
+    url: https://en.wikipedia.org/wiki/Content-addressable_storage
+---
+
+## Intuition
+
+Name each piece of data by the **hash of its contents**. Identical pieces get the **same name**, so they are stored once, and anyone can **check** that what came back is right.
+
+## Chunks and manifests
+
+A file becomes a list of **chunk hashes**. A new version stores only the chunks that **changed**. Data is never edited in place, so it caches well.
+
+Deleting is the hard part: a chunk may be **shared**, so remove it only when **nothing refers to it**.
+
+<ConceptWalkthrough title="Store each piece once" nodes={[
+  {"id":"v1","label":"File 1","x":20,"y":25},
+  {"id":"v2","label":"File 2","x":20,"y":75},
+  {"id":"c","label":"Chunks","x":75,"y":50},
+]} edges={[
+  {"from":"v1","to":"c"},
+  {"from":"v2","to":"c"},
+]} frames={[
+  {"title":"Save the first","note":"Every chunk is stored under its hash.","active":["v1","c"],"values":{"c":"100"}},
+  {"title":"Save an edit","note":"Only the changed chunk is new.","active":["v2","c"],"values":{"c":"101"}},
+  {"title":"Share the rest","note":"Both lists point to the same pieces.","active":["v1","v2","c"],"values":{"c":"shared"}},
+]} />
+
+## Try it
+
+Three 100 KB files, one with a changed byte, take **101** chunks. But inserting one byte at the front shifts every fixed boundary and stores **everything again**. A flipped byte is **detected** on read.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import random
+
+class Store:
+    def __init__(self):
+        self.chunks = {}
+        self.files = {}
+
+    def put(self, name, data, size=1024):
+        keys = []
+        for i in range(0, len(data), size):
+            piece = data[i:i + size]
+            key = hashlib.sha256(piece).hexdigest()      # the name is the content
+            self.chunks.setdefault(key, piece)
+            keys.append(key)
+        self.files[name] = keys
+
+    def get(self, name):
+        out = b""
+        for key in self.files[name]:
+            piece = self.chunks[key]
+            if hashlib.sha256(piece).hexdigest() != key:
+                raise ValueError("damaged chunk")
+            out += piece
+        return out
+
+    def stored(self):
+        return sum(map(len, self.chunks.values()))
+
+    def collect(self):
+        live = {k for keys in self.files.values() for k in keys}
+        dead = [k for k in self.chunks if k not in live]
+        for k in dead:
+            del self.chunks[k]
+        return len(dead)
+
+rng = random.Random(27)
+original = rng.randbytes(100 * 1024)
+s = Store()
+s.put("v1", original)
+edited = original[:50000] + b"X" + original[50001:]
+s.put("v2", edited)
+s.put("copy", original)
+assert s.get("v1") == original and s.get("v2") == edited
+print("three files of 100 KB each, stored bytes:", s.stored())
+assert s.stored() == 101 * 1024
+
+shifted = b"!" + original
+s.put("shifted", shifted)
+print("insert one byte at the front, new bytes stored:", s.stored() - 101 * 1024)
+assert s.stored() - 101 * 1024 > 100 * 1024
+
+del s.files["v2"], s.files["shifted"]
+print("chunks removed by cleanup:", s.collect())
+assert s.get("v1") == original
+
+key = s.files["v1"][0]
+s.chunks[key] = b"?" + s.chunks[key][1:]
+try:
+    s.get("v1")
+    raise AssertionError("not detected")
+except ValueError as e:
+    print("reading after a flipped byte:", e)
+`} />
+
+Cutting chunks where the content says, instead of at fixed sizes, survives insertions.
+
+## Trade-offs
+
+<TradeOffs caption="How to cut data" rows={[
+  { option: "Whole objects", pros: "Simple", cons: "A tiny change stores it all again", chooseWhen: "Small or unchanging files" },
+  { option: "Fixed size chunks", pros: "Cheap to compute", cons: "Insertions defeat it", chooseWhen: "Appends and in-place edits" },
+  { option: "Content-defined chunks", pros: "Survives insertions", cons: "More processing", chooseWhen: "Backups and file sync" }
+]} />
+
+## Pitfalls
+
+- Deleting a chunk that another file still uses.
+- Cleanup racing with a new upload of the same chunk.
+- Very small chunks that make indexes huge.
+- Leaking whether someone else already holds a file.
+- Using a broken hash function.
+- Assuming a matching name means the stored bytes are still intact.
+
+## What would you choose and why?
+
+A shared backup service deduplicates across customers. What could one customer learn about another, and how would you prevent it?
+
+## Quiz
+
+<Quiz id="sd-m07-content-addressed" tags={["databases", "storage"]} questions={[
+  { type: "mcq", q: "What names a chunk?", options: ["A hash of its contents", "A counter", "The file name"], answer: 0, explain: "Same content, same name." },
+  { type: "mcq", q: "What defeats fixed size chunking?", options: ["Inserting bytes near the start", "Appending at the end", "Reading twice"], answer: 0, explain: "All later boundaries move." },
+  { type: "mcq", q: "When may a chunk be removed?", options: ["When nothing refers to it", "When any file is deleted", "After a day"], answer: 0, explain: "It may be shared." },
+  { type: "mcq", q: "How is damage detected?", options: ["Hash the bytes and compare with the name", "Check the size only", "It cannot be"], answer: 0, explain: "The name is a checksum." }
+]} />

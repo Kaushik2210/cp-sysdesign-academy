@@ -1,0 +1,131 @@
+---
+title: "Sequence Numbers and Gap Detection"
+track: sd
+module: queues-and-streaming
+order: 10
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/queues-and-streaming/delivery-semantics-and-idempotency"]
+tags: [ordering, sequence-numbers, reliability]
+type: lesson
+furtherReading:
+  - title: "RFC 9293: Transmission Control Protocol"
+    url: https://www.rfc-editor.org/rfc/rfc9293
+---
+
+## Intuition
+
+Messages can arrive **late, twice, out of order, or never**. If the sender **numbers** them, the receiver can tell which of these happened.
+
+## Hold, release, ask
+
+Keep the **next expected number**. Anything older is a **duplicate**. Newer items wait in a **buffer** until the gap before them fills; then they are released together. A gap that stays open is **requested again**.
+
+The buffer needs a **limit**, so a sender cannot fill memory.
+
+<ConceptWalkthrough title="Wait for the missing one" nodes={[
+  {"id":"in","label":"Arrive","x":17,"y":50},
+  {"id":"b","label":"Buffer","x":50,"y":75},
+  {"id":"out","label":"Deliver","x":83,"y":50},
+]} edges={[
+  {"from":"in","to":"b"},
+  {"from":"in","to":"out"},
+  {"from":"b","to":"out"},
+]} frames={[
+  {"title":"In order","note":"0 and 1 go straight through.","active":["in","out"],"values":{"out":"0 1"}},
+  {"title":"A gap","note":"3 and 4 wait because 2 is missing.","active":["in","b"],"values":{"b":"3 4"}},
+  {"title":"Gap filled","note":"2 arrives and the run is released.","active":["in","b","out"],"values":{"out":"2 3 4"}},
+]} />
+
+## Try it
+
+After receiving 0, 1, 3, 4 and 6 the receiver knows **2 and 5** are missing. Across **500** runs with loss, shuffling and duplicates, every item is delivered **once and in order**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Receiver:
+    def __init__(self, window):
+        self.expected = 0
+        self.held = {}
+        self.delivered = []
+        self.window = window
+
+    def receive(self, seq, value):
+        if seq < self.expected or seq in self.held:
+            return "duplicate"
+        if seq >= self.expected + self.window:
+            return "too far ahead"
+        self.held[seq] = value
+        while self.expected in self.held:              # release everything now in order
+            self.delivered.append(self.held.pop(self.expected))
+            self.expected += 1
+        return "ok"
+
+    def missing(self):
+        top = max(self.held, default=self.expected - 1)
+        return [s for s in range(self.expected, top) if s not in self.held]
+
+r = Receiver(8)
+for seq in (0, 1, 3, 4, 1, 6):
+    print("got %d -> %-9s delivered up to %d, missing %s" % (seq, r.receive(seq, seq), r.expected - 1, r.missing()))
+assert r.missing() == [2, 5]
+r.receive(2, 2)
+r.receive(5, 5)
+assert r.delivered == list(range(7))
+
+rng = random.Random(28)
+for _ in range(500):
+    n = rng.randint(1, 60)
+    r = Receiver(16)
+    pending = list(range(n))
+    rounds = 0
+    while r.expected < n:
+        rounds += 1
+        assert rounds < 500
+        window = [s for s in pending if r.expected <= s < r.expected + 16]
+        rng.shuffle(window)
+        for s in window:
+            if rng.random() < 0.7:                      # 30 percent are lost
+                r.receive(s, s)
+                if rng.random() < 0.2:
+                    assert r.receive(s, s) == "duplicate"
+        assert len(r.held) < 16
+    assert r.delivered == list(range(n))
+print("500 lossy, shuffled, duplicating runs: every item delivered once, in order")
+
+plain, seen = [], [0, 2, 1, 1]
+plain.extend(seen)
+print("without sequence handling the application sees:", plain)
+`} />
+
+The demo has the sender repeat anything undelivered. A real protocol needs acknowledgements and timers.
+
+## Trade-offs
+
+<TradeOffs caption="Handling order" rows={[
+  { option: "Strict order with buffering", pros: "Simple for the application", cons: "One loss delays everything behind it", chooseWhen: "Operations that depend on each other" },
+  { option: "Order per key", pros: "Unrelated items do not wait", cons: "A counter for every key", chooseWhen: "Many independent entities" },
+  { option: "No ordering", pros: "Lowest latency", cons: "Application must cope", chooseWhen: "Latest value wins or commutative updates" }
+]} />
+
+## Pitfalls
+
+- An unbounded reorder buffer.
+- Numbers that wrap around and are mistaken for old ones.
+- A restarted sender beginning again at zero.
+- Waiting for ever for a message that was never sent.
+- Using timestamps where gaps must be detected.
+- Forgetting to persist the expected number.
+
+## What would you choose and why?
+
+A market data feed loses one message in a million. Should clients stall, skip ahead, or fetch a snapshot?
+
+## Quiz
+
+<Quiz id="sd-m08-sequence-gaps" tags={["queues"]} questions={[
+  { type: "mcq", q: "A number below the expected one is?", options: ["A duplicate", "A gap", "An error in order"], answer: 0, explain: "It was already delivered." },
+  { type: "mcq", q: "What happens to items after a gap?", options: ["They are held", "They are dropped always", "They are delivered first"], answer: 0, explain: "Order is preserved." },
+  { type: "mcq", q: "Why limit the buffer?", options: ["To bound memory", "To increase loss", "To sort faster"], answer: 0, explain: "A missing item could block for long." },
+  { type: "mcq", q: "Why are timestamps weak for gap detection?", options: ["They do not show what is missing", "They are too short", "They are numbers"], answer: 0, explain: "There is no next expected time." }
+]} />

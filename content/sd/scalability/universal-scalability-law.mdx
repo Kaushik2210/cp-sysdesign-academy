@@ -1,0 +1,106 @@
+---
+title: "The Universal Scalability Law"
+track: sd
+module: scalability
+order: 17
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/scalability/queueing-and-littles-law"]
+tags: [scalability, modelling, capacity]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Neil J. Gunther, author of the Universal Scalability Law"
+    url: https://en.wikipedia.org/wiki/Neil_J._Gunther
+---
+
+## Intuition
+
+Doubling the machines rarely doubles the throughput. Some work **queues behind a single point**, and nodes spend time **agreeing with each other**. The second cost can make a bigger system **slower**.
+
+## Two constants
+
+Relative throughput for n nodes is **n / (1 + a(n - 1) + b n(n - 1))**. **a** is contention, the serial share; **b** is coherency, the cost of every node talking to every other.
+
+With b = 0 this is Amdahl's law and throughput approaches **1 / a**. With b above zero there is a **peak** near the square root of (1 - a) / b.
+
+<ConceptWalkthrough title="Where scaling bends" nodes={[
+  {"id":"lin","label":"Linear","x":17,"y":50},
+  {"id":"ser","label":"Serial","x":50,"y":50},
+  {"id":"coh","label":"Crosstalk","x":83,"y":50},
+]} edges={[
+  {"from":"lin","to":"ser"},
+  {"from":"ser","to":"coh"},
+]} frames={[
+  {"title":"Ideal growth","note":"Independent work scales in a straight line.","active":["lin"],"values":{"lin":"128x"}},
+  {"title":"A serial part","note":"Five percent caps the gain below twenty.","active":["lin","ser"],"values":{"ser":"17x"}},
+  {"title":"Add coordination","note":"Past the peak, more nodes lose throughput.","active":["ser","coh"],"values":{"coh":"5x"}},
+]} />
+
+## Try it
+
+With 5 percent serial work and a small coordination cost, 32 nodes give **9.0** times one node but 128 give only **5.4**. The best size is **31**. Both constants can be **fitted** from measurements.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from math import sqrt
+
+def throughput(n, alpha, beta):
+    # alpha: share of work done one at a time; beta: cost of nodes agreeing with each other
+    return n / (1 + alpha * (n - 1) + beta * n * (n - 1))
+
+def best_size(alpha, beta):
+    return sqrt((1 - alpha) / beta)
+
+for name, alpha, beta in (("independent", 0.0, 0.0), ("some serial work", 0.05, 0.0), ("plus coordination", 0.05, 0.001)):
+    print("%-18s" % name, "  ".join("%d nodes %5.1f" % (n, throughput(n, alpha, beta)) for n in (1, 8, 32, 128)))
+
+assert throughput(128, 0, 0) == 128
+assert throughput(10 ** 9, 0.05, 0) < 20
+print("with 5 percent serial work the ceiling is 1 / 0.05 = 20")
+
+peak = max(range(1, 2000), key=lambda n: throughput(n, 0.05, 0.001))
+print("best size with coordination: %d by search, %.1f by formula" % (peak, best_size(0.05, 0.001)))
+assert abs(peak - best_size(0.05, 0.001)) < 1
+assert throughput(128, 0.05, 0.001) < throughput(32, 0.05, 0.001)
+
+# recover the two constants from three measurements by solving the linear equations
+alpha, beta = 0.08, 0.002
+measured = {n: throughput(n, alpha, beta) for n in (4, 16)}
+# n / X - 1 = a (n - 1) + b n (n - 1), divided by (n - 1) gives a + b n
+points = [(n, (n / x - 1) / (n - 1)) for n, x in measured.items()]
+(n1, y1), (n2, y2) = points
+fit_beta = (y2 - y1) / (n2 - n1)
+fit_alpha = y1 - fit_beta * n1
+print("fitted from two measurements: alpha %.3f, beta %.4f" % (fit_alpha, fit_beta))
+assert abs(fit_alpha - alpha) < 1e-9 and abs(fit_beta - beta) < 1e-9
+`} />
+
+Real measurements are noisy, so fit many points and treat predictions far beyond them with caution.
+
+## Trade-offs
+
+<TradeOffs caption="Raising the ceiling" rows={[
+  { option: "Shrink serial work", pros: "Raises the limit", cons: "Often needs redesign", chooseWhen: "A lock or single writer dominates" },
+  { option: "Cut coordination", pros: "Removes the peak", cons: "Weaker consistency or partitioning", chooseWhen: "Throughput falls as nodes are added" },
+  { option: "Split into cells", pros: "Each cell stays below its peak", cons: "Routing and cross-cell work", chooseWhen: "One cluster has reached its best size" }
+]} />
+
+## Pitfalls
+
+- Extrapolating from two small sizes without checking.
+- Changing the workload between measurements.
+- Treating a saturated downstream system as coherency cost.
+- Adding nodes past the peak to fix slowness.
+- Confusing throughput with latency.
+- Ignoring that the constants change with each release.
+
+## What would you choose and why?
+
+Throughput rose up to 20 nodes and then fell. What would you measure first, and what design changes might move the peak?
+
+## Quiz
+
+<Quiz id="sd-m10-usl" tags={["scalability"]} questions={[
+  { type: "mcq", q: "What can make throughput fall as nodes are added?", options: ["Coordination between nodes", "Serial work alone", "Faster disks"], answer: 0, explain: "It grows with the square of n." },
+  { type: "mcq", q: "With no coordination cost, what is the ceiling?", options: ["1 divided by the serial share", "Unlimited", "n squared"], answer: 0, explain: "This is Amdahl's law." },
+  { type: "mcq", q: "Where do the constants come from?", options: ["Fitting measurements", "A standard table", "The programming language"], answer: 0, explain: "Each system has its own." },
+  { type: "mcq", q: "What does splitting into cells do?", options: ["Keeps each group below its peak", "Removes all serial work", "Adds coherency"], answer: 0, explain: "Fewer nodes need to agree." }
+]} />
