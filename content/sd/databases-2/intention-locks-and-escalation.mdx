@@ -1,0 +1,125 @@
+---
+title: "Intention Locks and Lock Escalation"
+track: sd
+module: databases-2
+order: 14
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/databases-1/acid-and-transactions"]
+tags: [locking, intention-locks, lock-escalation, concurrency]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: Explicit locking"
+    url: https://www.postgresql.org/docs/current/explicit-locking.html
+---
+
+## Intuition
+
+A database locks single rows so writers can work side by side. But someone who wants to lock the **whole table** must not have to inspect **every row** for existing locks.
+
+## Intention locks
+
+Before locking a row, a transaction puts an **intention** lock on the table: **IS** (will read some rows) or **IX** (will write some rows). A request for the whole table only has to check the table's own locks.
+
+Intention locks are **compatible with each other**, so row writers do not block each other at the table. **Lock escalation** is the opposite move: replace very many row locks with **one table lock** to save memory, at the cost of concurrency.
+
+<ConceptWalkthrough title="Announce intent at the top" nodes={[
+  {"id":"tx","label":"Writer","x":18,"y":50},
+  {"id":"tbl","label":"Table","x":50,"y":25},
+  {"id":"row","label":"Row","x":82,"y":70},
+]} edges={[
+  {"from":"tx","to":"tbl"},
+  {"from":"tbl","to":"row"},
+]} frames={[
+  {"title":"Mark the table","note":"The writer takes an intention lock first.","active":["tx","tbl"],"values":{"tbl":"IX"}},
+  {"title":"Lock the row","note":"Then it locks just the row it changes.","active":["tbl","row"],"values":{"row":"X"}},
+  {"title":"One check decides","note":"A whole-table request sees IX and waits.","active":["tbl"],"values":{"tbl":"wait"}},
+]} />
+
+## Try it
+
+The demo prints the standard compatibility table and checks it against what each mode allows. With intention locks, a table request inspects **1** lock instead of up to a million rows. After escalation another writer is blocked **100** percent of the time, against about **5** percent with 5,000 row locks out of 100,000.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+MODES = ("IS", "IX", "S", "SIX", "X")
+# which pairs of modes two transactions may hold on the same object
+COMPATIBLE = {("IS", "IS"), ("IS", "IX"), ("IS", "S"), ("IS", "SIX"),
+              ("IX", "IX"), ("S", "S")}
+
+def compatible(a, b):
+    return (a, b) in COMPATIBLE or (b, a) in COMPATIBLE
+
+def meaning(mode):
+    # what the mode lets its holder do: (reads all rows, writes all rows, reads some, writes some)
+    return {"IS": (0, 0, 1, 0), "IX": (0, 0, 1, 1), "S": (1, 0, 1, 0),
+            "SIX": (1, 0, 1, 1), "X": (1, 1, 1, 1)}[mode]
+
+def conflicts(a, b):
+    # two holders clash if one covers ALL rows in a way the other's row use can collide with
+    ra, wa, sa, ta = meaning(a)
+    rb, wb, sb, tb = meaning(b)
+    return bool((wa and sb) or (wb and sa) or (ra and tb) or (rb and ta))
+
+for a in MODES:
+    for b in MODES:
+        assert compatible(a, b) == (not conflicts(a, b))
+print("compatibility table agrees with what each mode allows")
+print("       " + " ".join("%4s" % m for m in MODES))
+for a in MODES:
+    print("  %-4s " % a + " ".join("%4s" % ("yes" if compatible(a, b) else "-") for b in MODES))
+
+rows = 1000000
+print("a table lock check after 1 writer updates 500 rows:")
+print("  without intention locks, rows to inspect in the worst case: %d" % rows)
+print("  with an IX lock on the table, locks to inspect: 1")
+
+def locks_held(touched, threshold):
+    return 1 if touched >= threshold else touched + 1        # row locks plus the intention lock
+
+for touched in (10, 4999, 5000):
+    print("  touching %5d rows with escalation at 5000: %5d locks held" % (touched, locks_held(touched, 5000)))
+
+rng = random.Random(5)
+blocked = {"row locks": 0, "escalated to table": 0}
+for _ in range(10000):
+    mine = set(rng.sample(range(100000), 5000))
+    other = rng.randrange(100000)                             # another writer wants one row
+    blocked["row locks"] += other in mine
+    blocked["escalated to table"] += 1
+for name, count in blocked.items():
+    print("another writer blocked with %-20s %5.1f percent of the time" % (name, count / 100))
+assert blocked["row locks"] < 800
+`} />
+
+Products differ. SQL Server escalates locks; PostgreSQL has table modes like these but does not escalate row locks.
+
+## Trade-offs
+
+<TradeOffs caption="Lock granularity" rows={[
+  { option: "Row locks", pros: "High concurrency", cons: "More memory and bookkeeping", chooseWhen: "Small targeted updates" },
+  { option: "Table lock", pros: "Cheap to manage", cons: "Blocks everyone", chooseWhen: "Bulk maintenance" },
+  { option: "Automatic escalation", pros: "Bounds lock memory", cons: "Sudden blocking", chooseWhen: "The engine does it; batch large jobs to avoid it" }
+]} />
+
+## Pitfalls
+
+- One huge update that escalates and stalls the whole application.
+- Assuming an intention lock protects any particular row.
+- Running a schema change that needs an exclusive table lock behind a long transaction.
+- Holding locks while waiting for user input.
+- Taking locks in different orders and deadlocking.
+- Assuming every database behaves like the one you know.
+
+## What would you choose and why?
+
+A nightly job updates two million rows of a table that serves live traffic. How would you run it?
+
+## Quiz
+
+<Quiz id="sd-m07-intention-locks" tags={["databases", "locking"]} questions={[
+  { type: "mcq", q: "Why do intention locks exist?", options: ["So a table request need not scan row locks", "To encrypt rows", "To speed reads of one row"], answer: 0, explain: "They summarise what is below." },
+  { type: "mcq", q: "Are IX and IX compatible?", options: ["Yes", "No", "Only for reads"], answer: 0, explain: "They may be writing different rows." },
+  { type: "mcq", q: "What does escalation trade?", options: ["Concurrency for less lock memory", "Safety for speed", "Disk for network"], answer: 0, explain: "One big lock replaces many." },
+  { type: "mcq", q: "How do you avoid escalation on a big job?", options: ["Work in small batches", "Use one transaction", "Disable indexes"], answer: 0, explain: "Each batch holds few locks." }
+]} />

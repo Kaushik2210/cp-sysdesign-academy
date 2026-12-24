@@ -1,0 +1,112 @@
+---
+title: "Distributed Joins: Broadcast or Shuffle"
+track: sd
+module: databases-2
+order: 15
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/databases-2/sharding-and-partitioning"]
+tags: [distributed-sql, joins, shuffle, skew]
+type: lesson
+furtherReading:
+  - title: "Apache Spark documentation: Join strategy hints"
+    url: https://spark.apache.org/docs/latest/sql-performance-tuning.html
+---
+
+## Intuition
+
+To join two tables spread over many machines, **matching rows must meet on the same machine**. The question is which data to move.
+
+## Two strategies
+
+**Broadcast:** copy the **small table** to every node; the big table stays put. Cost grows with the small table times the number of nodes.
+
+**Shuffle:** send rows of **both tables** to a node chosen by the **join key**. Cost grows with both sizes, and a very common key sends a huge share to **one node**. If the data is already partitioned by that key, nothing needs to move.
+
+<ConceptWalkthrough title="Bring matching rows together" nodes={[
+  {"id":"big","label":"Big","x":18,"y":30},
+  {"id":"sm","label":"Small","x":18,"y":72},
+  {"id":"node","label":"Node","x":78,"y":50},
+]} edges={[
+  {"from":"big","to":"node"},
+  {"from":"sm","to":"node"},
+]} frames={[
+  {"title":"Data is spread out","note":"Each node holds part of both tables.","active":["big","sm"],"values":{"node":"8"}},
+  {"title":"Broadcast the small","note":"Every node gets a full copy of the small table.","active":["sm","node"],"values":{"sm":"copy"}},
+  {"title":"Or shuffle by key","note":"Both sides move to the node that owns the key.","active":["big","sm","node"],"values":{"node":"hash"}},
+]} />
+
+## Try it
+
+8 nodes, 200,000 rows on the big side. With a small side of 1,000 rows, broadcast moves **7,000** rows against about **175,000** for shuffle. At 100,000 rows broadcast moves **700,000** and loses. When half the rows share one key, the busiest node gets **112,514** rows instead of 25,000.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from collections import Counter
+
+NODES = 8
+
+def shuffle_join(big, small):
+    place = random.Random(11)                      # rows start on random nodes
+    moved = sum(1 for k, _ in big + small if place.randrange(NODES) != k % NODES)
+    load = Counter(k % NODES for k, _ in big)
+    return moved, load
+
+def broadcast_join(big, small):
+    moved = len(small) * (NODES - 1)
+    load = Counter(i % NODES for i in range(len(big)))
+    return moved, load
+
+def reference(big, small):
+    names = dict(small)
+    return sorted((k, v, names[k]) for k, v in big if k in names)
+
+rng = random.Random(9)
+big = [(rng.randrange(1000), i) for i in range(200000)]
+for small_size in (100, 1000, 100000):
+    small = [(k, "c%d" % k) for k in range(small_size)]
+    s, _ = shuffle_join(big, small)
+    b, _ = broadcast_join(big, small)
+    print("small side %6d rows: shuffle moves %7d rows, broadcast moves %7d" % (small_size, s, b))
+
+small = [(k, "c%d" % k) for k in range(1000)]
+assert len(reference(big, small)) == len(big)
+
+skewed = [(7 if rng.random() < 0.5 else rng.randrange(1000), i) for i in range(200000)]
+_, load = shuffle_join(skewed, small)
+print("half the rows share one key, shuffle join: busiest node %d rows, average %d" % (max(load.values()), len(skewed) // NODES))
+_, load2 = broadcast_join(skewed, small)
+print("same data, broadcast join: busiest node %d rows" % max(load2.values()))
+assert max(load.values()) > 3 * len(skewed) // NODES and max(load2.values()) == len(skewed) // NODES
+`} />
+
+This counts rows moved and placed, not run time, which also depends on memory and network.
+
+## Trade-offs
+
+<TradeOffs caption="Join strategies" rows={[
+  { option: "Broadcast", pros: "Big table does not move; immune to key skew", cons: "Small side must fit in memory", chooseWhen: "One side is small" },
+  { option: "Shuffle", pros: "Works for two large tables", cons: "Heavy network; hot keys", chooseWhen: "Both sides are large" },
+  { option: "Co-partitioned", pros: "No movement", cons: "Must be planned in advance", chooseWhen: "A join you run constantly" }
+]} />
+
+## Pitfalls
+
+- Broadcasting a table that is larger than the statistics claimed.
+- Ignoring a dominant or null key.
+- Filtering after the join instead of before moving data.
+- Selecting every column, which inflates what is shuffled.
+- Partitioning by a key your joins never use.
+- Trusting stale statistics when the planner picks a strategy.
+
+## What would you choose and why?
+
+An orders table of billions of rows joins a table of 200 countries and a table of 50 million customers. Which strategy for each, and why?
+
+## Quiz
+
+<Quiz id="sd-m07-distributed-joins" tags={["databases"]} questions={[
+  { type: "mcq", q: "When is broadcast best?", options: ["One side is small", "Both are huge", "Never"], answer: 0, explain: "Copying little is cheap." },
+  { type: "mcq", q: "What does shuffle use to place rows?", options: ["The join key", "Arrival time", "Random choice"], answer: 0, explain: "Equal keys land together." },
+  { type: "mcq", q: "What hurts a shuffle join most?", options: ["A very common key", "Many columns only", "Small tables"], answer: 0, explain: "One node gets the load." },
+  { type: "mcq", q: "When is no movement needed?", options: ["Both are partitioned by the join key", "Both are sorted by time", "Both are indexed"], answer: 0, explain: "Matches are already local." }
+]} />

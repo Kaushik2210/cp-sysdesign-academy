@@ -1,0 +1,110 @@
+---
+title: "Certificate Rotation Without Outages"
+track: sd
+module: security
+order: 14
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/security/tls-encryption-and-key-management"]
+tags: [certificates, tls, rotation, operations]
+type: lesson
+furtherReading:
+  - title: "Lets Encrypt: Frequently asked questions"
+    url: https://letsencrypt.org/docs/faq/
+---
+
+## Intuition
+
+Certificates **expire**, and the authority that signs them is replaced from time to time. Changing either on a running system can break every connection at once if done in the wrong order.
+
+## Overlap, then switch
+
+To change the signing authority: first make every client **trust both** the old and new one. Only then give servers **new certificates**. When none use the old one, **remove it** from the clients.
+
+For ordinary expiry, renew **automatically** and **well before** the end date, so a failed renewal can be noticed and fixed, and monitor the certificate **actually being served**.
+
+<ConceptWalkthrough title="Trust both before switching" nodes={[
+  {"id":"cli","label":"Client","x":20,"y":50},
+  {"id":"srv","label":"Server","x":80,"y":50},
+]} edges={[
+  {"from":"cli","to":"srv"},
+]} frames={[
+  {"title":"Add the new root","note":"Clients accept old and new before anything changes.","active":["cli"],"values":{"cli":"both","srv":"old"}},
+  {"title":"Swap the server","note":"The new certificate is already trusted.","active":["srv","cli"],"values":{"srv":"new"}},
+  {"title":"Remove the old","note":"Only after no server presents it.","active":["cli"],"values":{"cli":"new"}},
+]} />
+
+## Try it
+
+10 clients and 4 servers, updated one at a time. Changing servers first, or clients first to trust only the new authority, gives **280** failed handshakes in 560 checks. Trusting both, swapping, then dropping the old gives **0**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`def run(plan, clients=10, servers=4, steps=40):
+    # each step, one client or server may be updated; a handshake works if the client trusts the server's issuer
+    trust = [{"old"} for _ in range(clients)]
+    cert = ["old"] * servers
+    failures = checks = 0
+    for action, target in plan:
+        if action == "trust":
+            trust[target[0]] = set(target[1])
+        else:
+            cert[target[0]] = target[1]
+        for c in range(clients):
+            for s in range(servers):
+                checks += 1
+                failures += cert[s] not in trust[c]
+    return failures, checks
+
+def clients_to(cas, clients=10):
+    return [("trust", (c, cas)) for c in range(clients)]
+
+def servers_to(issuer, servers=4):
+    return [("cert", (s, issuer)) for s in range(servers)]
+
+plans = (
+    ("swap servers first", servers_to("new") + clients_to(("new",))),
+    ("swap clients first", clients_to(("new",)) + servers_to("new")),
+    ("trust both, swap, drop old", clients_to(("old", "new")) + servers_to("new") + clients_to(("new",))),
+)
+results = []
+for name, plan in plans:
+    failures, checks = run(plan)
+    results.append(failures)
+    print("%-28s %4d failed handshakes in %d checks" % (name, failures, checks))
+assert results[0] > 0 and results[1] > 0 and results[2] == 0
+
+# expiry: renew early enough that a missed attempt still leaves time
+lifetime = 90
+for renew_at in (89, 60):
+    margin = lifetime - renew_at
+    print("renew on day %d of %d: %d days left to notice and fix a failed renewal" % (renew_at, lifetime, margin))
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Keeping certificates current" rows={[
+  { option: "Manual renewal", pros: "No tooling", cons: "Forgotten dates cause outages", chooseWhen: "Very few certificates, with reminders" },
+  { option: "Automated issuance", pros: "Short lifetimes become practical", cons: "The automation must be monitored", chooseWhen: "Almost always" },
+  { option: "Mesh-managed certificates", pros: "Rotation is handled for every service", cons: "Another system to run", chooseWhen: "Many internal services using mutual TLS" }
+]} />
+
+## Pitfalls
+
+- Renewing the file but never reloading the process that serves it.
+- Clients that pin one certificate and break on renewal.
+- Forgetting old devices whose trust store cannot be updated.
+- Monitoring the file on disk instead of the live endpoint.
+- Renewing everything on the same day.
+- No plan for a key that has leaked, which needs immediate replacement.
+
+## What would you choose and why?
+
+Your internal authority expires in a year, and some clients update only every six months. What would you start now?
+
+## Quiz
+
+<Quiz id="sd-m15-cert-rotation" tags={["security", "tls"]} questions={[
+  { type: "mcq", q: "What comes first when changing authority?", options: ["Clients trust both", "Servers switch", "Old root is removed"], answer: 0, explain: "Trust must precede use." },
+  { type: "mcq", q: "Why renew early?", options: ["Time to fix a failed renewal", "It is cheaper", "It encrypts better"], answer: 0, explain: "Margin matters." },
+  { type: "mcq", q: "What should monitoring check?", options: ["The certificate the endpoint serves", "Only the file", "The calendar"], answer: 0, explain: "A process may still hold the old one." },
+  { type: "mcq", q: "When is the old root removed?", options: ["After no server uses it", "Immediately", "Never"], answer: 0, explain: "Removing it early breaks connections." }
+]} />
