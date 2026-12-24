@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("601");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("604");
   });
 });
 
@@ -793,7 +793,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 309 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 312 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2207,6 +2207,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/databases-2/bloom-filter-semi-joins/", [
       ["Send the sieve first","Join for real"],
+    ], true],
+    ["/cp/math-basics/water-jug-puzzle/", [
+      ["States and moves","Reach the goal"],
+    ], true],
+    ["/cp/math-basics/pythagorean-triples/", [
+      ["From two numbers to a triple","Scale it"],
+    ], true],
+    ["/cp/dynamic-programming/integer-partitions/", [
+      ["Add one size at a time","Allow every size"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
