@@ -1,0 +1,123 @@
+---
+title: "Linear Feedback Shift Registers"
+track: cp
+module: math-basics
+order: 18
+difficulty: medium
+estMinutes: 30
+prerequisites: ["cp/math-basics/modular-arithmetic"]
+tags: [lfsr, pseudo-random, gf2, xor, bits]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Linear-feedback shift register"
+    url: https://en.wikipedia.org/wiki/Linear-feedback_shift_register
+---
+
+## Intuition
+
+Shift a row of bits along, output the bit that falls off, and feed back the **xor of a few chosen positions**. This tiny machine produces long sequences that look random and is very cheap in hardware.
+
+## Period
+
+With w bits there are 2^w states, and the **all-zero state stays zero**. So the longest possible cycle is **2^w - 1**. It is reached only when the chosen positions (the **taps**) correspond to a **primitive polynomial** over the two-element field. A good set visits every nonzero state once.
+
+## Why it is not secure
+
+Every new bit is a **linear** equation in earlier ones. From **2w** output bits you can solve for the taps by elimination and **predict everything after**. Use it for test patterns and scrambling, never for secrets.
+
+<ConceptWalkthrough title="Shift and feed back" nodes={[
+  {"id":"reg","label":"Bits","x":20,"y":50},
+  {"id":"xor","label":"Xor","x":52,"y":50},
+  {"id":"out","label":"Out","x":83,"y":50},
+]} edges={[
+  {"from":"reg","to":"xor"},
+  {"from":"xor","to":"reg"},
+  {"from":"reg","to":"out"},
+]} frames={[
+  {"title":"Emit one bit","note":"The lowest bit leaves as output.","active":["reg","out"],"values":{"out":"0 or 1"}},
+  {"title":"Combine the taps","note":"Chosen positions are xored together.","active":["reg","xor"],"values":{"xor":"taps"}},
+  {"title":"Feed it back","note":"The result enters at the top and the cycle repeats.","active":["xor","reg"],"values":{"reg":"shift"}},
+]} />
+
+## Check it
+
+A 4-bit register reaches period **15** with one tap choice and only **6** with another. A 16-bit one reaches **65,535**, with 32,768 ones. From **32** output bits the program recovers the taps and predicts the next **968** bits.
+
+<CodeRunner language="python" timeoutMs={30000} code={`def step(state, taps, width):
+    bit = state & 1                                     # the output bit
+    feedback = 0
+    for t in taps:
+        feedback ^= (state >> t) & 1
+    return (state >> 1) | (feedback << (width - 1)), bit
+
+def period(taps, width, start=1):
+    state, count = start, 0
+    while True:
+        state, _ = step(state, taps, width)
+        count += 1
+        if state == start:
+            return count
+
+def output(taps, width, seed, n):
+    bits, state = [], seed
+    for _ in range(n):
+        state, b = step(state, taps, width)
+        bits.append(b)
+    return bits
+
+print("width 4:  taps (0, 1) period", period((0, 1), 4), "   taps (0, 2) period", period((0, 2), 4))
+assert period((0, 1), 4) == 15 and period((0, 2), 4) < 15
+taps16 = (0, 2, 3, 5)
+print("width 16: taps", taps16, "period", period(taps16, 16), "of a possible", 2 ** 16 - 1)
+assert period(taps16, 16) == 2 ** 16 - 1
+print("state 0 stays at", step(0, taps16, 16)[0])
+
+bits = output(taps16, 16, 0xACE1, 2 ** 16 - 1)
+print("ones in one full period: %d, zeros: %d" % (sum(bits), len(bits) - sum(bits)))
+assert sum(bits) == 2 ** 15
+
+def crack(stream, width):
+    # solve for the taps: each new bit is the xor of chosen earlier bits (elimination over 0 and 1)
+    rows = [sum(stream[i + j] << j for j in range(width)) | (stream[i + width] << width) for i in range(width)]
+    for col in range(width):
+        pivot = next((r for r in range(col, width) if rows[r] >> col & 1), None)
+        if pivot is None:
+            return None
+        rows[col], rows[pivot] = rows[pivot], rows[col]
+        for r in range(width):
+            if r != col and rows[r] >> col & 1:
+                rows[r] ^= rows[col]
+    return tuple(j for j in range(width) if rows[j] >> width & 1)
+
+seen = output(taps16, 16, 0xBEEF, 32)
+found = crack(seen, 16)
+seed = sum(b << i for i, b in enumerate(seen[:16]))
+predicted = output(found, 16, seed, 1000)
+print("from 32 output bits the taps are", found)
+assert found == taps16 and predicted == output(taps16, 16, 0xBEEF, 1000)
+print("the next 968 bits were all predicted")
+`} />
+
+## Pitfalls
+
+- Seeding with zero, which never changes.
+- Assuming any taps give the maximum period.
+- Using it for keys, tokens or anything an attacker sees.
+- Mixing up bit order when copying a polynomial from a reference.
+- Treating consecutive states as independent random numbers.
+- Forgetting that the period of one output bit is what repeats, not a fresh source.
+
+## Practice
+
+1. Find all tap sets of width 8 with the maximum period.
+2. Count how often each run length of ones appears in a period.
+3. Recover the taps when the width is unknown, using Berlekamp-Massey.
+
+## Quiz
+
+<Quiz id="cp-m03-lfsr" tags={["math", "bits"]} questions={[
+  {type: "mcq", q: "Longest period with w bits?", options: ["2 to the w, minus 1", "2 to the w", "w squared"], answer: 0, explain: "Zero is its own cycle."},
+  {type: "mcq", q: "What happens from the all-zero state?", options: ["It stays zero", "It gives the longest cycle", "It errors"], answer: 0, explain: "Xor of zeros is zero."},
+  {type: "mcq", q: "Why is it unsafe for secrets?", options: ["Its bits obey linear equations", "It is slow", "It uses primes"], answer: 0, explain: "Elimination recovers it."},
+  {type: "mcq", q: "What decides the period?", options: ["The tap positions", "The output length", "The clock speed"], answer: 0, explain: "A primitive polynomial is needed."}
+]} />

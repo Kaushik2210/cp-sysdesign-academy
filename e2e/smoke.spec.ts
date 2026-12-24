@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("547");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("550");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 282 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 285 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2043,6 +2043,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/networking-and-apis/nat-traversal-and-hole-punching/", [
       ["Meet, then punch","Send both ways"],
+    ], true],
+    ["/cp/math-basics/linear-feedback-shift-registers/", [
+      ["Shift and feed back","Feed it back"],
+    ], true],
+    ["/cp/recursion-and-bitmasks/knights-tour-and-warnsdorff/", [
+      ["Take the hardest square first","Keep the open one"],
+    ], true],
+    ["/cp/game-theory-and-counting/motzkin-and-narayana-numbers/", [
+      ["Walks that stay above zero","Sort by peaks"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
