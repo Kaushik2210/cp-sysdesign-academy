@@ -1,0 +1,122 @@
+---
+title: "Client-Side Subsetting"
+track: sd
+module: load-balancing
+order: 7
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/load-balancing/balancing-algorithms"]
+tags: [load-balancing, subsetting, connections, rpc]
+type: lesson
+furtherReading:
+  - title: "Google SRE Book: Load Balancing in the Datacenter"
+    url: https://sre.google/sre-book/load-balancing-datacenter/
+---
+
+## Intuition
+
+In a large service, every client keeping a connection to **every** server means clients times servers connections, each costing memory and health checks. So each client connects to only a **subset**.
+
+## Random is not even
+
+If each client picks its subset **at random**, some servers are chosen far more often than others, and stay busier.
+
+**Deterministic subsetting** groups clients into rounds. Each round **shuffles the servers** with a shared seed and **deals them out**, so within a complete round every server is taken **exactly once**.
+
+<ConceptWalkthrough title="Deal the servers out" nodes={[
+  {"id":"cl","label":"Clients","x":17,"y":50},
+  {"id":"rnd","label":"Round","x":50,"y":50},
+  {"id":"srv","label":"Servers","x":83,"y":50},
+]} edges={[
+  {"from":"cl","to":"rnd"},
+  {"from":"rnd","to":"srv"},
+]} frames={[
+  {"title":"Group the clients","note":"Each round has as many clients as there are subsets.","active":["cl","rnd"],"values":{"rnd":"round 0"}},
+  {"title":"Shuffle and slice","note":"The round shuffles all servers and cuts them into pieces.","active":["rnd"],"values":{"rnd":"shuffle"}},
+  {"title":"Even coverage","note":"Each server appears once per full round.","active":["rnd","srv"],"values":{"srv":"equal"}},
+]} />
+
+## Try it
+
+300 clients, 300 servers, subsets of 30: **9,000** connections instead of 90,000. Random subsets give servers between **15 and 42** clients; deterministic ones give **exactly 30**. With 304 clients the spread is 30 to 31. Adding 10 servers changes **67 percent** of each client's connections.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def random_subsets(clients, servers, size, rng):
+    return [rng.sample(range(servers), size) for _ in range(clients)]
+
+def deterministic_subsets(clients, servers, size):
+    # clients are grouped into rounds; each round shuffles the servers and deals them out
+    per_round = servers // size
+    out = []
+    for c in range(clients):
+        round_id, slot = divmod(c, per_round)
+        order = list(range(servers))
+        random.Random(round_id).shuffle(order)
+        out.append(order[slot * size:(slot + 1) * size])
+    return out
+
+def load(subsets, servers):
+    count = [0] * servers
+    for s in subsets:
+        for backend in s:
+            count[backend] += 1
+    return count
+
+clients, servers, size = 300, 300, 30
+print("connections if every client talks to every server:", clients * servers)
+print("connections with subsets of %d: %d" % (size, clients * size))
+for name, subsets in (("random subset", random_subsets(clients, servers, size, random.Random(1))),
+                      ("deterministic subset", deterministic_subsets(clients, servers, size))):
+    count = load(subsets, servers)
+    print("  %-21s clients per server: fewest %d, most %d" % (name, min(count), max(count)))
+    if name == "deterministic subset":
+        assert min(count) == max(count) == size
+    else:
+        assert min(count) <= 20 and max(count) >= 40
+
+count = load(deterministic_subsets(304, servers, size), servers)
+print("304 clients, last round incomplete: fewest %d, most %d" % (min(count), max(count)))
+assert max(count) - min(count) == 1
+
+def changed(a, b):
+    return sum(len(set(x) - set(y)) for x, y in zip(a, b)) / (len(a) * len(a[0]))
+
+before = deterministic_subsets(clients, 300, size)
+after = deterministic_subsets(clients, 310, size)
+print("adding 10 servers replaces %.0f percent of each client's connections" % (100 * changed(before, after)))
+assert changed(before, after) > 0.5
+`} />
+
+This counts clients per server, not request load, which also depends on how busy each client is.
+
+## Trade-offs
+
+<TradeOffs caption="Who connects to whom" rows={[
+  { option: "Full mesh", pros: "Best balancing choice", cons: "Connections grow as a product", chooseWhen: "Small fleets" },
+  { option: "Random subset", pros: "No coordination", cons: "Uneven servers", chooseWhen: "Large subsets hide the spread" },
+  { option: "Deterministic subset", pros: "Even coverage", cons: "Needs client numbers; reshuffles on change", chooseWhen: "Stable, numbered client fleets" },
+  { option: "Proxy tier", pros: "Clients stay simple", cons: "Extra hop to run", chooseWhen: "Many kinds of client" }
+]} />
+
+## Pitfalls
+
+- Choosing a subset so small that one failed server removes much of a client's capacity.
+- Using client identifiers that are not dense, leaving rounds incomplete.
+- Reshuffling everything on every small server change.
+- Assuming equal client counts mean equal load.
+- Ignoring the burst of new connections after a deployment.
+- Forgetting health: a subset full of unhealthy servers needs a fallback.
+
+## What would you choose and why?
+
+500 client tasks call 2,000 servers, and servers are restarted daily. What subset size would you pick, and how would you limit churn?
+
+## Quiz
+
+<Quiz id="sd-m05-subsetting" tags={["load-balancing"]} questions={[
+  { type: "mcq", q: "Why subset?", options: ["To limit connections", "To encrypt traffic", "To cache data"], answer: 0, explain: "A full mesh grows as a product." },
+  { type: "mcq", q: "What is wrong with random subsets?", options: ["Servers get uneven numbers of clients", "They cannot connect", "They are slower to compute"], answer: 0, explain: "Chance does not even out fully." },
+  { type: "mcq", q: "How does the deterministic method spread clients?", options: ["It deals a shuffled list in each round", "It picks the nearest", "It always uses the first servers"], answer: 0, explain: "Each server appears once per round." },
+  { type: "mcq", q: "What happens when servers are added?", options: ["Many connections change", "Nothing changes", "Clients stop"], answer: 0, explain: "The shuffle and slicing shift." }
+]} />

@@ -1,0 +1,134 @@
+---
+title: "A Database Table as a Job Queue"
+track: sd
+module: queues-and-streaming
+order: 8
+difficulty: medium
+estMinutes: 30
+prerequisites: ["sd/queues-and-streaming/delivery-semantics-and-idempotency"]
+tags: [job-queue, skip-locked, postgres, locking]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: SELECT, the locking clause"
+    url: https://www.postgresql.org/docs/current/sql-select.html
+---
+
+## Intuition
+
+Many systems already have a database, and storing jobs in a table lets you **create a job in the same transaction** as the data it concerns. The hard part is letting many workers **claim different rows**.
+
+## Three ways to claim
+
+**Read then update** with no lock: several workers read the same row and all run it. **Lock and wait** with FOR UPDATE: safe, but every worker queues for the **same first row**. **FOR UPDATE SKIP LOCKED**: take the first row **nobody else holds**, so workers proceed side by side.
+
+If a worker dies, its transaction ends, the **lock is released** and another worker takes the job. That means a job can **run twice**, so handlers should be idempotent.
+
+<ConceptWalkthrough title="Skip the locked rows" nodes={[
+  {"id":"w1","label":"Worker 1","x":20,"y":25},
+  {"id":"w2","label":"Worker 2","x":20,"y":75},
+  {"id":"j1","label":"Job 1","x":75,"y":25},
+  {"id":"j2","label":"Job 2","x":75,"y":75},
+]} edges={[
+  {"from":"w1","to":"j1"},
+  {"from":"w2","to":"j1"},
+  {"from":"w2","to":"j2"},
+]} frames={[
+  {"title":"First claim","note":"Worker 1 locks the first available row.","active":["w1","j1"],"values":{"j1":"locked"}},
+  {"title":"Do not wait","note":"Worker 2 sees the lock and passes over that row.","active":["w2","j1"],"values":{"w2":"skip"}},
+  {"title":"Next row","note":"It takes the following job and both work at once.","active":["w2","j2"],"values":{"j2":"locked"}},
+]} />
+
+## Try it
+
+A time-step model with 8 workers and 200 jobs. Without locks there are **1,400** duplicate runs. Waiting on locks has none but takes **2,000** time units; skipping locked rows takes **250**. When a worker crashes mid-job, all 200 finish with **201** runs.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import heapq
+
+def run(strategy, workers=8, jobs=200, work=10, crash_at=None):
+    # a discrete time model of workers claiming rows from one jobs table
+    owner = {}                        # job -> worker holding its row lock
+    done, order, time = [], list(range(jobs)), 0
+    busy = {}                         # worker -> (job, finish time)
+    wasted = runs = 0
+    while order or busy:
+        for w in range(workers):
+            if w in busy:
+                continue
+            if strategy == "naive":                          # read, then update: no lock
+                if order:
+                    job = order[0]
+                    busy[w] = (job, time + work)
+                    runs += 1
+            elif strategy == "lock and wait":                # everyone queues on the first row
+                if order and order[0] not in owner:
+                    owner[order[0]] = w
+                    busy[w] = (order[0], time + work)
+                    runs += 1
+            else:                                            # skip rows that are locked
+                job = next((j for j in order if j not in owner), None)
+                if job is not None:
+                    owner[job] = w
+                    busy[w] = (job, time + work)
+                    runs += 1
+        time += 1
+        for w, (job, finish) in list(busy.items()):
+            if crash_at == (w, time):
+                del busy[w]
+                owner.pop(job, None)                         # the lock goes with the lost connection
+                continue
+            if time >= finish:
+                del busy[w]
+                if job in order:
+                    order.remove(job)
+                    done.append(job)
+                else:
+                    wasted += 1
+                owner.pop(job, None)
+    return time, runs, wasted, len(set(done))
+
+print("200 jobs of 10 time units, 8 workers:")
+results = {}
+for name in ("naive", "lock and wait", "skip locked"):
+    results[name] = run(name)
+    t, runs, wasted, finished = results[name]
+    print("  %-14s time %5d, job runs %4d, duplicate runs %4d" % (name, t, runs, wasted))
+    assert finished == 200
+assert results["naive"][2] == 1400
+assert results["lock and wait"][0] == 2000 and results["skip locked"][0] == 250
+
+t, runs, wasted, finished = run("skip locked", crash_at=(3, 5))
+print("a worker crashes mid job: finished %d jobs with %d runs" % (finished, runs))
+assert finished == 200 and runs == 201
+`} />
+
+This models lock behaviour, not a real database or its performance.
+
+## Trade-offs
+
+<TradeOffs caption="Where to keep jobs" rows={[
+  { option: "Table with SKIP LOCKED", pros: "Same transaction as your data", cons: "Table churn and load on the database", chooseWhen: "Modest volume" },
+  { option: "Message broker", pros: "High throughput and routing", cons: "Another system; dual write to handle", chooseWhen: "Large volume or many consumers" },
+  { option: "Outbox table into a broker", pros: "Atomic with data, broker scale", cons: "A relay to run", chooseWhen: "Both guarantees matter" }
+]} />
+
+## Pitfalls
+
+- Holding a transaction open for a long job, which hurts vacuuming and ties up connections.
+- Marking a job done before the work has finished.
+- Retrying a poison job forever with no attempt limit.
+- Polling very often with no index on the pending state.
+- Never deleting or archiving finished rows.
+- Assuming jobs run in order when workers skip.
+
+## What would you choose and why?
+
+Jobs take up to ten minutes and you run 20 workers on one database. Would you hold the lock for the whole job? What would you store instead?
+
+## Quiz
+
+<Quiz id="sd-m08-skip-locked" tags={["queues", "databases"]} questions={[
+  { type: "mcq", q: "What does SKIP LOCKED do?", options: ["Passes over rows others have locked", "Removes locks", "Waits longer"], answer: 0, explain: "Workers take different rows." },
+  { type: "mcq", q: "Why is plain read then update unsafe?", options: ["Two workers can read the same row", "It is slow", "It deletes rows"], answer: 0, explain: "Nothing reserves it." },
+  { type: "mcq", q: "What if a worker dies holding a lock?", options: ["The lock is released and the job retried", "The job is lost", "The table stays locked forever"], answer: 0, explain: "Its transaction is rolled back." },
+  { type: "mcq", q: "What should handlers be?", options: ["Idempotent", "Single threaded", "Stateless only"], answer: 0, explain: "A job may run twice." }
+]} />

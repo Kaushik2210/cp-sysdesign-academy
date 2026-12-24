@@ -1,0 +1,128 @@
+---
+title: "The Generic Cell Rate Algorithm"
+track: sd
+module: scalability
+order: 15
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/scalability/rate-limiting-algorithms"]
+tags: [rate-limiting, gcra, token-bucket, redis]
+type: lesson
+furtherReading:
+  - title: "Brandur Leach: Rate limiting, cells and GCRA"
+    url: https://brandur.org/rate-limiting
+---
+
+## Intuition
+
+A token bucket stores a token count and the time of the last refill. **GCRA** reaches the same decisions while storing **one number**: the **theoretical arrival time**, when the next request would be due if requests arrived perfectly evenly.
+
+## The rule
+
+With one request per **gap** and a burst of **b**, allow a request if that time is at most **gap times (b - 1)** ahead of now. If allowed, move it forward by one gap, starting from **now** if it was in the past.
+
+A refusal also tells you **exactly how long to wait**, which is useful for a Retry-After header. One number per client is easy to update atomically in a shared store.
+
+<ConceptWalkthrough title="One number per client" nodes={[
+  {"id":"req","label":"Request","x":17,"y":50},
+  {"id":"tat","label":"Due at","x":50,"y":50},
+  {"id":"dec","label":"Verdict","x":83,"y":50},
+]} edges={[
+  {"from":"req","to":"tat"},
+  {"from":"tat","to":"dec"},
+]} frames={[
+  {"title":"Compare","note":"Check how far ahead of now the stored time is.","active":["req","tat"],"values":{"tat":"t"}},
+  {"title":"Within the burst","note":"Allow it and push the time forward by one gap.","active":["tat","dec"],"values":{"tat":"t+gap","dec":"allow"}},
+  {"title":"Too far ahead","note":"Refuse and report how long until it fits.","active":["tat","dec"],"values":{"dec":"retry"}},
+]} />
+
+## Try it
+
+With a burst of 5, seven simultaneous requests get **5** through and a retry time of **100 ms**. On **400,000** random requests it decides exactly as a token bucket does. A client hammering every 10 ms for a minute gets **604**: 600 by rate plus 4 of burst.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Gcra:
+    # times are whole milliseconds; rate is one request per "gap", with "burst" allowed at once
+    def __init__(self, gap, burst):
+        self.gap, self.slack = gap, gap * (burst - 1)
+        self.tat = 0                                  # theoretical arrival time of the next request
+
+    def allow(self, now):
+        tat = max(self.tat, now)
+        if tat - now > self.slack:
+            return False, tat - now - self.slack      # how long until a retry would work
+        self.tat = tat + self.gap
+        return True, 0
+
+class Bucket:
+    def __init__(self, gap, burst):
+        self.gap, self.capacity = gap, gap * burst    # credit measured in milliseconds
+        self.credit, self.last = gap * burst, 0
+
+    def allow(self, now):
+        self.credit = min(self.capacity, self.credit + now - self.last)
+        self.last = now
+        if self.credit < self.gap:
+            return False
+        self.credit -= self.gap
+        return True
+
+g = Gcra(gap=100, burst=5)
+first = [g.allow(0)[0] for _ in range(7)]
+print("seven requests at once, burst 5:", first.count(True), "allowed")
+assert first == [True] * 5 + [False] * 2
+ok, wait = g.allow(0)
+print("told to retry after %d ms" % wait)
+assert not ok and wait == 100 and g.allow(100)[0]
+
+rng = random.Random(2)
+checked = 0
+for trial in range(2000):
+    gap, burst = rng.randint(1, 50), rng.randint(1, 10)
+    a, b, now = Gcra(gap, burst), Bucket(gap, burst), 0
+    for _ in range(200):
+        now += rng.choice((0, 0, 1, rng.randint(0, 3 * gap)))
+        assert a.allow(now)[0] == b.allow(now)
+        checked += 1
+print("same decision as a token bucket on %d requests" % checked)
+
+g, now, allowed = Gcra(100, 5), 0, 0
+while now < 60000:
+    allowed += g.allow(now)[0]
+    now += 10                                        # a client hammering every 10 ms
+print("one minute of hammering: %d allowed, limit is 600 plus a burst of 4" % allowed)
+assert allowed == 604
+print("state kept per client: one number")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Limiter state" rows={[
+  { option: "Fixed window counter", pros: "Very simple", cons: "Double burst at the boundary", chooseWhen: "Rough limits" },
+  { option: "Sliding log", pros: "Exact", cons: "Memory per request", chooseWhen: "Low volume" },
+  { option: "Token bucket", pros: "Clear burst model", cons: "Two values to update together", chooseWhen: "General use" },
+  { option: "GCRA", pros: "One value and a retry time", cons: "Harder to explain", chooseWhen: "Many keys in a shared store" }
+]} />
+
+## Pitfalls
+
+- Reading and writing the value in two steps, letting concurrent requests both pass.
+- Using clocks of different servers against the same key.
+- Confusing the burst size with the rate.
+- Using floating point times where exact comparison matters.
+- Advancing the time for refused requests, which punishes clients for retrying.
+- Letting idle keys live forever instead of expiring them.
+
+## What would you choose and why?
+
+An API has a million keys, each limited to 10 a second with bursts of 20. What would you store per key, and how would you make the update atomic?
+
+## Quiz
+
+<Quiz id="sd-m10-gcra" tags={["rate-limiting"]} questions={[
+  { type: "mcq", q: "What does GCRA store per client?", options: ["One time value", "A list of requests", "Two counters"], answer: 0, explain: "The theoretical arrival time." },
+  { type: "mcq", q: "What happens on a refused request?", options: ["The stored time does not move", "It moves forward", "It resets"], answer: 0, explain: "Refusals are free." },
+  { type: "mcq", q: "What can a refusal report?", options: ["How long to wait", "Other clients", "Nothing"], answer: 0, explain: "The excess over the allowed lead." },
+  { type: "mcq", q: "Which limiter does it match?", options: ["Token bucket", "Fixed window", "No limit"], answer: 0, explain: "Same decisions, less state." }
+]} />

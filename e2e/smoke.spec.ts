@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("550");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("553");
   });
 });
 
@@ -2052,6 +2052,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/game-theory-and-counting/motzkin-and-narayana-numbers/", [
       ["Walks that stay above zero","Sort by peaks"],
+    ], true],
+    ["/sd/load-balancing/client-side-subsetting/", [
+      ["Deal the servers out","Even coverage"],
+    ], true],
+    ["/sd/scalability/generic-cell-rate-algorithm/", [
+      ["One number per client","Too far ahead"],
+    ], true],
+    ["/sd/queues-and-streaming/database-table-as-a-job-queue/", [
+      ["Skip the locked rows","Next row"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
