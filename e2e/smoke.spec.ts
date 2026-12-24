@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("553");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("556");
   });
 });
 
@@ -791,7 +791,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 285 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 288 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2061,6 +2061,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/queues-and-streaming/database-table-as-a-job-queue/", [
       ["Skip the locked rows","Next row"],
+    ], true],
+    ["/cp/math-basics/secretary-problem/", [
+      ["Sample, then commit","Take the first better"],
+    ], true],
+    ["/cp/math-basics/bresenham-line-algorithm/", [
+      ["Step by the error","Move and update"],
+    ], true],
+    ["/cp/recursion-and-bitmasks/sliding-puzzle-solvability/", [
+      ["An invariant decides","Check the parity"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
