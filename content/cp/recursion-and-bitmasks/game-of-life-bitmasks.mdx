@@ -1,0 +1,114 @@
+---
+title: "Game of Life with Bitmasks"
+track: cp
+module: recursion-and-bitmasks
+order: 16
+difficulty: medium
+estMinutes: 25
+prerequisites: ["cp/recursion-and-bitmasks/bitmask-subset-enumeration"]
+tags: [bitmasks, simulation, bit-parallelism]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Conway's Game of Life"
+    url: https://en.wikipedia.org/wiki/Conway%27s_Game_of_Life
+---
+
+## Intuition
+
+Each cell lives or dies according to its **eight neighbours**. Done cell by cell this is slow for big boards. Store each **row as one integer** and the same few bit operations update **every column at once**.
+
+## Counting in parallel
+
+The rule: a cell is alive next step if it has **3** neighbours, or **2** and is already alive. Shift the rows above, the row itself and below to line up the eight neighbours, then **add them as binary counters**: one mask for the ones bit, one for the twos, and one that records **four or more**.
+
+<ConceptWalkthrough title="Count all columns together" nodes={[
+  {"id":"rows","label":"Rows","x":17,"y":50},
+  {"id":"sum","label":"Counters","x":50,"y":50},
+  {"id":"new","label":"Next","x":83,"y":50},
+]} edges={[
+  {"from":"rows","to":"sum"},
+  {"from":"sum","to":"new"},
+]} frames={[
+  {"title":"Line up neighbours","note":"Shifts move each neighbour into the same column.","active":["rows"],"values":{"rows":"8 masks"}},
+  {"title":"Add the bits","note":"Carry from ones to twos to four or more.","active":["rows","sum"],"values":{"sum":"add"}},
+  {"title":"Apply the rule","note":"Keep cells with three, or two if alive.","active":["sum","new"],"values":{"new":"alive"}},
+]} />
+
+## Check it
+
+On **500** random boards the bit version equals the direct version. A glider returns to its own shape after **4** steps, moved one cell down and right.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def step_cells(grid, w, h):
+    new = [[0] * w for _ in range(h)]
+    for r in range(h):
+        for c in range(w):
+            n = sum(grid[r + dr][c + dc] for dr in (-1, 0, 1) for dc in (-1, 0, 1)
+                    if (dr or dc) and 0 <= r + dr < h and 0 <= c + dc < w)
+            new[r][c] = 1 if n == 3 or (n == 2 and grid[r][c]) else 0
+    return new
+
+def step_bits(rows, w):
+    mask = (1 << w) - 1
+    out = []
+    for r, mid in enumerate(rows):
+        up = rows[r - 1] if r else 0
+        down = rows[r + 1] if r + 1 < len(rows) else 0
+        ones = twos = fours = 0                      # a counter for every column at once
+        for x in (up << 1, up, up >> 1, mid << 1, mid >> 1, down << 1, down, down >> 1):
+            carry = ones & x
+            ones ^= x
+            carry2 = twos & carry
+            twos ^= carry
+            fours |= carry2                          # 4 or more neighbours
+        out.append(twos & ~fours & (ones | mid) & mask)
+    return out
+
+def pack(grid):
+    return [sum(v << c for c, v in enumerate(row)) for row in grid]
+
+rng = random.Random(13)
+for _ in range(500):
+    w, h = rng.randint(1, 12), rng.randint(1, 12)
+    grid = [[rng.randint(0, 1) for _ in range(w)] for _ in range(h)]
+    assert step_bits(pack(grid), w) == pack(step_cells(grid, w, h))
+print("500 random boards: the bit version matches the cell by cell version")
+
+glider = [[0] * 8 for _ in range(8)]
+for r, c in ((0, 1), (1, 2), (2, 0), (2, 1), (2, 2)):
+    glider[r][c] = 1
+rows = pack(glider)
+for _ in range(4):
+    rows = step_bits(rows, 8)
+moved = [((row << 1) & 255) for row in pack(glider)]
+moved = [0] + moved[:-1]
+print("glider after 4 steps is itself shifted down and right:", rows == moved)
+assert rows == moved
+for row in rows[:5]:
+    print("".join("#" if row >> c & 1 else "." for c in range(8)))
+`} />
+
+## Pitfalls
+
+- Forgetting to mask off bits shifted past the last column.
+- Updating rows in place and reading new values as old.
+- Counting the cell itself as a neighbour.
+- Ignoring the overflow of the counter at four.
+- Mixing up which shift direction is left on screen.
+- Assuming wraparound edges when the board has none.
+
+## Practice
+
+1. Make the board wrap around at the edges.
+2. Support a different birth and survival rule.
+3. Detect when the board starts repeating.
+
+## Quiz
+
+<Quiz id="cp-m09-life-bits" tags={["bitmasks"]} questions={[
+  {type: "mcq", q: "When is a dead cell born?", options: ["With exactly 3 neighbours", "With 2", "With 4"], answer: 0, explain: "That is the birth rule."},
+  {type: "mcq", q: "Why use one integer per row?", options: ["Bit operations act on all columns", "It uses floats", "It avoids loops over rows"], answer: 0, explain: "Columns are processed in parallel."},
+  {type: "mcq", q: "Why mask the result?", options: ["Shifts can create bits past the width", "To sort", "To copy"], answer: 0, explain: "Otherwise phantom cells appear."},
+  {type: "mcq", q: "How far does a glider move in 4 steps?", options: ["One cell diagonally", "Four cells", "None"], answer: 0, explain: "Then it repeats its shape."}
+]} />
