@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("583");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("586");
   });
 });
 
@@ -793,7 +793,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 300 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 303 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2153,6 +2153,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/databases-1/soft-deletes/", [
       ["Marked, not removed","Remove later"],
+    ], true],
+    ["/cp/math-basics/roman-numerals/", [
+      ["Largest piece first","Finish off"],
+    ], true],
+    ["/cp/math-basics/collatz-chains/", [
+      ["Chains join up","Fill in backwards"],
+    ], true],
+    ["/cp/arrays-and-windows/spiral-matrix-traversal/", [
+      ["Peel one ring","Back and up"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
