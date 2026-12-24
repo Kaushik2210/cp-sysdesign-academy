@@ -778,7 +778,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("556");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("559");
   });
 });
 
@@ -2070,6 +2070,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/recursion-and-bitmasks/sliding-puzzle-solvability/", [
       ["An invariant decides","Check the parity"],
+    ], true],
+    ["/sd/microservice-patterns/deadline-propagation/", [
+      ["The budget shrinks as it goes","Stop when spent"],
+    ], true],
+    ["/sd/networking-and-apis/reconnection-storms/", [
+      ["Spread the return","Add randomness"],
+    ], true],
+    ["/sd/distributed-theory/tombstones-and-deleted-data/", [
+      ["A delete is also a write","Repair spreads it"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

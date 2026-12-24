@@ -1,0 +1,135 @@
+---
+title: "Tombstones and Deleted Data"
+track: sd
+module: distributed-theory
+order: 11
+difficulty: medium
+estMinutes: 25
+prerequisites: ["sd/distributed-theory/consistency-models"]
+tags: [tombstones, replication, compaction, deletes]
+type: lesson
+furtherReading:
+  - title: "Apache Cassandra documentation: Tombstones"
+    url: https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/tombstones.html
+---
+
+## Intuition
+
+In a replicated store, deleting by **removing the row** is dangerous. A replica that was **offline** still has it, and repair sees one copy with data and others with nothing, so it **copies the data back**.
+
+## Record the delete
+
+Instead, write a **tombstone**: a marker with a timestamp saying the key was deleted. It beats older values during repair.
+
+Tombstones take space and slow reads, so compaction eventually removes them after a **grace period**. A replica that stays away **longer than that** and then returns can **bring the data back**.
+
+<ConceptWalkthrough title="A delete is also a write" nodes={[
+  {"id":"a","label":"Node A","x":20,"y":25},
+  {"id":"b","label":"Node B","x":20,"y":75},
+  {"id":"c","label":"Node C","x":78,"y":50},
+]} edges={[
+  {"from":"a","to":"c"},
+  {"from":"b","to":"c"},
+  {"from":"a","to":"b"},
+]} frames={[
+  {"title":"One node is away","note":"Node C misses the delete while it is offline.","active":["a","b"],"values":{"c":"alice"}},
+  {"title":"Keep a marker","note":"The others store a tombstone newer than the value.","active":["a","b","c"],"values":{"a":"deleted","b":"deleted"}},
+  {"title":"Repair spreads it","note":"Node C learns of the delete before the marker is dropped.","active":["a","b","c"],"values":{"c":"deleted"}},
+]} />
+
+## Try it
+
+Three replicas, one of them offline during a delete. Removing the row lets the value **return** on all three. A tombstone repaired **within** the grace period stays deleted; if repair comes **after** compaction dropped the marker, the value returns. After 9,000 of 10,000 keys are deleted, all 10,000 entries remain until compaction leaves 1,000.
+
+<CodeRunner language="python" timeoutMs={30000} code={`class Replica:
+    def __init__(self):
+        self.data = {}                                  # key -> (timestamp, value); value None = tombstone
+
+    def write(self, key, value, ts):
+        if key not in self.data or ts > self.data[key][0]:
+            self.data[key] = (ts, value)
+
+    def read(self, key):
+        entry = self.data.get(key)
+        return None if entry is None else entry[1]
+
+    def compact(self, now, grace):
+        for key, (ts, value) in list(self.data.items()):
+            if value is None and now - ts > grace:
+                del self.data[key]
+
+def repair(a, b):
+    for x, y in ((a, b), (b, a)):
+        for key, (ts, value) in list(x.data.items()):
+            y.write(key, value, ts)
+
+def scenario(delete, grace, repair_at):
+    a, b, c = Replica(), Replica(), Replica()
+    for r in (a, b, c):
+        r.write("user:7", "alice", 1)
+    for r in (a, b):                                    # c is offline and misses the delete
+        if delete == "remove":
+            del r.data["user:7"]
+        else:
+            r.write("user:7", None, 10)
+    for now in (repair_at,):
+        a.compact(now, grace)
+        b.compact(now, grace)
+        repair(a, c)
+        repair(b, c)
+        repair(a, b)
+    return [r.read("user:7") for r in (a, b, c)]
+
+cases = (("delete the row", "remove", 100, 20),
+         ("tombstone, repair inside grace", "tombstone", 100, 20),
+         ("tombstone, repair after grace", "tombstone", 100, 500))
+results = []
+for name, delete, grace, when in cases:
+    results.append(scenario(delete, grace, when))
+    print("%-32s replicas read %s" % (name, results[-1]))
+assert results[0] == ["alice"] * 3
+assert results[1] == [None] * 3
+assert results[2] == ["alice"] * 3
+
+r = Replica()
+for i in range(10000):
+    r.write("k%d" % i, "v", 1)
+for i in range(9000):
+    r.write("k%d" % i, None, 2)
+scanned = len(r.data)
+r.compact(1000, 100)
+print("rows held after 9000 deletes: %d, after compaction: %d" % (scanned, len(r.data)))
+assert scanned == 10000 and len(r.data) == 1000
+`} />
+
+Real stores compare timestamps, so clock problems can also decide which write wins.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a grace period" rows={[
+  { option: "Short", pros: "Less space and faster reads", cons: "Returning replicas can resurrect data", chooseWhen: "Repairs run often and reliably" },
+  { option: "Long", pros: "Safer for slow repairs", cons: "Many tombstones to scan", chooseWhen: "Nodes may be away for days" },
+  { option: "Rebuild a long-absent node", pros: "No resurrection", cons: "Data must be copied again", chooseWhen: "Absence exceeds the grace period" }
+]} />
+
+## Pitfalls
+
+- Using delete-heavy tables as queues, which piles up tombstones.
+- Shortening the grace period without running repairs often enough.
+- Bringing back an old node or backup without wiping it.
+- Expecting deleted data to be gone from disk immediately, which matters for privacy requests.
+- Trusting timestamps from badly synchronised clocks.
+- Reading a wide range full of tombstones and blaming the network for latency.
+
+## What would you choose and why?
+
+A node has been down for two weeks and the grace period is ten days. What do you do before it rejoins, and why?
+
+## Quiz
+
+<Quiz id="sd-m11-tombstones" tags={["replication", "consistency"]} questions={[
+  { type: "mcq", q: "Why not just remove the row?", options: ["Repair can copy it back from a replica", "It is slower", "It breaks indexes"], answer: 0, explain: "Absence carries no information." },
+  { type: "mcq", q: "What is a tombstone?", options: ["A record that a key was deleted", "A backup", "A lock"], answer: 0, explain: "It has a timestamp like a write." },
+  { type: "mcq", q: "When can data come back?", options: ["A replica returns after tombstones were removed", "During any read", "Never"], answer: 0, explain: "Nothing tells it about the delete." },
+  { type: "mcq", q: "What removes tombstones?", options: ["Compaction after the grace period", "Every read", "The client"], answer: 0, explain: "Space is reclaimed later." }
+]} />

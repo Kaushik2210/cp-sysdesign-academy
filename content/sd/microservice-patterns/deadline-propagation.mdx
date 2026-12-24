@@ -1,0 +1,113 @@
+---
+title: "Deadline Propagation"
+track: sd
+module: microservice-patterns
+order: 10
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/microservice-patterns/retry-amplification-and-circuit-breakers"]
+tags: [deadlines, timeouts, rpc, cancellation]
+type: lesson
+furtherReading:
+  - title: "gRPC documentation: Deadlines"
+    url: https://grpc.io/docs/guides/deadlines/
+---
+
+## Intuition
+
+A user's request passes through several services. If each sets its **own timeout**, a service deep in the chain can keep working **long after the caller gave up**. That work helps nobody and takes capacity from requests that could still succeed.
+
+## Pass the remaining time
+
+The first service sets a **deadline** for the whole request. Each call carries the **time that is left**. A service **does not start** work when none is left and **cancels** work when the deadline arrives.
+
+Send a **remaining duration** rather than a wall-clock time, so differences between machine clocks do not matter much.
+
+<ConceptWalkthrough title="The budget shrinks as it goes" nodes={[
+  {"id":"a","label":"Edge","x":17,"y":50},
+  {"id":"b","label":"Orders","x":50,"y":50},
+  {"id":"c","label":"Stock","x":83,"y":50},
+]} edges={[
+  {"from":"a","to":"b"},
+  {"from":"b","to":"c"},
+]} frames={[
+  {"title":"Set the total","note":"The first service decides how long the whole request may take.","active":["a"],"values":{"a":"300 ms"}},
+  {"title":"Pass what is left","note":"Each call forwards the remaining time.","active":["a","b"],"values":{"b":"210 ms"}},
+  {"title":"Stop when spent","note":"A service with no time left does not start the work.","active":["b","c"],"values":{"c":"0 ms"}},
+]} />
+
+## Try it
+
+A chain of four services and a 300 ms budget, with the same random step times in both designs. Both answer **8,600** requests in time, but the share of work thrown away falls from **75** to **66** percent. With independent timeouts, a callee can run until 400 ms after its caller quit at 100 ms.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def serve(rng, propagate, requests=20000, budget=300):
+    # a request passes through four services in turn; each step takes a random time
+    useful = wasted = good = 0
+    for _ in range(requests):
+        elapsed, spent = 0.0, []
+        costs = [rng.expovariate(1 / 90) for _ in range(4)]      # the same draws for both designs
+        for step in range(4):
+            if propagate and elapsed >= budget:
+                break                                  # nobody is waiting: do not start
+            cost = costs[step]
+            if propagate:
+                cost = min(cost, budget - elapsed)     # cancel when the deadline arrives
+            elapsed += cost
+            spent.append(cost)
+        if elapsed < budget and len(spent) == 4:
+            good += 1
+            useful += sum(spent)
+        else:
+            wasted += sum(spent)
+    return good, useful, wasted
+
+results = {}
+for name, propagate in (("each service uses its own timeout", False), ("remaining time passed along", True)):
+    good, useful, wasted = serve(random.Random(6), propagate)
+    results[name] = (good, wasted)
+    print("%-34s answered in time %5d, work thrown away %4.0f percent" % (name, good, 100 * wasted / (useful + wasted)))
+a, b = results.values()
+assert a[0] == b[0]
+assert b[1] < 0.85 * a[1]
+
+# independent timeouts let the callee outlive the caller
+caller_timeout = 100
+callee_timeout = 500
+work = 400
+print("caller gives up at %d ms, callee keeps working until %d ms" % (caller_timeout, min(work, callee_timeout)))
+assert min(work, callee_timeout) > caller_timeout
+`} />
+
+This model has no queues, so it cannot show the larger gain under overload, where freed capacity lets other requests finish.
+
+## Trade-offs
+
+<TradeOffs caption="Bounding a call chain" rows={[
+  { option: "Fixed timeout per service", pros: "Simple and local", cons: "Work continues after the caller gave up", chooseWhen: "Single hops" },
+  { option: "Propagated deadline", pros: "No work nobody wants", cons: "Every service and client must honour it", chooseWhen: "Multi-hop requests" },
+  { option: "Deadline plus cancellation", pros: "Also stops work already running", cons: "Code must check for cancellation", chooseWhen: "Expensive operations" }
+]} />
+
+## Pitfalls
+
+- Dropping the deadline when handing work to a thread pool or queue.
+- Retrying without checking whether time remains.
+- Cancelling a write halfway and leaving data inconsistent.
+- Setting the edge deadline shorter than the normal latency of the chain.
+- Sending absolute timestamps between machines with drifting clocks.
+- Treating a timeout as proof the operation did not happen.
+
+## What would you choose and why?
+
+A checkout calls stock, pricing and payment. Which calls should stop when the user's deadline passes, and which must finish anyway?
+
+## Quiz
+
+<Quiz id="sd-m13-deadlines" tags={["microservices", "latency"]} questions={[
+  { type: "mcq", q: "What should a downstream call carry?", options: ["The time remaining", "The original timeout", "Nothing"], answer: 0, explain: "So it knows when to stop." },
+  { type: "mcq", q: "What happens with independent timeouts?", options: ["Work can continue after the caller left", "Requests are faster", "Nothing fails"], answer: 0, explain: "The callee does not know." },
+  { type: "mcq", q: "Does a timeout prove a write did not happen?", options: ["No", "Yes", "Only with retries"], answer: 0, explain: "The reply may have been lost." },
+  { type: "mcq", q: "When should a service refuse to start?", options: ["When no time remains", "Always", "When busy only"], answer: 0, explain: "Nobody will use the result." }
+]} />

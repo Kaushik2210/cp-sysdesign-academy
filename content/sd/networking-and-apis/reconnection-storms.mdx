@@ -1,0 +1,114 @@
+---
+title: "Reconnection Storms"
+track: sd
+module: networking-and-apis
+order: 18
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/networking-and-apis/real-time-communication"]
+tags: [reconnect, backoff, jitter, thundering-herd]
+type: lesson
+furtherReading:
+  - title: "AWS Architecture Blog: Exponential Backoff and Jitter"
+    url: https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/
+---
+
+## Intuition
+
+A chat or game server holds thousands of open connections. When it restarts, **every client reconnects at the same moment**. If they also **retry** on the same schedule, the wave repeats and can keep the server down.
+
+## Backoff is not enough
+
+**Exponential backoff** waits 1, 2, 4, 8 seconds and so on. It reduces the number of attempts, but clients that failed together still **come back together**.
+
+**Jitter** picks a **random** wait up to that limit, spreading the clients out. The server can also help: tell clients how long to wait, limit the accept rate, and drain connections gradually before a restart.
+
+<ConceptWalkthrough title="Spread the return" nodes={[
+  {"id":"cl","label":"Clients","x":17,"y":50},
+  {"id":"gate","label":"Accept","x":50,"y":50},
+  {"id":"srv","label":"Server","x":83,"y":50},
+]} edges={[
+  {"from":"cl","to":"gate"},
+  {"from":"gate","to":"srv"},
+]} frames={[
+  {"title":"All at once","note":"Everyone retries the moment the server returns.","active":["cl","gate"],"values":{"cl":"10000"}},
+  {"title":"Back off together","note":"Without randomness the waves stay in step.","active":["cl"],"values":{"cl":"wave"}},
+  {"title":"Add randomness","note":"Random waits spread arrivals across time.","active":["cl","gate","srv"],"values":{"gate":"500/s"}},
+]} />
+
+## Try it
+
+10,000 clients and a server accepting 500 a second. Retrying every second connects everyone in **20** s with **105,000** attempts. Backoff **without** jitter still has not finished after 600 s, because each wave only admits 500. With jitter it takes **72** s and **46,564** attempts, and waves after 5 s are about **2,500** instead of 8,500.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def reconnect(strategy, clients=10000, capacity=500, rng=None, seconds=600):
+    # the server comes back at time 0 and can accept "capacity" connections per second
+    rng = rng or random.Random(3)
+    waiting = {}                                       # time -> clients trying then
+    for c in range(clients):
+        waiting.setdefault(0, []).append((c, 0))
+    connected, attempts, peak = 0, 0, 0
+    for now in range(seconds):
+        trying = waiting.pop(now, [])
+        attempts += len(trying)
+        if now >= 5:                                   # waves after the first few seconds
+            peak = max(peak, len(trying))
+        rng.shuffle(trying)
+        connected += len(trying[:capacity])
+        for c, n in trying[capacity:]:
+            limit = min(2 ** n, 64)
+            if strategy == "every second":
+                delay = 1
+            elif strategy == "exponential backoff":
+                delay = limit
+            else:                                      # backoff with full jitter
+                delay = rng.randint(1, limit)
+            waiting.setdefault(now + delay, []).append((c, n + 1))
+        if connected == clients:
+            return now + 1, attempts, peak
+    return None, attempts, peak
+
+print("10000 clients reconnect to a server that accepts 500 a second:")
+results = {}
+for name in ("every second", "exponential backoff", "backoff with jitter"):
+    done, attempts, peak = reconnect(name)
+    results[name] = (done, attempts, peak)
+    print("  %-20s all connected after %s s, %6d attempts, largest wave after 5 s %5d" % (name, done, attempts, peak))
+assert results["every second"][0] == 20
+assert results["backoff with jitter"][1] < results["every second"][1] / 2
+assert results["backoff with jitter"][2] < results["exponential backoff"][2]
+`} />
+
+The model treats a rejected attempt as free. In reality rejected handshakes cost the server too, which makes tight retrying worse than shown.
+
+## Trade-offs
+
+<TradeOffs caption="Retry schedules" rows={[
+  { option: "Immediate or fixed retry", pros: "Fast recovery if the server can cope", cons: "Very many attempts", chooseWhen: "Very few clients" },
+  { option: "Backoff only", pros: "Fewer attempts", cons: "Synchronised waves", chooseWhen: "Rarely" },
+  { option: "Backoff with jitter", pros: "Spreads load", cons: "Some clients wait longer", chooseWhen: "Large fleets" },
+  { option: "Server-directed delay", pros: "Server controls the rate", cons: "Clients must obey it", chooseWhen: "You own the client" }
+]} />
+
+## Pitfalls
+
+- Resetting the backoff as soon as a connection opens, even if it drops at once.
+- No upper limit on the wait, or a limit that is far too short.
+- Restarting every server at the same time.
+- Making each reconnect fetch a large state snapshot.
+- Using the same random seed on all clients.
+- Forgetting mobile clients that all wake on the same event.
+
+## What would you choose and why?
+
+A million phones hold a connection to your service and you must deploy every day. What happens on the client, and what happens on the server?
+
+## Quiz
+
+<Quiz id="sd-m02-reconnect" tags={["networking", "reliability"]} questions={[
+  { type: "mcq", q: "Why does backoff alone leave waves?", options: ["Clients use the same schedule", "It is too slow", "It drops packets"], answer: 0, explain: "They failed together and return together." },
+  { type: "mcq", q: "What does jitter add?", options: ["Randomness in the wait", "Encryption", "Compression"], answer: 0, explain: "Arrivals spread out." },
+  { type: "mcq", q: "How can the server help?", options: ["Suggest a delay and drain gradually", "Restart all at once", "Close without notice"], answer: 0, explain: "It shapes the arrival rate." },
+  { type: "mcq", q: "When should backoff reset?", options: ["After the connection has stayed healthy", "Immediately on open", "Never"], answer: 0, explain: "Otherwise flapping loops fast." }
+]} />
