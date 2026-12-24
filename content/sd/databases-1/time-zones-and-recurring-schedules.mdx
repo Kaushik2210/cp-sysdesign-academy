@@ -1,0 +1,116 @@
+---
+title: "Time Zones and Recurring Schedules"
+track: sd
+module: databases-1
+order: 9
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/databases-1/normalization-and-schema-design"]
+tags: [time-zones, daylight-saving, scheduling]
+type: lesson
+furtherReading:
+  - title: "IANA: Time Zone Database"
+    url: https://www.iana.org/time-zones
+---
+
+## Intuition
+
+A **past event** is a single instant: store it in **UTC**. A **future meeting at 09:00 in New York** is a wall clock promise, and the UTC time it maps to **changes** with daylight saving.
+
+## Store the intention
+
+For future and recurring events keep the **local time** and the **zone name**, and compute the instant when needed. An **offset** such as -05:00 is not a zone.
+
+On changeover days some local times **do not exist** and others happen **twice**. Choose a rule for both.
+
+<ConceptWalkthrough title="The same wall clock" nodes={[
+  {"id":"rule","label":"Local","x":17,"y":50},
+  {"id":"zone","label":"Zone","x":50,"y":22},
+  {"id":"utc","label":"Instant","x":83,"y":50},
+]} edges={[
+  {"from":"rule","to":"utc"},
+  {"from":"zone","to":"utc"},
+]} frames={[
+  {"title":"Keep the promise","note":"Save 09:00 and the zone name.","active":["rule","zone"],"values":{"rule":"09:00"}},
+  {"title":"Apply the rules","note":"The offset in force on that date is used.","active":["zone","utc"],"values":{"utc":"14:00"}},
+  {"title":"Cross the change","note":"After the clocks move, the instant shifts an hour.","active":["rule","utc"],"values":{"utc":"13:00"}},
+]} />
+
+## Try it
+
+In 2026 New York skips 02:30 on 8 March and repeats 01:30 on 1 November. A daily 09:00 meeting stored as UTC **drifts to 10:00** after the change, and the day before it is **23** hours long.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from datetime import datetime, timedelta
+
+# New York rules for 2026, written out so the demo needs no time zone database
+SPRING = datetime(2026, 3, 8, 7, 0)      # UTC instant: clocks jump 02:00 -> 03:00
+AUTUMN = datetime(2026, 11, 1, 6, 0)     # UTC instant: clocks fall 02:00 -> 01:00
+
+def offset(utc):
+    return timedelta(hours=-4) if SPRING <= utc < AUTUMN else timedelta(hours=-5)
+
+def instants(local):
+    # every UTC instant whose wall clock reads this local time
+    found = []
+    for hours in (4, 5):
+        utc = local + timedelta(hours=hours)
+        if utc + offset(utc) == local:
+            found.append(utc)
+    return found
+
+for label, local in (("ordinary day", datetime(2026, 6, 1, 2, 30)),
+                     ("spring forward", datetime(2026, 3, 8, 2, 30)),
+                     ("fall back", datetime(2026, 11, 1, 1, 30))):
+    print("%-15s %s happens %d time(s)" % (label, local.strftime("%m-%d %H:%M"), len(instants(local))))
+assert [len(instants(datetime(2026, *p))) for p in ((6, 1, 2, 30), (3, 8, 2, 30), (11, 1, 1, 30))] == [1, 0, 2]
+
+# a 09:00 daily meeting stored two ways
+start = datetime(2026, 3, 6, 9, 0)
+first = instants(start)[0]
+drifted = []
+for day in range(5):
+    fixed = first + timedelta(days=day)                        # stored as UTC, every 24 hours
+    wall = fixed + offset(fixed)
+    drifted.append(wall.strftime("%H:%M"))
+    local_rule = instants(start + timedelta(days=day))[0]      # stored as local time plus zone
+    assert (local_rule + offset(local_rule)).hour == 9
+print("stored in UTC, the meeting shows at:", drifted)
+assert drifted == ["09:00", "09:00", "10:00", "10:00", "10:00"]
+
+gap = instants(datetime(2026, 3, 9, 9, 0))[0] - instants(datetime(2026, 3, 8, 9, 0))[0]
+short = instants(datetime(2026, 3, 8, 9, 0))[0] - instants(datetime(2026, 3, 7, 9, 0))[0]
+print("hours between 09:00 on Mar 7 and 8: %d, between Mar 8 and 9: %d" % (short.total_seconds() / 3600, gap.total_seconds() / 3600))
+assert short == timedelta(hours=23) and gap == timedelta(hours=24)
+`} />
+
+The demo writes the 2026 rules by hand. Real code should use an up to date time zone database, because governments change the rules.
+
+## Trade-offs
+
+<TradeOffs caption="What to store" rows={[
+  { option: "UTC instant", pros: "Unambiguous and sortable", cons: "Loses the local intention", chooseWhen: "Things that already happened" },
+  { option: "Local time and zone", pros: "Follows rule changes", cons: "Must be converted to compare", chooseWhen: "Future and recurring events" },
+  { option: "Local time and fixed offset", pros: "Shows what was seen", cons: "Wrong after a changeover", chooseWhen: "Recording a user's clock reading" }
+]} />
+
+## Pitfalls
+
+- Adding 24 hours to mean tomorrow.
+- Storing an offset instead of a zone.
+- Assuming every offset is a whole hour.
+- Running a nightly job at a time that can be skipped or repeated.
+- Never updating the time zone data.
+- Precomputing years of instants and never revising them.
+
+## What would you choose and why?
+
+A billing job runs at 01:30 local time every night. What happens on the two changeover nights, and how would you schedule it instead?
+
+## Quiz
+
+<Quiz id="sd-m03-time-zones" tags={["databases", "time"]} questions={[
+  { type: "mcq", q: "What should a future local meeting store?", options: ["Local time and zone name", "Only UTC", "Only an offset"], answer: 0, explain: "The rules are applied later." },
+  { type: "mcq", q: "What happens to 02:30 on a spring forward night?", options: ["It does not exist", "It happens twice", "Nothing special"], answer: 0, explain: "Clocks skip the hour." },
+  { type: "mcq", q: "Is every day 24 hours?", options: ["No", "Yes", "Only in summer"], answer: 0, explain: "Changeover days are 23 or 25." },
+  { type: "mcq", q: "Why is an offset not a zone?", options: ["The offset changes during the year", "It is too short", "It is in UTC"], answer: 0, explain: "A zone carries the rules." }
+]} />

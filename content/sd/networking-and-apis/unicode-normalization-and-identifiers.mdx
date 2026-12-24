@@ -1,0 +1,112 @@
+---
+title: "Unicode Normalisation and Identifiers"
+track: sd
+module: networking-and-apis
+order: 19
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/networking-and-apis/serialization-formats-and-schema-evolution"]
+tags: [unicode, encoding, identifiers, security]
+type: lesson
+furtherReading:
+  - title: "Unicode Standard Annex 15: Unicode Normalization Forms"
+    url: https://unicode.org/reports/tr15/
+---
+
+## Intuition
+
+The same visible word can be **different bytes**: an accented letter as one code point, or a plain letter plus a **combining mark**. A database compares bytes, not what people see.
+
+## Normalise once, at the door
+
+Convert text to one **normal form**, usually **NFC**, when it arrives. For **identifiers**, compare a stricter key: **NFKC** plus **casefold**, and keep what the user typed for display.
+
+**Look-alike** letters from different scripts survive normalisation and need a separate check.
+
+<ConceptWalkthrough title="One key for one name" nodes={[
+  {"id":"in","label":"Input","x":17,"y":50},
+  {"id":"n","label":"Normal","x":50,"y":50},
+  {"id":"db","label":"Unique","x":83,"y":50},
+]} edges={[
+  {"from":"in","to":"n"},
+  {"from":"n","to":"db"},
+]} frames={[
+  {"title":"Receive text","note":"Two spellings can look identical.","active":["in"],"values":{"in":"two forms"}},
+  {"title":"Make the key","note":"Normalise and fold case.","active":["in","n"],"values":{"n":"one key"}},
+  {"title":"Enforce uniqueness","note":"The second registration is refused.","active":["n","db"],"values":{"db":"taken"}},
+]} />
+
+## Try it
+
+Two spellings of one word have **4** and **5** code points and match only after NFC. Full width and capital forms of admin are refused. A Cyrillic letter inside paypal still **differs**, and one flag is **2** code points and **8** bytes.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import unicodedata
+
+composed = "caf" + chr(0x00E9)                    # one code point for the accented e
+combined = "cafe" + chr(0x0301)                   # plain e followed by a combining accent
+print("both look like:", composed, combined)
+print("equal?", composed == combined, " lengths", len(composed), len(combined),
+      " bytes", len(composed.encode()), len(combined.encode()))
+assert composed != combined
+
+def nfc(s):
+    return unicodedata.normalize("NFC", s)
+
+print("after NFC they are equal:", nfc(composed) == nfc(combined))
+assert nfc(composed) == nfc(combined) == composed
+
+def key(name):
+    return unicodedata.normalize("NFKC", name).casefold()
+
+users = {}
+def register(name):
+    k = key(name)
+    if k in users:
+        return "taken"
+    users[k] = name
+    return "ok"
+
+fullwidth = "".join(chr(ord(c) + 0xFEE0) for c in "Admin")
+print("register admin:", register("admin"), "| Admin:", register("Admin"), "| full width Admin:", register(fullwidth))
+assert len(users) == 1
+print("street in upper case:", ("Stra" + chr(0x00DF) + "e").casefold() == "STRASSE".casefold())
+
+look_alike = "p" + chr(0x0430) + "ypal"           # the second letter is Cyrillic
+print("look-alike equals paypal?", key(look_alike) == "paypal",
+      " scripts:", sorted({unicodedata.name(c).split()[0] for c in look_alike}))
+assert key(look_alike) != "paypal"
+
+flag = chr(0x1F1EE) + chr(0x1F1F3)
+print("one flag on screen: code points", len(flag), " UTF-8 bytes", len(flag.encode()))
+assert (len(flag), len(flag.encode())) == (2, 8)
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Comparing text" rows={[
+  { option: "Raw bytes", pros: "Simple and fast", cons: "Visible duplicates", chooseWhen: "Opaque tokens and keys" },
+  { option: "NFC", pros: "Preserves meaning", cons: "Compatibility variants remain", chooseWhen: "Stored user text" },
+  { option: "NFKC and casefold key", pros: "Catches many duplicates", cons: "Loses distinctions", chooseWhen: "Usernames and other identifiers" }
+]} />
+
+## Pitfalls
+
+- Normalising on write but not on lookup.
+- Using lower casing where case folding is needed.
+- Applying NFKC to passwords or free text without thought.
+- Truncating by bytes in the middle of a character.
+- Counting code points as visible characters.
+- Believing normalisation stops look-alike names.
+
+## What would you choose and why?
+
+An existing table already holds usernames that collide after normalising. How would you introduce the unique key?
+
+## Quiz
+
+<Quiz id="sd-m02-unicode" tags={["networking", "unicode"]} questions={[
+  { type: "mcq", q: "Why can two identical looking strings differ?", options: ["They use different code points", "Fonts change bytes", "They cannot"], answer: 0, explain: "Composed and combined forms exist." },
+  { type: "mcq", q: "Which form is usual for stored text?", options: ["NFC", "Random", "Base64"], answer: 0, explain: "It composes characters and keeps meaning." },
+  { type: "mcq", q: "Does normalisation catch Cyrillic look-alikes?", options: ["No", "Yes", "Only in NFC"], answer: 0, explain: "They are different letters." },
+  { type: "mcq", q: "When should you normalise?", options: ["On write and on lookup alike", "Only on display", "Never"], answer: 0, explain: "Both sides must agree." }
+]} />

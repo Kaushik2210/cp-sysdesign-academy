@@ -11,11 +11,11 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | C++/Java execution | Partial | Needs `NEXT_PUBLIC_JUDGE0_URL` |
 | Problem judge, quizzes, SM-2 review queue | Complete | Hidden tests ship to the client |
 | Visualizers | Complete (14 visualizers) | All 9 spec topics done: binary search, sorting (bubble, insertion, merge, quick), BFS and DFS on a grid, Dijkstra, union-find, segment tree, 0/1 knapsack, KMP, two pointers (plus sliding window). Every visualizer is linked from a lesson. Gallery at /visualizers/. |
-| Animated concept explanations | Partial | Every published lesson has an animated example. Across 586 lessons there are 885 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
+| Animated concept explanations | Partial | Every published lesson has an animated example. Across 589 lessons there are 888 authored walkthroughs, and 8 lessons embed editable algorithm visualizers. Expanded coverage includes range queries, graph and tree algorithms, consistency, distributed coordination, and microservice resilience and evolution. |
 | Diagrams (Mermaid, React Flow) | Complete | |
 | Search (Cmd/K), learning paths, dashboard, achievements | Complete | |
 | Hiring market page | Complete | 21 sourced findings (8 high-confidence), checked 2026-10-26; mostly US data, stale quickly |
-| Zero-to-elite roadmap | Complete | 10 phases with 627 trackable steps and 2 entries for planned content |
+| Zero-to-elite roadmap | Complete | 10 phases with 630 trackable steps and 2 entries for planned content |
 | Sitemap, link checker, validator (incl. MDX compile) | Complete | |
 | Playwright e2e | Complete | Smoke tests cover navigation, progress, core interactions and published lessons. Runs in CI. |
 | Interactive sandboxes | Complete | 5 simulators: consistent hashing, rate limiter, cache eviction, load balancer, design canvas; all unit tested, experiments verified against the simulators |
@@ -65,9 +65,9 @@ Legend: **Complete** = module as specified, all code/solutions executed; **Parti
 | Module | Status | Lessons |
 | --- | --- | --- |
 | 1 What is system design | Complete (4) | 4 |
-| 2 Networking and APIs | Complete (18: reconnection storms, NAT traversal, zero-copy data paths, event loops, range and conditional requests, port exhaustion, bufferbloat, TCP slow start and congestion control, Nagle with delayed ACK; connection pool sizing checked against Erlang C; includes serialization formats and schema evolution, offset against keyset pagination, and signed retried webhooks) | 18 |
+| 2 Networking and APIs | Complete (19, Unicode normalisation: reconnection storms, NAT traversal, zero-copy data paths, event loops, range and conditional requests, port exhaustion, bufferbloat, TCP slow start and congestion control, Nagle with delayed ACK; connection pool sizing checked against Erlang C; includes serialization formats and schema evolution, offset against keyset pagination, and signed retried webhooks) | 19 |
 | 3 Estimation | Complete (4; calculator is a runnable Python estimator, not a widget) | 4 |
-| 4 Databases I | Complete (7, soft deletes, including join algorithms and the query planner, and primary key order) | 7 |
+| 4 Databases I | Complete (9, representing money, time zones, soft deletes, including join algorithms and the query planner, and primary key order) | 9 |
 | 5 Load balancing | Complete (8, including outlier ejection, client-side subsetting, shuffle sharding with a blast-radius simulation and rendezvous, jump and Maglev hashing) | 8 |
 | 6 Caching | Complete (6, including request coalescing and negative caching) | 6 |
 | 7 Databases II | Complete (17; local and global secondary indexes; online index builds; intention locks and lock escalation; broadcast and shuffle joins; vectorized execution; database buffer pools under a scan; two-phase locking with deadlock detection compared with no locking and early release; consistent hashing links to the interactive hash-ring sandbox; B-trees against LSM trees, MVCC with write skew, zero-downtime schema migrations, hinted handoff with read repair, and shard-key choice each have a runnable model) | 17 |

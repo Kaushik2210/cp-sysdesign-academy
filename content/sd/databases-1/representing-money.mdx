@@ -1,0 +1,116 @@
+---
+title: "Representing Money"
+track: sd
+module: databases-1
+order: 8
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/databases-1/acid-and-transactions"]
+tags: [money, precision, rounding, schema-design]
+type: lesson
+furtherReading:
+  - title: "Python documentation: decimal, fixed point and floating point arithmetic"
+    url: https://docs.python.org/3/library/decimal.html
+---
+
+## Intuition
+
+Binary floating point **cannot store 0.10 exactly**. Tiny errors are harmless in physics and unacceptable on an invoice, where totals must match **to the cent**.
+
+## Integers, currency and rules
+
+Store a **whole number of the smallest unit**, together with the **currency**. Or use an exact decimal type. Never mix currencies in one sum.
+
+When dividing, decide **where the leftover cents go**, and write down the **rounding rule**. The number of decimal places differs between currencies.
+
+<ConceptWalkthrough title="Split without losing a cent" nodes={[
+  {"id":"t","label":"Total","x":17,"y":50},
+  {"id":"f","label":"Floor","x":50,"y":50},
+  {"id":"r","label":"Spare","x":83,"y":50},
+]} edges={[
+  {"from":"t","to":"f"},
+  {"from":"f","to":"r"},
+]} frames={[
+  {"title":"Start in cents","note":"One hundred cents between three.","active":["t"],"values":{"t":"100"}},
+  {"title":"Round everyone down","note":"Each gets the whole part.","active":["t","f"],"values":{"f":"33 x3"}},
+  {"title":"Hand out the rest","note":"The leftover cent goes by a fixed rule.","active":["f","r"],"values":{"r":"+1"}},
+]} />
+
+## Try it
+
+In floating point, 0.1 plus 0.2 is not 0.3. Across **5,000** random splits no cent is lost. Rounding 1,000 halves upward drifts by **500**, while rounding **half to even** drifts by **0**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from decimal import Decimal, ROUND_HALF_EVEN, ROUND_HALF_UP
+
+print("0.1 + 0.2 in floating point:", 0.1 + 0.2)
+running = 0.0
+for _ in range(10):
+    running += 0.1
+print("add 0.10 ten times in a loop:", running, "  in cents:", sum([10] * 10))
+assert 0.1 + 0.2 != 0.3 and running != 1.0 and sum([10] * 10) == 100
+
+def split(cents, weights):
+    total = sum(weights)
+    shares = [cents * w // total for w in weights]           # round down first
+    spare = cents - sum(shares)
+    order = sorted(range(len(weights)), key=lambda i: (-(cents * weights[i] % total), i))
+    for i in order[:spare]:                                   # hand out leftover cents
+        shares[i] += 1
+    return shares
+
+print("100 cents between three:", split(100, [1, 1, 1]))
+print("naive rounding of each third adds to:", sum(round(100 / 3) for _ in range(3)))
+
+rng = random.Random(24)
+for _ in range(5000):
+    cents = rng.randrange(0, 100000)
+    weights = [rng.randint(0, 9) for _ in range(rng.randint(1, 6))]
+    if not sum(weights):
+        continue
+    s = split(cents, weights)
+    assert sum(s) == cents
+    for share, w in zip(s, weights):
+        assert abs(share - cents * w / sum(weights)) < 1 and (w or share == 0)
+print("5000 random splits: nothing lost, each share within one cent of exact")
+
+halves = [Decimal(n) + Decimal("0.5") for n in range(1000)]
+exact = sum(halves)
+for name, mode in (("half up", ROUND_HALF_UP), ("half even", ROUND_HALF_EVEN)):
+    drift = sum(h.quantize(Decimal(1), rounding=mode) for h in halves) - exact
+    print("rounding 1000 halves %-9s drifts by %s" % (name, drift))
+assert sum(h.quantize(Decimal(1), rounding=ROUND_HALF_UP) for h in halves) - exact == 500
+assert sum(h.quantize(Decimal(1), rounding=ROUND_HALF_EVEN) for h in halves) == exact
+`} />
+
+Which rounding rule applies is a legal and accounting decision, not a programmer's preference.
+
+## Trade-offs
+
+<TradeOffs caption="Storing amounts" rows={[
+  { option: "Integer minor units", pros: "Exact and fast", cons: "Must track decimal places per currency", chooseWhen: "Most payment systems" },
+  { option: "Decimal type", pros: "Exact with fractions of a cent", cons: "Slower and needs a set precision", chooseWhen: "Rates, tax, unit prices" },
+  { option: "Floating point", pros: "Fast", cons: "Inexact", chooseWhen: "Estimates and analytics only" }
+]} />
+
+## Pitfalls
+
+- Converting through a float on the way in or out.
+- Assuming every currency has two decimals.
+- Rounding each line when the rule says round the total, or the reverse.
+- Losing cents in percentage splits.
+- Adding amounts in different currencies.
+- Overflow in small integer columns.
+
+## What would you choose and why?
+
+A marketplace splits each payment between a seller, the platform and tax. Where do the leftover cents go, and how would you prove the books balance?
+
+## Quiz
+
+<Quiz id="sd-m03-money" tags={["databases"]} questions={[
+  { type: "mcq", q: "Why avoid floating point for money?", options: ["Many decimals are inexact", "It is too small", "It cannot be stored"], answer: 0, explain: "0.1 has no exact binary form." },
+  { type: "mcq", q: "What should travel with an amount?", options: ["Its currency", "Its colour", "Nothing"], answer: 0, explain: "The number alone is ambiguous." },
+  { type: "mcq", q: "What does half-even rounding reduce?", options: ["Systematic drift", "Storage", "Latency"], answer: 0, explain: "Halves go up and down equally." },
+  { type: "mcq", q: "How is 100 cents split three ways?", options: ["34, 33, 33", "33.33 each and drop the rest", "34 each"], answer: 0, explain: "The parts must add to the total." }
+]} />
