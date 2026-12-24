@@ -1,0 +1,123 @@
+---
+title: "Double-Entry Ledgers"
+track: sd
+module: databases-1
+order: 10
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/databases-1/representing-money"]
+tags: [ledger, money, consistency, audit]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Double-entry bookkeeping"
+    url: https://en.wikipedia.org/wiki/Double-entry_bookkeeping
+---
+
+## Intuition
+
+Keeping one **balance column** and overwriting it loses the story, and a crash between two updates **loses money**. A ledger records **movements**, and money only ever **moves** from somewhere to somewhere.
+
+## Lines that sum to zero
+
+Each transaction is a set of lines whose amounts **add to zero**, written **atomically**. Lines are **never changed**; a mistake is fixed by a **new** reversing transaction. A balance is the **sum** of an account's lines.
+
+<ConceptWalkthrough title="Every move has two sides" nodes={[
+  {"id":"a","label":"Alice","x":17,"y":50},
+  {"id":"s","label":"Shop","x":80,"y":25},
+  {"id":"f","label":"Fees","x":80,"y":75},
+]} edges={[
+  {"from":"a","to":"s"},
+  {"from":"a","to":"f"},
+]} frames={[
+  {"title":"Before","note":"Alice holds 100.00.","active":["a"],"values":{"a":"10000"}},
+  {"title":"Post the payment","note":"Three lines that cancel, written together.","active":["a","s","f"],"values":{"a":"-2500","s":"+2250","f":"+250"}},
+  {"title":"Check the books","note":"All lines still add to zero.","active":["a","s","f"],"values":{"a":"7500"}},
+]} />
+
+## Try it
+
+A retried transaction is refused, an unbalanced one is rejected, and a refund is **new history**, not an edit. With simulated crashes, two separate balance updates **lose money** while the ledger still sums to **0**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Ledger:
+    def __init__(self):
+        self.entries = []                               # append only
+
+    def post(self, tx, lines):
+        if sum(amount for _, amount in lines) != 0:     # debits and credits must cancel
+            raise ValueError("unbalanced")
+        if any(t == tx for t, _, _ in self.entries):
+            return "duplicate"
+        self.entries += [(tx, account, amount) for account, amount in lines]
+        return "posted"
+
+    def balance(self, account):
+        return sum(a for _, acc, a in self.entries if acc == account)
+
+    def total(self):
+        return sum(a for _, _, a in self.entries)
+
+g = Ledger()
+print(g.post("t1", [("bank", -10000), ("alice", 10000)]))
+print(g.post("t2", [("alice", -2500), ("shop", 2250), ("fees", 250)]))
+print("retry of t2:", g.post("t2", [("alice", -2500), ("shop", 2250), ("fees", 250)]))
+try:
+    g.post("t3", [("alice", -100), ("shop", 90)])
+except ValueError as e:
+    print("t3 refused:", e)
+print("alice", g.balance("alice"), " shop", g.balance("shop"), " fees", g.balance("fees"), " sum of all entries", g.total())
+assert (g.balance("alice"), g.balance("shop"), g.balance("fees"), g.total()) == (7500, 2250, 250, 0)
+
+g.post("t4", [("shop", -2250), ("fees", -250), ("alice", 2500)])       # a refund is a new entry
+print("after a refund alice has", g.balance("alice"), "and there are", len(g.entries), "lines of history")
+assert g.balance("alice") == 10000 and len(g.entries) == 8
+
+rng = random.Random(31)
+single = {"a": 1000, "b": 1000}
+double = Ledger()
+double.post("open", [("bank", -2000), ("a", 1000), ("b", 1000)])
+crashes = 0
+for i in range(1000):
+    amount = rng.randint(1, 5)
+    crash = rng.random() < 0.05
+    crashes += crash
+    single["a"] -= amount                        # two separate updates
+    if not crash:
+        single["b"] += amount
+        double.post("m%d" % i, [("a", -amount), ("b", amount)])     # one atomic record
+print("after %d simulated crashes, separate balance updates lost %d; the ledger sums to %d" % (crashes, 2000 - sum(single.values()), double.total()))
+assert sum(single.values()) < 2000 and double.total() == 0
+`} />
+
+A real ledger also needs a database transaction around the lines and periodic balance snapshots.
+
+## Trade-offs
+
+<TradeOffs caption="Tracking balances" rows={[
+  { option: "Mutable balance only", pros: "Tiny and fast", cons: "No history, easy to corrupt", chooseWhen: "Non-financial counters" },
+  { option: "Ledger only", pros: "Complete audit trail", cons: "Summing grows with history", chooseWhen: "Low volume accounts" },
+  { option: "Ledger plus cached balances", pros: "Fast reads and history", cons: "Must keep and verify both", chooseWhen: "Payment systems" }
+]} />
+
+## Pitfalls
+
+- Editing or deleting past lines.
+- Writing the two sides in separate transactions.
+- Retrying without a transaction identifier.
+- Mixing currencies in one balancing sum.
+- A cached balance that is never compared with the lines.
+- A hot account that every transaction must lock.
+
+## What would you choose and why?
+
+One merchant account receives thousands of payments a second. How would you avoid it becoming a bottleneck and still answer its balance?
+
+## Quiz
+
+<Quiz id="sd-m03-ledger" tags={["databases", "money"]} questions={[
+  { type: "mcq", q: "What must a transaction's lines do?", options: ["Sum to zero", "Be positive", "Be equal"], answer: 0, explain: "Money is moved, not created." },
+  { type: "mcq", q: "How is a mistake corrected?", options: ["A reversing entry", "Editing the line", "Deleting it"], answer: 0, explain: "History stays intact." },
+  { type: "mcq", q: "Where does a balance come from?", options: ["The sum of the account's lines", "A guess", "The latest line only"], answer: 0, explain: "Caches must agree with it." },
+  { type: "mcq", q: "Why give transactions an identifier?", options: ["To ignore retries", "To sort money", "To encrypt"], answer: 0, explain: "The same move is not posted twice." }
+]} />

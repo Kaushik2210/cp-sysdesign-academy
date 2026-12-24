@@ -1,0 +1,117 @@
+---
+title: "Time-Decayed Counters"
+track: sd
+module: scalability
+order: 18
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/scalability/rate-limiting-algorithms"]
+tags: [counters, trending, decay, streaming]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Exponential decay"
+    url: https://en.wikipedia.org/wiki/Exponential_decay
+---
+
+## Intuition
+
+A **trending** score or an abuse score should care more about **recent** events. Keeping every event and re-adding them is costly. **Exponential decay** needs only **two numbers**.
+
+## Decay when you touch it
+
+Store the **value** and the **time** it was last updated. To read, multiply by **0.5 to the power of elapsed / half-life**. To add, decay first, then add the new weight. Nothing runs in between.
+
+The **half-life** sets the memory: after one half-life an event counts half.
+
+<ConceptWalkthrough title="Fade, then add" nodes={[
+  {"id":"e","label":"Event","x":17,"y":50},
+  {"id":"s","label":"Stored","x":50,"y":50},
+  {"id":"r","label":"Read","x":83,"y":50},
+]} edges={[
+  {"from":"e","to":"s"},
+  {"from":"s","to":"r"},
+]} frames={[
+  {"title":"One event","note":"The score starts at one.","active":["e","s"],"values":{"s":"1.0"}},
+  {"title":"Time passes","note":"One half-life later it reads a half.","active":["s","r"],"values":{"r":"0.5"}},
+  {"title":"Another arrives","note":"Decay the old value and add the new one.","active":["e","s","r"],"values":{"s":"1.5"}},
+]} />
+
+## Try it
+
+Two stored numbers match recomputing from **5,000** events. A burst of 100 hits ten half-lives ago scores **0.10**, below steady recent activity at **21**. One event a second settles near **87**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+import random
+
+HALF_LIFE = 60.0
+
+class Decayed:
+    def __init__(self):
+        self.value, self.time = 0.0, 0.0       # two numbers, however many events
+
+    def read(self, now):
+        return self.value * 0.5 ** ((now - self.time) / HALF_LIFE)
+
+    def add(self, now, weight=1.0):
+        self.value = self.read(now) + weight
+        self.time = now
+
+rng = random.Random(32)
+times = sorted(rng.uniform(0, 3600) for _ in range(5000))
+c = Decayed()
+for t in times:
+    c.add(t)
+exact = sum(0.5 ** ((3600 - t) / HALF_LIFE) for t in times)
+print("5000 events: two stored numbers give %.4f, recomputing from all events gives %.4f" % (c.read(3600), exact))
+assert math.isclose(c.read(3600), exact, rel_tol=1e-9)
+
+one = Decayed()
+one.add(0)
+print("one event after 0, 1, 2, 3 half lives:", [round(one.read(k * HALF_LIFE), 3) for k in range(4)])
+
+old, new = Decayed(), Decayed()
+for _ in range(100):
+    old.add(0)                 # a hit long ago
+for t in range(540, 600, 2):
+    new.add(t)                 # steadier, recent
+print("at time 600: old burst scores %.2f, recent activity %.2f" % (old.read(600), new.read(600)))
+assert old.read(600) < 1 < new.read(600)
+
+steady = Decayed()
+for t in range(0, 36000):
+    steady.add(t)              # one event per second
+level = steady.read(35999)
+theory = 1 / (1 - 0.5 ** (1 / HALF_LIFE))
+print("one event a second settles at %.1f, theory %.1f" % (level, theory))
+assert math.isclose(level, theory, rel_tol=1e-6)
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Counting recent activity" rows={[
+  { option: "Fixed windows", pros: "Simple counts", cons: "Jumps at the edges", chooseWhen: "Reporting by hour or day" },
+  { option: "Sliding log", pros: "Exact", cons: "Memory grows with events", chooseWhen: "Low rate, strict limits" },
+  { option: "Exponential decay", pros: "Constant memory and smooth", cons: "Not a literal count", chooseWhen: "Ranking and scoring" }
+]} />
+
+## Pitfalls
+
+- Reading the stored value without decaying it.
+- Updating the time without applying decay.
+- Events arriving out of order.
+- Treating the score as a number of events.
+- Choosing a half-life without looking at traffic.
+- Clock differences between writers.
+
+## What would you choose and why?
+
+A trending list has millions of items, most idle. How would you rank them without decaying every one each minute?
+
+## Quiz
+
+<Quiz id="sd-m10-decay" tags={["scalability"]} questions={[
+  { type: "mcq", q: "How much state per counter?", options: ["Value and last update time", "Every event", "One number per second"], answer: 0, explain: "Decay is applied on demand." },
+  { type: "mcq", q: "After one half-life an event counts?", options: ["Half", "Zero", "Twice"], answer: 0, explain: "That is the definition." },
+  { type: "mcq", q: "When is the decay applied?", options: ["On read or update", "By a job each second", "Never"], answer: 0, explain: "Nothing runs in between." },
+  { type: "mcq", q: "What is the score not?", options: ["An exact count", "Recency weighted", "Smooth"], answer: 0, explain: "Old events fade." }
+]} />

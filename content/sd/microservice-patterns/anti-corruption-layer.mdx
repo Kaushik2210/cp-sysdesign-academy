@@ -1,0 +1,124 @@
+---
+title: "The Anti-Corruption Layer"
+track: sd
+module: microservice-patterns
+order: 11
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/microservice-patterns/evolving-apis-and-events"]
+tags: [integration, legacy, domain-modelling]
+type: lesson
+furtherReading:
+  - title: "Microsoft Azure Architecture Center: Anti-corruption Layer pattern"
+    url: https://learn.microsoft.com/en-us/azure/architecture/patterns/anti-corruption-layer
+---
+
+## Intuition
+
+A new service must talk to an **old system** with odd field names, codes and formats. If those leak inward, the new code **inherits the mess**. Put a **translator** at the border.
+
+## One door, one language
+
+The layer converts foreign records into **your own model** and back. Only it knows the other system's quirks. Anything it **does not understand is rejected there**, loudly, instead of guessed at.
+
+It is extra code and an extra step, so keep it **thin**: translation, not business rules.
+
+<ConceptWalkthrough title="Translate at the border" nodes={[
+  {"id":"old","label":"Legacy","x":17,"y":50},
+  {"id":"acl","label":"Adapter","x":50,"y":50},
+  {"id":"new","label":"Service","x":83,"y":50},
+]} edges={[
+  {"from":"old","to":"acl"},
+  {"from":"acl","to":"new"},
+]} frames={[
+  {"title":"Receive odd data","note":"Codes, padded text and string amounts.","active":["old","acl"],"values":{"old":"STAT=A"}},
+  {"title":"Translate","note":"Convert to typed fields of our own.","active":["acl","new"],"values":{"acl":"map","new":"active"}},
+  {"title":"Refuse the unknown","note":"An unexpected code stops at the door.","active":["old","acl"],"values":{"acl":"reject"}},
+]} />
+
+## Try it
+
+Padded names, numeric and letter status codes and text amounts become one clean type, and an unknown code is **rejected**. A rule copied elsewhere would wrongly treat **two** of the three records as active.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Customer:                       # our own model
+    id: str
+    name: str
+    active: bool
+    balance_cents: int
+
+class Unknown(Exception):
+    pass
+
+STATUS = {"A": True, "1": True, "I": False, "0": False}
+
+def translate(raw):
+    # the only place that knows how the old system spells things
+    code = raw["CUST_STAT"].strip()
+    if code not in STATUS:
+        raise Unknown("status " + repr(code))
+    last, first = [p.strip() for p in raw["NM"].split(",", 1)]
+    units, cents = raw["BAL"].strip().lstrip("-").split(".")
+    amount = int(units) * 100 + int(cents.ljust(2, "0"))
+    if raw["BAL"].strip().startswith("-"):
+        amount = -amount
+    return Customer(str(int(raw["CUSTNO"])), first + " " + last, STATUS[code], amount)
+
+records = [
+    {"CUSTNO": "000042", "NM": "Rao, Asha ", "CUST_STAT": "A ", "BAL": "  105.5"},
+    {"CUSTNO": "000043", "NM": "Lee, Sam", "CUST_STAT": "0", "BAL": "-0.75"},
+    {"CUSTNO": "000044", "NM": "Cruz, Ana", "CUST_STAT": "X", "BAL": "1.00"},
+]
+
+good, rejected = [], []
+for r in records:
+    try:
+        good.append(translate(r))
+    except Unknown as e:
+        rejected.append((r["CUSTNO"], str(e)))
+for c in good:
+    print(c)
+print("rejected at the boundary:", rejected)
+assert good[0] == Customer("42", "Asha Rao", True, 10550)
+assert good[1].balance_cents == -75 and not good[1].active
+assert rejected == [("000044", "status 'X'")]
+
+def naive_active(raw):
+    return raw["CUST_STAT"] != "I"          # a rule copied into some distant module
+
+wrong = [r["CUSTNO"] for r in records if naive_active(r) and r["CUST_STAT"].strip() not in ("A", "1")]
+print("a copied rule would treat these as active:", wrong)
+assert wrong == ["000043", "000044"]
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Dealing with another model" rows={[
+  { option: "Use their model directly", pros: "No extra code", cons: "Their quirks spread", chooseWhen: "Short-lived scripts" },
+  { option: "Anti-corruption layer", pros: "Protects your design", cons: "Mapping to maintain", chooseWhen: "Legacy or vendor systems" },
+  { option: "Change the other system", pros: "Fixes the source", cons: "Often not possible", chooseWhen: "You own both sides" }
+]} />
+
+## Pitfalls
+
+- Letting business logic collect in the adapter.
+- Silently defaulting unknown values.
+- Passing foreign types through to callers.
+- Translating only on the way in.
+- No tests built from real sample records.
+- Keeping the layer after the old system has gone.
+
+## What would you choose and why?
+
+A legacy system sends a new status code during a busy period. Should the adapter drop the record, park it, or guess?
+
+## Quiz
+
+<Quiz id="sd-m11-anti-corruption" tags={["microservices"]} questions={[
+  { type: "mcq", q: "What does the layer protect?", options: ["Your domain model", "The network", "The old database"], answer: 0, explain: "Foreign concepts stay outside." },
+  { type: "mcq", q: "What to do with unknown values?", options: ["Reject them visibly", "Guess", "Treat as active"], answer: 0, explain: "A guess corrupts data." },
+  { type: "mcq", q: "What should it mostly contain?", options: ["Translation", "Business rules", "User interface"], answer: 0, explain: "Keep it thin." },
+  { type: "mcq", q: "When is it most useful?", options: ["With a legacy or vendor system", "Within one function", "Never"], answer: 0, explain: "The models differ." }
+]} />
