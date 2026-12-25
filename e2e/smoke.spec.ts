@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("679");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("682");
   });
 });
 
@@ -793,7 +793,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 348 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 351 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2441,6 +2441,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/estimation/zipfian-traffic/", [
       ["A few take the most","The long tail"],
+    ], true],
+    ["/cp/math-basics/kaprekars-routine/", [
+      ["Sort and subtract","Fixed point"],
+    ], true],
+    ["/cp/language-setup-fast-io/endianness/", [
+      ["One number, two layouts","Little endian"],
+    ], true],
+    ["/cp/recursion-and-bitmasks/langtons-ant/", [
+      ["Turn, flip, step","Later"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
