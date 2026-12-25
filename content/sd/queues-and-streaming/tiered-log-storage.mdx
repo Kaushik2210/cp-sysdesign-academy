@@ -1,0 +1,105 @@
+---
+title: "Tiered Log Storage"
+track: sd
+module: queues-and-streaming
+order: 14
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/queues-and-streaming/kafka-rabbitmq-sqs"]
+tags: [storage, cost, retention, streaming]
+type: lesson
+furtherReading:
+  - title: "Apache Kafka KIP-405: Tiered Storage"
+    url: https://cwiki.apache.org/confluence/display/KAFKA/KIP-405%3A+Kafka+Tiered+Storage
+---
+
+## Intuition
+
+Consumers mostly read what was written **moments ago**, yet a log may keep **months** of data on expensive replicated disks. Keep the recent part local and move the rest to **object storage**.
+
+## Hot tail, cold history
+
+Brokers serve recent segments from local disk. Older sealed segments are uploaded and fetched from the **remote tier** when a backfill asks. Storage now scales apart from brokers.
+
+<ConceptWalkthrough title="Age decides the tier" nodes={[
+  {"id":"p","label":"Writes","x":17,"y":50},
+  {"id":"h","label":"Disk","x":50,"y":50},
+  {"id":"c","label":"Remote","x":83,"y":50},
+]} edges={[
+  {"from":"p","to":"h"},
+  {"from":"h","to":"c"},
+]} frames={[
+  {"title":"Append locally","note":"New records go to broker disks.","active":["p","h"],"values":{"h":"hot"}},
+  {"title":"Upload old parts","note":"Sealed segments move away.","active":["h","c"],"values":{"c":"89 days"}},
+  {"title":"Backfill","note":"Rare old reads go remote.","active":["c"],"values":{"c":"slower"}},
+]} />
+
+## Try it
+
+With assumed prices, keeping **1** day local instead of **90** cuts the bill by **92 percent** while **98 percent** of reads stay local. A quarter of a day saves little more and sends many reads remote.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+GB_PER_DAY = 500
+RETENTION_DAYS = 90
+COPIES = 3
+DISK, OBJECT = 0.10, 0.02      # assumed price per GB per month
+
+def monthly_cost(local_days):
+    local = GB_PER_DAY * local_days * COPIES * DISK
+    remote = GB_PER_DAY * (RETENTION_DAYS - local_days) * OBJECT if local_days < RETENTION_DAYS else 0
+    return local + remote
+
+# how old is the data each read asks for? mostly fresh, sometimes a replay of old data
+rng = random.Random(72)
+ages = []
+for _ in range(100000):
+    if rng.random() < 0.98:
+        ages.append(rng.expovariate(8))                  # consumers a few hours behind
+    else:
+        ages.append(rng.uniform(0, RETENTION_DAYS))      # backfills and replays
+
+def local_share(local_days):
+    return sum(age < local_days for age in ages) / len(ages)
+
+for days in (90, 7, 1, 0.25):
+    print("keep %5s days on broker disks: cost %7.0f a month, %5.1f%% of reads stay local"
+          % (days, monthly_cost(days), 100 * local_share(days)))
+
+assert monthly_cost(90) == 500 * 90 * 3 * 0.10
+assert monthly_cost(1) < monthly_cost(7) < monthly_cost(90)
+assert local_share(1) > 0.97 > local_share(0.25)
+print("moving from 90 days to 1 day saves %d%%" % round(100 * (1 - monthly_cost(1) / monthly_cost(90))))
+`} />
+
+Prices and the read pattern are made up for illustration, and request and transfer fees are left out.
+
+## Trade-offs
+
+<TradeOffs caption="Keeping a long log" rows={[
+  { option: "All on broker disks", pros: "Fast and simple", cons: "Costly, slow to rebalance", chooseWhen: "Short retention" },
+  { option: "Tiered", pros: "Cheap history, lighter brokers", cons: "Slower old reads, more moving parts", chooseWhen: "Long retention" },
+  { option: "Export elsewhere", pros: "Queryable in a warehouse", cons: "Not replayable as a log", chooseWhen: "Analytics only" }
+]} />
+
+## Pitfalls
+
+- Local retention shorter than normal consumer lag.
+- Ignoring request and transfer charges.
+- A large backfill that starves live traffic.
+- Assuming remote reads are as fast.
+- Not monitoring failed uploads.
+- Forgetting that deletion must reach both tiers.
+
+## What would you choose and why?
+
+A consumer is sometimes down for a weekend. How much would you keep on local disk?
+
+## Quiz
+
+<Quiz id="sd-m08-tiered-storage" tags={["queues"]} questions={[
+  { type: "mcq", q: "Which data stays local?", options: ["The recent part", "The oldest part", "A random part"], answer: 0, explain: "It is read most." },
+  { type: "mcq", q: "A benefit besides cost?", options: ["Brokers hold less to move", "Faster old reads", "No replication at all"], answer: 0, explain: "Rebalancing copies less." },
+  { type: "mcq", q: "Too little local retention causes?", options: ["Lagging consumers read remotely", "Data loss always", "Higher disk cost"], answer: 0, explain: "Their position has been tiered." },
+  { type: "mcq", q: "Which segments are uploaded?", options: ["Sealed ones", "The one being written", "None"], answer: 0, explain: "Sealed segments no longer change." }
+]} />

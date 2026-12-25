@@ -1,0 +1,123 @@
+---
+title: "LSM Compaction Strategies"
+track: sd
+module: databases-2
+order: 21
+difficulty: hard
+estMinutes: 20
+prerequisites: ["sd/databases-2/btrees-vs-lsm-trees"]
+tags: [storage-engines, compaction, write-amplification]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Log-structured merge-tree"
+    url: https://en.wikipedia.org/wiki/Log-structured_merge-tree
+---
+
+## Intuition
+
+An LSM tree keeps writing new **sorted files** and must **merge** them later. When and how it merges decides what you pay.
+
+## Tiering against leveling
+
+**Size-tiered** compaction waits for several similar runs and merges them. It writes each record **few** times but leaves **many** runs to search.
+
+**Leveled** compaction keeps **one run per level** and merges into it at once. Reads look in fewer places; records are rewritten **more** often.
+
+<ConceptWalkthrough title="Two ways to merge" nodes={[
+  {"id":"m","label":"Flush","x":17,"y":50},
+  {"id":"t","label":"Tiered","x":70,"y":25},
+  {"id":"l","label":"Leveled","x":70,"y":75},
+]} edges={[
+  {"from":"m","to":"t"},
+  {"from":"m","to":"l"},
+]} frames={[
+  {"title":"Flush arrives","note":"A new sorted run.","active":["m"],"values":{"m":"run"}},
+  {"title":"Stack then merge","note":"Wait for four of a size.","active":["m","t"],"values":{"t":"many"}},
+  {"title":"Merge at once","note":"Rewrite the level.","active":["m","l"],"values":{"l":"few"}},
+]} />
+
+## Try it
+
+Over 1,024 flushes, tiering writes each record **6** times and leaves up to **15** runs; leveling writes **14.5** times and leaves at most **5**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`T = 4              # fan-out
+FLUSHES = 1024     # memtable flushes, each 1 unit of new data
+
+def tiered():
+    levels, written, runs_seen = [], 0, []
+    for _ in range(FLUSHES):
+        carry, i = 1, 0
+        written += 1
+        while True:
+            if i == len(levels):
+                levels.append([])
+            levels[i].append(carry)
+            if len(levels[i]) < T:
+                break
+            carry = sum(levels[i])          # merge the whole tier into one bigger run
+            written += carry
+            levels[i] = []
+            i += 1
+        runs_seen.append(sum(len(level) for level in levels))
+    return written, runs_seen, sum(map(sum, levels))
+
+def leveled():
+    levels, written, runs_seen = [], 0, []
+    for _ in range(FLUSHES):
+        carry, i = 1, 0
+        written += 1
+        while True:
+            if i == len(levels):
+                levels.append(0)
+            merged = levels[i] + carry
+            written += merged               # rewrite the level together with what arrives
+            if merged < T ** (i + 1):
+                levels[i] = merged
+                break
+            levels[i] = 0                   # full: push it all down
+            carry, i = merged, i + 1
+        runs_seen.append(sum(1 for size in levels if size))
+    return written, runs_seen, sum(levels)
+
+for name, strategy in [("size-tiered", tiered), ("leveled", leveled)]:
+    written, runs, stored = strategy()
+    assert stored == FLUSHES            # nothing lost
+    print("%-12s write amplification %5.2f, sorted runs to check: average %4.1f, worst %d"
+          % (name, written / FLUSHES, sum(runs) / len(runs), max(runs)))
+
+t, l = tiered(), leveled()
+assert t[0] < l[0]                       # tiering writes less
+assert max(t[1]) > max(l[1])             # and leaves more places to look
+`} />
+
+This counts units in a model with fan-out 4 and no overwrites, so it shows neither space reclaimed nor the effect of Bloom filters.
+
+## Trade-offs
+
+<TradeOffs caption="Compaction choices" rows={[
+  { option: "Size-tiered", pros: "Low write amplification", cons: "More runs, more spare space", chooseWhen: "Write-heavy data" },
+  { option: "Leveled", pros: "Fewer runs, less wasted space", cons: "Rewrites more", chooseWhen: "Read-heavy or space-bound" },
+  { option: "Time-window", pros: "Drops old data cheaply", cons: "Poor for updates of old keys", chooseWhen: "Time series with expiry" }
+]} />
+
+## Pitfalls
+
+- Letting compaction fall behind the write rate.
+- Running without spare disk for the merge.
+- Judging by write speed alone.
+- Deleting often and ignoring tombstones.
+- Updating old keys under time windows.
+- Changing strategy without testing on real data.
+
+## What would you choose and why?
+
+A metrics store writes constantly, reads mostly recent data and expires it after a month. Which strategy, and why?
+
+## Quiz
+
+<Quiz id="sd-m07-compaction" tags={["databases"]} questions={[
+  { type: "mcq", q: "Which writes each record fewer times?", options: ["Size-tiered", "Leveled", "Neither writes twice"], answer: 0, explain: "It merges in batches." },
+  { type: "mcq", q: "Which leaves fewer runs to read?", options: ["Leveled", "Size-tiered", "Both equal"], answer: 0, explain: "One run per level." },
+  { type: "mcq", q: "Write amplification is?", options: ["Bytes written per byte ingested", "Reads per query", "Disk size"], answer: 0, explain: "It counts rewrites." },
+  { type: "mcq", q: "Risk if compaction lags?", options: ["Reads slow down as runs pile up", "Data becomes encrypted", "Nothing"], answer: 0, explain: "More files to check." }
+]} />

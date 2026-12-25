@@ -1,0 +1,122 @@
+---
+title: "Crypto-Shredding"
+track: sd
+module: security
+order: 18
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/security/tls-encryption-and-key-management"]
+tags: [privacy, encryption, deletion, key-management]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Crypto-shredding"
+    url: https://en.wikipedia.org/wiki/Crypto-shredding
+---
+
+## Intuition
+
+Deleting a person's rows leaves copies in **backups, logs and event streams** you cannot easily edit. Encrypt their data with **their own key**, then destroy the key.
+
+## Delete the key, not the copies
+
+One key per person or tenant, kept in a key service. All copies hold only **ciphertext**. Destroying the key makes every copy **unreadable** at once, assuming the key itself is truly gone.
+
+<ConceptWalkthrough title="One key, many copies" nodes={[
+  {"id":"k","label":"Key","x":17,"y":50},
+  {"id":"d","label":"Live","x":70,"y":25},
+  {"id":"b","label":"Backup","x":70,"y":75},
+]} edges={[
+  {"from":"k","to":"d"},
+  {"from":"k","to":"b"},
+]} frames={[
+  {"title":"Encrypt per person","note":"Both copies are ciphertext.","active":["k","d","b"],"values":{"k":"asha"}},
+  {"title":"Rows deleted","note":"The backup still reads.","active":["b"],"values":{"d":"gone","b":"readable"}},
+  {"title":"Destroy the key","note":"Every copy becomes noise.","active":["k","b"],"values":{"k":"shredded","b":"noise"}},
+]} />
+
+## Try it
+
+After deleting rows the backup **still reads** the address. After shredding the key it reads **nothing**, and other people are unaffected.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import random
+
+def keystream(key, nonce, size):
+    out = b""
+    counter = 0
+    while len(out) < size:
+        out += hashlib.sha256(key + nonce + counter.to_bytes(8, "big")).digest()
+        counter += 1
+    return out[:size]
+
+def xor(data, stream):
+    return bytes(a ^ b for a, b in zip(data, stream))
+
+rng = random.Random(72)
+def random_bytes(n):
+    return bytes(rng.randrange(256) for _ in range(n))
+
+keys, live, backup = {}, [], []
+
+def store(user, text):
+    key = keys.setdefault(user, random_bytes(32))
+    nonce = random_bytes(12)
+    row = (user, nonce, xor(text.encode(), keystream(key, nonce, len(text.encode()))))
+    live.append(row)
+
+def read(row):
+    user, nonce, blob = row
+    if user not in keys:
+        return None
+    return xor(blob, keystream(keys[user], nonce, len(blob))).decode()
+
+store("asha", "asha lives at 12 Hill Road")
+store("ben", "ben ordered a bicycle")
+store("asha", "asha phone 555-0100")
+backup = list(live)                       # copied to tape before the deletion request
+
+assert read(live[0]) == "asha lives at 12 Hill Road"
+
+live = [row for row in live if row[0] != "asha"]
+print("after deleting rows: the backup still reads", read(backup[0]))
+assert read(backup[0]) is not None
+
+del keys["asha"]                          # shred the key
+print("after shredding the key: the backup reads", read(backup[0]))
+assert read(backup[0]) is None and read(backup[2]) is None
+assert read(backup[1]) == "ben ordered a bicycle"
+print("other users are unaffected:", read(backup[1]))
+assert all(b"Hill Road" not in blob for _, _, blob in backup)
+`} />
+
+The demo builds a toy stream cipher from SHA-256 with seeded randomness so it runs anywhere. It has no integrity check. Use an authenticated cipher from a maintained library and a real key service.
+
+## Trade-offs
+
+<TradeOffs caption="Honouring a deletion request" rows={[
+  { option: "Delete in place", pros: "Simple for live data", cons: "Misses backups and logs", chooseWhen: "Few copies" },
+  { option: "Crypto-shredding", pros: "Reaches every copy at once", cons: "Key service and per-row overhead", chooseWhen: "Many immutable copies" },
+  { option: "Short retention", pros: "Copies expire by themselves", cons: "Deletion is delayed", chooseWhen: "Data is not needed long" }
+]} />
+
+## Pitfalls
+
+- Backing up the keys and keeping those copies.
+- Plaintext left in logs, caches or search indexes.
+- Derived data that still identifies the person.
+- Keys cached long after destruction.
+- Losing the key service and all the data with it.
+- Assuming this alone satisfies a legal requirement.
+
+## What would you choose and why?
+
+An event log is immutable and replayed for years. How would you support deleting one person?
+
+## Quiz
+
+<Quiz id="sd-m15-crypto-shredding" tags={["security"]} questions={[
+  { type: "mcq", q: "What is destroyed?", options: ["The person's key", "Every backup", "The database"], answer: 0, explain: "Ciphertext becomes useless." },
+  { type: "mcq", q: "Why not only delete rows?", options: ["Copies remain elsewhere", "It is too fast", "It costs more"], answer: 0, explain: "Backups and logs keep them." },
+  { type: "mcq", q: "Which undermines it?", options: ["Plaintext in a log", "Long keys", "Separate key service"], answer: 0, explain: "The key is not needed to read it." },
+  { type: "mcq", q: "Granularity of keys?", options: ["Per person or tenant", "One for everything", "Per byte"], answer: 0, explain: "So one can be removed alone." }
+]} />
