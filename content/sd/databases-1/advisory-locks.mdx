@@ -1,0 +1,116 @@
+---
+title: "Advisory Locks"
+track: sd
+module: databases-1
+order: 13
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/databases-1/acid-and-transactions"]
+tags: [locking, concurrency, scheduled-jobs]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: Explicit Locking"
+    url: https://www.postgresql.org/docs/current/explicit-locking.html
+---
+
+## Intuition
+
+Three copies of an app all start the **nightly report**. There is no row to lock, only an **agreement** that one of them should work.
+
+## A named lock the database keeps
+
+An **advisory lock** is a lock on a name or number that the application chooses. The database enforces that one session holds it and **releases it when the session ends**. It protects nothing unless everyone **asks**.
+
+<ConceptWalkthrough title="Only one gets the name" nodes={[
+  {"id":"a","label":"App 1","x":17,"y":25},
+  {"id":"b","label":"App 2","x":17,"y":75},
+  {"id":"d","label":"Lock","x":75,"y":50},
+]} edges={[
+  {"from":"a","to":"d"},
+  {"from":"b","to":"d"},
+]} frames={[
+  {"title":"First asks","note":"It gets the lock and works.","active":["a","d"],"values":{"d":"app 1"}},
+  {"title":"Second asks","note":"Refused, so it skips.","active":["b","d"],"values":{"b":"skip"}},
+  {"title":"Holder dies","note":"The lock is released.","active":["d"],"values":{"d":"free"}},
+]} />
+
+## Try it
+
+Without a lock the report is built **3** times. When the holder crashes, a flag row **blocks everyone** while the advisory lock passes to the **next** instance.
+
+<CodeRunner language="python" timeoutMs={30000} code={`class Database:
+    def __init__(self):
+        self.advisory = {}          # lock name -> session holding it
+        self.flags = set()          # rows in an ordinary table
+
+    def try_lock(self, session, name):
+        if self.advisory.get(name, session) != session:
+            return False
+        self.advisory[name] = session
+        return True
+
+    def disconnect(self, session):  # the server drops a dead session's locks
+        self.advisory = {n: s for n, s in self.advisory.items() if s != session}
+
+def nightly(db, instances, guard, crash_first=False):
+    runs = []
+    for i, name in enumerate(instances):
+        if guard == "advisory" and not db.try_lock(name, "report"):
+            continue
+        if guard == "flag":
+            if "report" in db.flags:
+                continue
+            db.flags.add("report")
+        if crash_first and i == 0:
+            db.disconnect(name)     # dies before finishing and before cleaning up
+            continue
+        runs.append(name)
+    return runs
+
+apps = ["app1", "app2", "app3"]
+print("no lock:       report built", len(nightly(Database(), apps, "none")), "times")
+db = Database()
+print("advisory lock: report built", len(nightly(db, apps, "advisory")), "time")
+assert len(nightly(Database(), apps, "none")) == 3 and len(nightly(Database(), apps, "advisory")) == 1
+
+# now the first instance crashes while holding it
+flag_db, lock_db = Database(), Database()
+with_flag = nightly(flag_db, apps, "flag", crash_first=True)
+with_lock = nightly(lock_db, apps, "advisory", crash_first=True)
+print("first instance crashes, flag row:      completed by", with_flag)
+print("first instance crashes, advisory lock: completed by", with_lock)
+assert with_flag == [] and with_lock == ["app2"]
+print("the flag row is still there tomorrow:", "report" in flag_db.flags)
+`} />
+
+The demo imitates the server's behaviour in Python. It is not a real database.
+
+## Trade-offs
+
+<TradeOffs caption="Running a job once" rows={[
+  { option: "Advisory lock", pros: "Freed when the session dies", cons: "One database, cooperative only", chooseWhen: "Apps already share a database" },
+  { option: "Flag row", pros: "Simple and visible", cons: "Stays after a crash", chooseWhen: "With an expiry and checks" },
+  { option: "Lease in a coordination service", pros: "Spans systems", cons: "Another service and fencing", chooseWhen: "No shared database" }
+]} />
+
+## Pitfalls
+
+- A connection pooler that hands your session to someone else.
+- Losing the connection while still working.
+- Two teams picking the same lock number.
+- Forgetting that other code can ignore it.
+- Holding it far longer than the job.
+- Assuming it works across separate databases.
+
+## What would you choose and why?
+
+The job takes an hour and the database fails over midway. What protects you then?
+
+## Quiz
+
+<Quiz id="sd-m04-advisory-locks" tags={["databases"]} questions={[
+  { type: "mcq", q: "What does it lock?", options: ["A name the application chooses", "A table's rows", "The disk"], answer: 0, explain: "Its meaning is by convention." },
+  { type: "mcq", q: "Session ends?", options: ["The lock is released", "The lock stays", "The database stops"], answer: 0, explain: "So crashes do not strand it." },
+  { type: "mcq", q: "Can other code ignore it?", options: ["Yes", "No", "Only admins"], answer: 0, explain: "It is advisory." },
+  { type: "mcq", q: "A hazard with pooling?", options: ["The session is not yours alone", "Faster queries", "Extra indexes"], answer: 0, explain: "Session locks follow the connection." }
+]} />

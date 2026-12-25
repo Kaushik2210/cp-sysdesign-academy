@@ -1,0 +1,119 @@
+---
+title: "Cache Penetration"
+track: sd
+module: caching
+order: 7
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/caching/request-coalescing-and-negative-caching"]
+tags: [caching, bloom-filter, abuse]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Bloom filter"
+    url: https://en.wikipedia.org/wiki/Bloom_filter
+---
+
+## Intuition
+
+Requests for things that **do not exist** never fill the cache, so each one reaches the **database**. A script asking for random ids can flood it.
+
+## Two defences
+
+**Cache the misses** helps when the same missing keys repeat. Against keys that are **new every time** it is useless. A **Bloom filter** of existing keys rejects most of them before the database, and never rejects a real one.
+
+<ConceptWalkthrough title="Filter before the database" nodes={[
+  {"id":"r","label":"Request","x":17,"y":50},
+  {"id":"f","label":"Filter","x":50,"y":50},
+  {"id":"d","label":"DB","x":83,"y":50},
+]} edges={[
+  {"from":"r","to":"f"},
+  {"from":"f","to":"d"},
+]} frames={[
+  {"title":"Unknown key","note":"A made up id arrives.","active":["r","f"],"values":{"r":"ghost"}},
+  {"title":"Rejected","note":"The filter says it cannot exist.","active":["f"],"values":{"f":"no"}},
+  {"title":"Rare false positive","note":"A few still pass through.","active":["f","d"],"values":{"d":"lookup"}},
+]} />
+
+## Try it
+
+With 50 repeated missing keys, caching misses cuts 20,000 reads to **50**. With unique keys it stays at **20,000**, and the filter allows **179**.
+
+<CodeRunner language="python" timeoutMs={60000} code={`import hashlib
+import random
+
+USERS = {"user%d" % i for i in range(10000)}
+BITS = 100000
+
+def positions(key):
+    digest = hashlib.sha256(key.encode()).digest()
+    return [int.from_bytes(digest[i:i + 4], "big") % BITS for i in range(0, 28, 4)]
+
+bloom = bytearray(BITS)
+for user in USERS:
+    for p in positions(user):
+        bloom[p] = 1
+
+def might_exist(key):
+    return all(bloom[p] for p in positions(key))
+
+def serve(requests, strategy):
+    cache, database_reads = {}, 0
+    for key in requests:
+        if key in cache:
+            continue
+        if strategy == "bloom" and not might_exist(key):
+            continue
+        database_reads += 1
+        found = key in USERS
+        if found or strategy == "negative":
+            cache[key] = found
+    return database_reads
+
+rng = random.Random(78)
+repeated = ["ghost%d" % rng.randrange(50) for _ in range(20000)]     # the same few missing keys
+random_keys = ["ghost%d" % rng.getrandbits(40) for _ in range(20000)]  # a new one every time
+
+for label, requests in [("50 missing keys, repeated", repeated), ("never the same key twice", random_keys)]:
+    results = {s: serve(requests, s) for s in ("plain", "negative", "bloom")}
+    print("%-26s database reads: plain %5d, cache the misses %5d, bloom filter %3d"
+          % (label, results["plain"], results["negative"], results["bloom"]))
+    if requests is repeated:
+        assert results["plain"] == 20000 and results["negative"] == 50
+    else:
+        assert results["negative"] > 19900 and results["bloom"] < 400
+
+assert all(might_exist(u) for u in USERS)          # never turns away a real user
+print("all 10000 real users pass the filter")
+`} />
+
+The demo counts reads with a filter of ten bits per user and seven hashes. It does not model adding or removing users.
+
+## Trade-offs
+
+<TradeOffs caption="Stopping requests for missing things" rows={[
+  { option: "Cache the misses", pros: "Easy", cons: "Useless for unique keys, fills memory", chooseWhen: "Misses repeat" },
+  { option: "Bloom filter", pros: "Small, handles unique keys", cons: "Upkeep, false positives", chooseWhen: "A known set of keys" },
+  { option: "Validate and rate limit", pros: "Stops abuse early", cons: "Attackers adapt", chooseWhen: "Always, as a layer" }
+]} />
+
+## Pitfalls
+
+- A filter that misses newly created keys.
+- Expecting to delete from a plain Bloom filter.
+- Caching misses with a long lifetime.
+- Letting negative entries push out real ones.
+- Guessable sequential identifiers.
+- No alert on a rising miss rate.
+
+## What would you choose and why?
+
+New accounts are created every second. How would you keep the filter from turning them away?
+
+## Quiz
+
+<Quiz id="sd-m06-penetration" tags={["caching"]} questions={[
+  { type: "mcq", q: "What is cache penetration?", options: ["Lookups for missing data reaching the database", "A full cache", "A slow disk"], answer: 0, explain: "Nothing gets cached for them." },
+  { type: "mcq", q: "Why does caching misses fail here?", options: ["Each key is new", "It is too slow", "It needs TLS"], answer: 0, explain: "No entry is ever reused." },
+  { type: "mcq", q: "Can a Bloom filter reject a real key?", options: ["Not if it was added", "Yes often", "Always"], answer: 0, explain: "It has no false negatives." },
+  { type: "mcq", q: "What is its error?", options: ["Some missing keys pass", "Real keys vanish", "Wrong values"], answer: 0, explain: "False positives only." }
+]} />

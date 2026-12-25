@@ -1,0 +1,120 @@
+---
+title: "Percolator-Style Transactions"
+track: sd
+module: distributed-theory
+order: 14
+difficulty: hard
+estMinutes: 25
+prerequisites: ["sd/distributed-theory/distributed-commit-and-sagas"]
+tags: [transactions, atomicity, key-value-stores]
+type: lesson
+furtherReading:
+  - title: "Peng and Dabek: Large-scale Incremental Processing Using Distributed Transactions"
+    url: https://research.google/pubs/large-scale-incremental-processing-using-distributed-transactions-and-notifications/
+---
+
+## Intuition
+
+A store changes **one row** atomically, but you need to change **two**, and the client may die in between. Make **one row** the place where the decision is recorded.
+
+## The primary lock
+
+Stage both changes and lock both rows, with every lock pointing at one **primary**. Committing the primary is the **commit point**. A later reader that meets a leftover lock **looks at the primary** and rolls forward or back.
+
+<ConceptWalkthrough title="One row decides" nodes={[
+  {"id":"c","label":"Client","x":17,"y":50},
+  {"id":"p","label":"Primary","x":57,"y":25},
+  {"id":"s","label":"Second","x":83,"y":75},
+]} edges={[
+  {"from":"c","to":"p"},
+  {"from":"c","to":"s"},
+  {"from":"s","to":"p"},
+]} frames={[
+  {"title":"Stage both","note":"Locks point at the primary.","active":["c","p","s"],"values":{"p":"lock","s":"lock"}},
+  {"title":"Commit primary","note":"This single write decides.","active":["c","p"],"values":{"p":"done"}},
+  {"title":"Reader repairs","note":"It checks the primary.","active":["s","p"],"values":{"s":"rolled"}},
+]} />
+
+## Try it
+
+Crash after any step: before the primary commits, both rows **roll back**; after, both **roll forward**. The total is **150** every time.
+
+<CodeRunner language="python" timeoutMs={30000} code={`OLD = {"alice": 100, "bob": 50}
+
+def fresh():
+    return {k: {"value": v, "staged": None, "lock": None} for k, v in OLD.items()}
+
+def transfer(db, commit_record, crash_after):
+    """Move 30 from alice to bob. Stops after the given number of steps."""
+    steps = [
+        lambda: db["alice"].update(staged=70, lock="alice"),     # prewrite the primary
+        lambda: db["bob"].update(staged=80, lock="alice"),       # secondary points at the primary
+        lambda: commit_primary(db, commit_record),               # the commit point
+        lambda: roll_forward(db["bob"]),
+    ]
+    for step in steps[:crash_after]:
+        step()
+
+def roll_forward(row):
+    row.update(value=row["staged"], staged=None, lock=None)
+
+def commit_primary(db, commit_record):
+    commit_record.add("alice")
+    roll_forward(db["alice"])
+
+def read(db, commit_record, key):
+    """A later reader that finds a lock finishes or undoes the dead transaction."""
+    row = db[key]
+    if row["lock"]:
+        primary = row["lock"]
+        if primary in commit_record:
+            roll_forward(row)
+        else:
+            row.update(staged=None, lock=None)
+    return row["value"]
+
+outcomes = []
+for crash_after in range(5):
+    db, record = fresh(), set()
+    transfer(db, record, crash_after)
+    bob = read(db, record, "bob")          # bob first, to show it consults the primary
+    alice = read(db, record, "alice")
+    outcomes.append((alice, bob))
+    print("crash after step %d: alice %3d, bob %3d, total %d" % (crash_after, alice, bob, alice + bob))
+    assert alice + bob == 150
+
+assert outcomes == [(100, 50)] * 3 + [(70, 80)] * 2
+print("before the primary commits everything rolls back, afterwards everything rolls forward")
+`} />
+
+The demo leaves out timestamps, multiple versions and deciding whether a lock owner is really dead, all of which the real system needs.
+
+## Trade-offs
+
+<TradeOffs caption="Atomic writes across rows" rows={[
+  { option: "Primary lock", pros: "Needs only single-row atomicity", cons: "Extra writes, lock cleanup", chooseWhen: "A large key-value store" },
+  { option: "Coordinator with two-phase commit", pros: "Direct", cons: "Can block if it fails", chooseWhen: "Few participants" },
+  { option: "Keep data in one shard", pros: "Local transaction", cons: "Constrains the key design", chooseWhen: "Related rows can be placed together" }
+]} />
+
+## Pitfalls
+
+- Cleaning a lock while its owner is still working.
+- Letting readers skip the primary check.
+- Long transactions that block others.
+- A hot primary row.
+- No garbage collection for old versions.
+- Assuming it gives serializable isolation.
+
+## What would you choose and why?
+
+Transfers usually involve accounts on different shards. Would you move data or use a protocol?
+
+## Quiz
+
+<Quiz id="sd-m11-percolator" tags={["distributed"]} questions={[
+  { type: "mcq", q: "Where is the commit point?", options: ["The primary row", "The last secondary", "The client"], answer: 0, explain: "One atomic write." },
+  { type: "mcq", q: "Who cleans up after a crash?", options: ["A later reader", "Nobody", "Only an operator"], answer: 0, explain: "It follows the lock to the primary." },
+  { type: "mcq", q: "Primary not committed means?", options: ["Roll back", "Roll forward", "Keep waiting forever"], answer: 0, explain: "The decision was never made." },
+  { type: "mcq", q: "What does the store need to offer?", options: ["Atomic single-row updates", "Global locks", "Perfect clocks only"], answer: 0, explain: "The rest is built on top." }
+]} />
