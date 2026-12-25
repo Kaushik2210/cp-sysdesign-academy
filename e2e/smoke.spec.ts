@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("640");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("643");
   });
 });
 
@@ -2324,6 +2324,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/dynamic-programming/four-peg-tower-of-hanoi/", [
       ["Split, move, return","Bring them back"],
+    ], true],
+    ["/sd/databases-1/torn-writes/", [
+      ["Spare copy first","Recover"],
+    ], true],
+    ["/sd/distributed-theory/leap-seconds-and-smearing/", [
+      ["Spread the extra second","Caught up"],
+    ], true],
+    ["/sd/networking-and-apis/field-masks/", [
+      ["Change only what you name","Nothing lost"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

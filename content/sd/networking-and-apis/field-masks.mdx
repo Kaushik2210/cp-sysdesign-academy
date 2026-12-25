@@ -1,0 +1,116 @@
+---
+title: "Field Masks and Partial Updates"
+track: sd
+module: networking-and-apis
+order: 23
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/networking-and-apis/api-styles-rest-graphql-grpc"]
+tags: [api-design, compatibility, payloads]
+type: lesson
+furtherReading:
+  - title: "Google AIP-161: Field masks"
+    url: https://google.aip.dev/161
+---
+
+## Intuition
+
+A list screen needs two fields but receives **everything**. An old app saves a record and silently **erases** a field it never knew about.
+
+## Say which fields
+
+A **field mask** names the fields to **return** or to **change**. Reads get smaller, and writes touch only what the caller meant to edit.
+
+<ConceptWalkthrough title="Change only what you name" nodes={[
+  {"id":"a","label":"Old app","x":17,"y":50},
+  {"id":"s","label":"Server","x":50,"y":50},
+  {"id":"r","label":"Record","x":83,"y":50},
+]} edges={[
+  {"from":"a","to":"s"},
+  {"from":"s","to":"r"},
+]} frames={[
+  {"title":"Send an edit","note":"The mask lists only name.","active":["a","s"],"values":{"a":"name"}},
+  {"title":"Apply the mask","note":"Other fields are left alone.","active":["s","r"],"values":{"s":"1 field"}},
+  {"title":"Nothing lost","note":"The new nickname survives.","active":["r"],"values":{"r":"kept"}},
+]} />
+
+## Try it
+
+A masked list response is **25** bytes instead of **7,098**. A full replace drops the nickname; the masked update keeps it and lets two editors change different fields.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import json
+
+user = {
+    "id": 7,
+    "name": "Asha",
+    "email": "asha@example.com",
+    "bio": "x" * 2000,
+    "avatar": "y" * 5000,
+    "nickname": "ash",          # added to the API after the old app shipped
+}
+
+def select(record, mask):
+    return {field: record[field] for field in mask}
+
+full = len(json.dumps(user))
+small = len(json.dumps(select(user, ["id", "name"])))
+print("list screen: full record %d bytes, masked %d bytes" % (full, small))
+assert small < 40 < full
+
+OLD_APP_FIELDS = ["id", "name", "email", "bio", "avatar"]
+
+def replace(record, body):
+    return dict(body)                       # the body is the whole new record
+
+def patch(record, body, mask):
+    out = dict(record)
+    for field in mask:
+        out[field] = body[field]
+    return out
+
+edit = select(user, OLD_APP_FIELDS)
+edit["name"] = "Asha K"
+after_replace = replace(user, edit)
+after_patch = patch(user, edit, ["name"])
+print("old app saves with full replace: nickname kept?", "nickname" in after_replace)
+print("old app saves with update mask:  nickname kept?", "nickname" in after_patch)
+assert "nickname" not in after_replace and after_patch["nickname"] == "ash"
+
+# two editors change different fields from the same starting copy
+a = patch(user, {"name": "Asha K"}, ["name"])
+b = patch(a, {"email": "new@example.com"}, ["email"])
+assert (b["name"], b["email"]) == ("Asha K", "new@example.com")
+stale = dict(user, email="new@example.com")
+assert replace(a, stale)["name"] == "Asha"
+print("with masks both edits survive; with full replace the first name change is lost")
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Updating a resource" rows={[
+  { option: "Full replace", pros: "Simple meaning", cons: "Erases unknown fields", chooseWhen: "One owner, stable schema" },
+  { option: "Patch with a mask", pros: "Precise and compatible", cons: "More rules to define", chooseWhen: "Many client versions" },
+  { option: "Operations such as add item", pros: "States intent", cons: "An endpoint per action", chooseWhen: "Lists and counters" }
+]} />
+
+## Pitfalls
+
+- Treating a missing field as delete by accident.
+- No way to set a field to empty on purpose.
+- Masks that reach fields the caller may not see.
+- Assuming masks prevent two edits to the same field.
+- Caching a partial response as if complete.
+- Unbounded mask depth on nested data.
+
+## What would you choose and why?
+
+Two users edit the same field at the same moment. What would you add to the mask?
+
+## Quiz
+
+<Quiz id="sd-m02-field-masks" tags={["api"]} questions={[
+  { type: "mcq", q: "What does a write mask list?", options: ["Fields to change", "Fields to delete only", "Users"], answer: 0, explain: "Others are untouched." },
+  { type: "mcq", q: "Danger of full replace?", options: ["Unknown fields are erased", "It is slow to type", "It needs TLS"], answer: 0, explain: "Old clients omit new fields." },
+  { type: "mcq", q: "Same field edited twice?", options: ["A version check is still needed", "Masks merge it", "Impossible"], answer: 0, explain: "Masks separate fields only." },
+  { type: "mcq", q: "A benefit on reads?", options: ["Smaller responses", "Stronger encryption", "More servers"], answer: 0, explain: "Unwanted data is skipped." }
+]} />

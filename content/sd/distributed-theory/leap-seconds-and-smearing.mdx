@@ -1,0 +1,109 @@
+---
+title: "Leap Seconds and Smearing"
+track: sd
+module: distributed-theory
+order: 12
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/distributed-theory/clocks-and-ordering"]
+tags: [time, clocks, operations]
+type: lesson
+furtherReading:
+  - title: "Google Public NTP: Leap Smear"
+    url: https://developers.google.com/time/smear
+---
+
+## Intuition
+
+Now and then an extra **second** has been added to civil time. A clock that simply **repeats** a second can make time appear to run **backwards**.
+
+## Step or smear
+
+A **step** repeats the second all at once. A **smear** slows the clock slightly across a long window, so it never jumps, but differs from unsmeared clocks **during** the window.
+
+For **durations**, use a **monotonic** clock, not the wall clock.
+
+<ConceptWalkthrough title="Spread the extra second" nodes={[
+  {"id":"a","label":"Before","x":17,"y":50},
+  {"id":"b","label":"Window","x":50,"y":50},
+  {"id":"c","label":"After","x":83,"y":50},
+]} edges={[
+  {"from":"a","to":"b"},
+  {"from":"b","to":"c"},
+]} frames={[
+  {"title":"Normal rate","note":"Clocks agree.","active":["a"],"values":{"a":"in step"}},
+  {"title":"Run slightly slow","note":"About 11.6 parts per million.","active":["b"],"values":{"b":"smear"}},
+  {"title":"Caught up","note":"The second is absorbed.","active":["c"],"values":{"c":"in step"}},
+]} />
+
+## Try it
+
+A request lasting half a second measures **minus 0.5** on a stepped clock. The smeared clock never goes backwards but is up to **0.5 s** from the stepped one.
+
+<CodeRunner language="python" timeoutMs={30000} code={`LEAP = 43200          # the extra second is inserted 12 hours into a 24 hour window
+WINDOW = 86400
+
+def stepped(true_seconds):
+    """Wall clock that repeats one second."""
+    return true_seconds if true_seconds < LEAP + 1 else true_seconds - 1
+
+def smeared(true_seconds):
+    """Wall clock that absorbs the extra second evenly over the window."""
+    total = WINDOW + 1
+    if true_seconds >= total:
+        return true_seconds - 1
+    return true_seconds * WINDOW / total
+
+samples = [t / 4 for t in range(0, 4 * (WINDOW + 10))]     # four readings a second
+
+def backwards(clock):
+    worst = 0.0
+    for a, b in zip(samples, samples[1:]):
+        worst = min(worst, clock(b) - clock(a))
+    return worst
+
+print("largest backward jump: stepped %.2f s, smeared %.2f s" % (backwards(stepped), backwards(smeared)))
+assert backwards(stepped) == -0.75 and backwards(smeared) == 0
+
+start, end = LEAP + 0.75, LEAP + 1.25           # a request that really takes half a second
+print("a 0.5 s request measured with the stepped clock: %.2f s" % (stepped(end) - stepped(start)))
+assert stepped(end) - stepped(start) == -0.5
+
+rate_error = 1 / (WINDOW + 1) * 1e6
+worst_offset = max(abs(smeared(t) - stepped(t)) for t in samples)
+print("smear runs the clock slow by %.1f parts per million" % rate_error)
+print("during the window it differs from the stepped clock by up to %.2f s" % worst_offset)
+assert 11.5 < rate_error < 11.6 and 0.49 < worst_offset < 0.51
+`} />
+
+The demo models a 24 hour linear smear. International bodies have decided to stop adding leap seconds by 2035, but code that assumes clocks never jump is still wrong for other reasons.
+
+## Trade-offs
+
+<TradeOffs caption="Handling the extra second" rows={[
+  { option: "Step", pros: "Matches the official time", cons: "Time repeats", chooseWhen: "Software built to expect it" },
+  { option: "Smear", pros: "No jumps", cons: "Differs from official time", chooseWhen: "A whole fleet smears alike" },
+  { option: "Monotonic durations", pros: "Immune to both", cons: "Not a date", chooseWhen: "Measuring elapsed time" }
+]} />
+
+## Pitfalls
+
+- Measuring durations with the wall clock.
+- Mixing smearing and stepping time sources.
+- Ordering events across machines by timestamp alone.
+- Assuming every minute has 60 seconds.
+- Timeouts computed from wall time.
+- Never testing a clock jump.
+
+## What would you choose and why?
+
+Two companies exchange signed requests with a five minute window. One smears and one steps. Does it matter?
+
+## Quiz
+
+<Quiz id="sd-m11-leap-seconds" tags={["distributed"]} questions={[
+  { type: "mcq", q: "What does smearing avoid?", options: ["A clock jump", "All clock error", "Network delay"], answer: 0, explain: "The change is gradual." },
+  { type: "mcq", q: "Which clock for durations?", options: ["Monotonic", "Wall", "Calendar"], answer: 0, explain: "It does not go back." },
+  { type: "mcq", q: "A risk of mixing sources?", options: ["They disagree during the window", "Disks fill", "Nothing"], answer: 0, explain: "Up to half a second apart." },
+  { type: "mcq", q: "During a smear the clock runs?", options: ["Slightly slow", "Twice as fast", "Not at all"], answer: 0, explain: "An inserted second is spread out." }
+]} />

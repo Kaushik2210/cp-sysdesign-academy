@@ -1,0 +1,120 @@
+---
+title: "Torn Writes and Double-Write Buffers"
+track: sd
+module: databases-1
+order: 12
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/databases-1/acid-and-transactions"]
+tags: [durability, storage, crash-recovery]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: Reliability"
+    url: https://www.postgresql.org/docs/current/wal-reliability.html
+---
+
+## Intuition
+
+A database page is often **larger** than what the disk writes **atomically**. Lose power halfway and the page is part **new** and part **old**.
+
+## Detect, then repair
+
+A **checksum** tells you the page is damaged, but not what it should be. Writing a **second copy first** gives recovery something whole to restore.
+
+InnoDB calls this a **doublewrite buffer**. PostgreSQL instead logs **full page images** after a checkpoint.
+
+<ConceptWalkthrough title="Spare copy first" nodes={[
+  {"id":"m","label":"Memory","x":17,"y":50},
+  {"id":"s","label":"Spare","x":52,"y":25},
+  {"id":"p","label":"Page","x":83,"y":75},
+]} edges={[
+  {"from":"m","to":"s"},
+  {"from":"m","to":"p"},
+  {"from":"s","to":"p"},
+]} frames={[
+  {"title":"Write the spare","note":"A complete copy lands elsewhere.","active":["m","s"],"values":{"s":"new"}},
+  {"title":"Write in place","note":"A crash here tears the page.","active":["m","p"],"values":{"p":"torn"}},
+  {"title":"Recover","note":"The checksum fails, so copy the spare.","active":["s","p"],"values":{"p":"new"}},
+]} />
+
+## Try it
+
+Writing in place, **7** of 9 crash points leave a page that is **neither** version. With a spare copy all **17** recover to the old or the new page.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import zlib
+
+SECTORS = 8        # one database page is written as 8 disk sectors
+
+def page(version):
+    body = [("v%d-sector%d" % (version, i)) for i in range(SECTORS - 1)]
+    check = zlib.crc32("|".join(body).encode())
+    return body + [str(check)]
+
+def is_whole(p):
+    return str(zlib.crc32("|".join(p[:-1]).encode())) == p[-1]
+
+old, new = page(1), page(2)
+
+def write(target, data, sectors_done):
+    for i in range(sectors_done):
+        target[i] = data[i]
+
+# write in place, crashing after every possible number of sectors
+torn = 0
+for crash in range(SECTORS + 1):
+    disk = list(old)
+    write(disk, new, crash)
+    if not is_whole(disk):
+        torn += 1
+print("in place: %d of %d crash points leave a page that is neither version" % (torn, SECTORS + 1))
+assert torn == SECTORS - 1
+
+# double write: first a spare copy, then the real place
+recovered = {"old": 0, "new": 0}
+points = 2 * SECTORS + 1
+for crash in range(points):
+    spare, disk = ["empty"] * SECTORS, list(old)
+    write(spare, new, min(crash, SECTORS))
+    write(disk, new, max(crash - SECTORS, 0))
+    # recovery
+    if not is_whole(disk):
+        assert is_whole(spare)          # the spare was finished before the page was touched
+        disk = list(spare)
+    assert is_whole(disk)
+    recovered["new" if disk == new else "old"] += 1
+print("double write: all %d crash points recover, to the old page %d times and the new %d times"
+      % (points, recovered["old"], recovered["new"]))
+assert recovered == {"old": 9, "new": 8}
+`} />
+
+The demo assumes each sector is written whole, in order, and that a finished write is durable. Real disks may reorder writes unless flushed.
+
+## Trade-offs
+
+<TradeOffs caption="Surviving partial page writes" rows={[
+  { option: "Double write", pros: "Recovers any torn page", cons: "Pages written twice", chooseWhen: "In-place storage" },
+  { option: "Full page in the log", pros: "Sequential writes", cons: "Larger log", chooseWhen: "Write-ahead logging" },
+  { option: "Copy on write", pros: "Never overwrites", cons: "Fragmentation and cleanup", chooseWhen: "Append-style engines" }
+]} />
+
+## Pitfalls
+
+- Trusting a write before it is flushed.
+- Checksums without a source to repair from.
+- Turning protection off for speed without atomic hardware.
+- Assuming one sector size everywhere.
+- Never verifying checksums on read.
+- Testing only clean shutdowns.
+
+## What would you choose and why?
+
+Your storage guarantees 16 KB atomic writes. What could you safely turn off, and how would you verify the claim?
+
+## Quiz
+
+<Quiz id="sd-m04-torn-writes" tags={["databases"]} questions={[
+  { type: "mcq", q: "What is a torn write?", options: ["A page partly updated", "A deleted page", "A slow write"], answer: 0, explain: "Only some sectors landed." },
+  { type: "mcq", q: "What does a checksum give?", options: ["Detection", "Repair", "Speed"], answer: 0, explain: "You need another copy to repair." },
+  { type: "mcq", q: "Why write the spare first?", options: ["So one whole copy always exists", "To compress", "To sort"], answer: 0, explain: "The page is touched only after." },
+  { type: "mcq", q: "Cost of double writing?", options: ["Extra write volume", "Lost durability", "Wrong reads"], answer: 0, explain: "Each page goes out twice." }
+]} />
