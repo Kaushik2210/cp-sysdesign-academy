@@ -1,0 +1,114 @@
+---
+title: "Witness Replicas"
+track: sd
+module: consensus-and-coordination
+order: 9
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/consensus-and-coordination/consensus-and-majorities"]
+tags: [quorum, replication, availability, cost]
+type: lesson
+furtherReading:
+  - title: "Ongaro and Ousterhout: In Search of an Understandable Consensus Algorithm"
+    url: https://raft.github.io/raft.pdf
+---
+
+## Intuition
+
+Two copies cannot lose one and still form a **majority**. A third full copy costs storage. A **witness** votes but holds **no data**.
+
+## A tie breaker with a memory
+
+With two data replicas and a witness, any **two of three** form a majority, so one failure is survivable. The witness must remember the newest **term and log position** so a stale replica cannot take over.
+
+The catch: after a failure there may be **one copy** of the data.
+
+<ConceptWalkthrough title="Two copies and a vote" nodes={[
+  {"id":"a","label":"Copy A","x":17,"y":30},
+  {"id":"b","label":"Copy B","x":17,"y":75},
+  {"id":"w","label":"Witness","x":80,"y":50},
+]} edges={[
+  {"from":"a","to":"b"},
+  {"from":"a","to":"w"},
+  {"from":"b","to":"w"},
+]} frames={[
+  {"title":"All healthy","note":"Both copies store data.","active":["a","b"],"values":{"a":"data","b":"data"}},
+  {"title":"B fails","note":"A and the witness still form a majority.","active":["a","w"],"values":{"w":"vote"}},
+  {"title":"One copy left","note":"Writes continue without redundancy.","active":["a"],"values":{"a":"only"}},
+]} />
+
+## Try it
+
+Two replicas survive **no** failure; adding a witness survives **one**, with two copies instead of three. A replica that stopped early cannot win the witness's vote.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from itertools import combinations
+
+def can_commit(up, voters):
+    return len([v for v in up if v in voters]) > len(voters) // 2
+
+def survives(voters, data_holders, failures):
+    for dead in combinations(voters, failures):
+        up = set(voters) - set(dead)
+        if not can_commit(up, voters):
+            return False
+    return True
+
+setups = {
+    "2 full replicas": (["a", "b"], ["a", "b"]),
+    "2 replicas + witness": (["a", "b", "w"], ["a", "b"]),
+    "3 full replicas": (["a", "b", "c"], ["a", "b", "c"]),
+}
+for name, (voters, holders) in setups.items():
+    tolerate = max(f for f in range(len(voters)) if survives(voters, holders, f))
+    print("%-22s data copies %d, survives %d failure(s)" % (name, len(holders), tolerate))
+
+assert not survives(["a", "b"], ["a", "b"], 1)
+assert survives(["a", "b", "w"], ["a", "b"], 1)
+assert not survives(["a", "b", "w"], ["a", "b"], 2)
+
+# the catch: a majority can be one full replica and the witness
+majorities = [set(m) for m in combinations("abw", 2)]
+thin = [sorted(m) for m in majorities if len(m & {"a", "b"}) == 1]
+print("majorities holding only one copy of the data:", thin)
+assert thin == [["a", "w"], ["b", "w"]]
+
+# the witness remembers the newest term and log position, so a stale replica cannot win
+witness_seen = (3, 120)                   # (term, index) acknowledged by a and the witness
+def witness_votes(candidate_last):
+    return candidate_last >= witness_seen
+print("replica b stopped at (3, 90), may it become leader?", witness_votes((3, 90)))
+print("replica a at (3, 120), may it?", witness_votes((3, 120)))
+assert not witness_votes((3, 90)) and witness_votes((3, 120))
+`} />
+
+The demo counts majorities and compares log positions. It is not a consensus implementation; Raft itself describes full replicas.
+
+## Trade-offs
+
+<TradeOffs caption="Surviving one failure" rows={[
+  { option: "Three full replicas", pros: "Two copies remain after a loss", cons: "Three times storage", chooseWhen: "Data matters most" },
+  { option: "Two plus witness", pros: "Cheaper", cons: "One copy during a failure", chooseWhen: "Large data, tight budget" },
+  { option: "Two with manual failover", pros: "Simplest", cons: "Slow recovery", chooseWhen: "Downtime is acceptable" }
+]} />
+
+## Pitfalls
+
+- Placing the witness in the same failure domain as a replica.
+- Believing it protects data.
+- A witness that forgets its vote after restart.
+- Running degraded for long without noticing.
+- Counting it as a read replica.
+- Two witnesses and one copy.
+
+## What would you choose and why?
+
+You have two data centres. Where should the witness live, and what happens if it cannot?
+
+## Quiz
+
+<Quiz id="sd-m12-witness" tags={["consensus"]} questions={[
+  { type: "mcq", q: "What does a witness hold?", options: ["Votes and log position", "All data", "Nothing at all"], answer: 0, explain: "It breaks ties safely." },
+  { type: "mcq", q: "Copies of data after one replica fails?", options: ["One", "Two", "Three"], answer: 0, explain: "Redundancy is gone until repair." },
+  { type: "mcq", q: "Why remember the log position?", options: ["To refuse stale leaders", "To serve reads", "To save space"], answer: 0, explain: "Otherwise writes could be lost." },
+  { type: "mcq", q: "Where should it run?", options: ["A separate failure domain", "On replica A", "Anywhere"], answer: 0, explain: "A shared failure removes the majority." }
+]} />

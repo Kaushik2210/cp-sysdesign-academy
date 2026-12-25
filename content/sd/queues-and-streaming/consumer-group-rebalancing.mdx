@@ -1,0 +1,131 @@
+---
+title: "Consumer Group Rebalancing"
+track: sd
+module: queues-and-streaming
+order: 13
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/queues-and-streaming/kafka-rabbitmq-sqs"]
+tags: [streaming, partitions, rebalancing]
+type: lesson
+furtherReading:
+  - title: "Apache Kafka documentation"
+    url: https://kafka.apache.org/documentation/
+---
+
+## Intuition
+
+A stream is split into **partitions**, shared among **consumers**. When one joins or leaves, the partitions must be dealt out **again**.
+
+## Move as little as possible
+
+Recomputing from scratch **shuffles** many partitions, discarding local state. A **sticky** assignment lets members keep what they have and moves only what balance requires.
+
+A **stop the world** rebalance pauses everything. An **incremental** one pauses only the moving partitions.
+
+<ConceptWalkthrough title="A new member joins" nodes={[
+  {"id":"a","label":"Old four","x":17,"y":50},
+  {"id":"m","label":"Move","x":50,"y":50},
+  {"id":"b","label":"Fifth","x":83,"y":50},
+]} edges={[
+  {"from":"a","to":"m"},
+  {"from":"m","to":"b"},
+]} frames={[
+  {"title":"Six each","note":"24 partitions across four consumers.","active":["a"],"values":{"a":"6 each"}},
+  {"title":"Release a few","note":"Members give up only their surplus.","active":["a","m"],"values":{"m":"4"}},
+  {"title":"Take over","note":"The newcomer starts on those.","active":["m","b"],"values":{"b":"4"}},
+]} />
+
+## Try it
+
+When a fifth consumer joins, recomputing moves **10** partitions and sticky moves **4**. Stop the world pauses all **24**; incremental pauses 4.
+
+<CodeRunner language="python" timeoutMs={30000} code={`PARTITIONS = 24
+
+def range_assign(consumers):
+    cs = sorted(consumers)
+    base, extra = divmod(PARTITIONS, len(cs))
+    out, start = {}, 0
+    for i, c in enumerate(cs):
+        size = base + (i < extra)
+        for p in range(start, start + size):
+            out[p] = c
+        start += size
+    return out
+
+def sticky_assign(consumers, previous):
+    cs = sorted(consumers)
+    base, extra = divmod(PARTITIONS, len(cs))
+    quota = {c: base + (i < extra) for i, c in enumerate(cs)}
+    out, homeless = {}, []
+    for p in range(PARTITIONS):
+        c = previous.get(p)
+        if c in quota and quota[c] > 0:        # keep what you already have
+            out[p] = c
+            quota[c] -= 1
+        else:
+            homeless.append(p)
+    for p in homeless:
+        c = max(cs, key=lambda x: quota[x])
+        out[p] = c
+        quota[c] -= 1
+    return out
+
+def moved(a, b):
+    return sum(a[p] != b[p] for p in range(PARTITIONS))
+
+def spread(a):
+    counts = [list(a.values()).count(c) for c in set(a.values())]
+    return max(counts) - min(counts)
+
+group = ["c1", "c2", "c3", "c4"]
+start = range_assign(group)
+for label, members in [("a fifth joins", group + ["c5"]), ("c2 leaves", ["c1", "c3", "c4"])]:
+    r, s = range_assign(members), sticky_assign(members, start)
+    print("%-14s partitions moved: recompute %2d, sticky %2d" % (label, moved(start, r), moved(start, s)))
+    assert moved(start, s) < moved(start, r)
+    assert spread(r) <= 1 and spread(s) <= 1
+
+s = sticky_assign(group + ["c5"], start)
+assert moved(start, s) == 4
+s2 = sticky_assign(["c1", "c3", "c4"], start)
+assert moved(start, s2) == 6
+
+# eager rebalancing stops everyone; incremental stops only what moves
+paused_eager = PARTITIONS
+paused_incremental = moved(start, s)
+print("while c5 joins, paused partitions: stop-the-world %d, incremental %d" % (paused_eager, paused_incremental))
+assert paused_incremental == 4
+`} />
+
+The demo computes assignments only. It does not model the group protocol, heartbeats or offset commits.
+
+## Trade-offs
+
+<TradeOffs caption="Reassigning partitions" rows={[
+  { option: "Recompute ranges", pros: "Simple and predictable", cons: "Much movement", chooseWhen: "Stateless consumers" },
+  { option: "Sticky", pros: "Keeps local state", cons: "Needs the previous assignment", chooseWhen: "Stateful processing" },
+  { option: "Incremental protocol", pros: "Short pauses", cons: "More rounds", chooseWhen: "Latency sensitive streams" }
+]} />
+
+## Pitfalls
+
+- Not committing offsets before giving up a partition.
+- Slow processing that looks like a dead member.
+- Restarting all consumers at once.
+- More consumers than partitions, leaving some idle.
+- Rebuilding large local state after every move.
+- Assuming order across partitions.
+
+## What would you choose and why?
+
+A consumer restarts for a deploy and returns within seconds. Should the group reassign its partitions?
+
+## Quiz
+
+<Quiz id="sd-m08-rebalancing" tags={["queues"]} questions={[
+  { type: "mcq", q: "What does sticky assignment preserve?", options: ["Existing ownership where possible", "Message order across topics", "Offsets only"], answer: 0, explain: "Only the surplus moves." },
+  { type: "mcq", q: "Stop the world means?", options: ["All partitions pause", "One pauses", "None pause"], answer: 0, explain: "Every member gives up its work." },
+  { type: "mcq", q: "Extra consumers beyond partitions?", options: ["Sit idle", "Share a partition", "Speed up"], answer: 0, explain: "A partition has one owner in a group." },
+  { type: "mcq", q: "Before releasing a partition?", options: ["Commit progress", "Delete data", "Stop the broker"], answer: 0, explain: "The new owner resumes from there." }
+]} />

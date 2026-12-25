@@ -1,0 +1,131 @@
+---
+title: "Incrementally Maintained Views"
+track: sd
+module: databases-2
+order: 20
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/databases-2/replication"]
+tags: [materialized-views, aggregates, triggers]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: Materialized Views"
+    url: https://www.postgresql.org/docs/current/rules-materializedviews.html
+---
+
+## Intuition
+
+A dashboard sums millions of rows on **every load**. Store the answer instead, and **adjust it** each time a row changes.
+
+## Apply the difference
+
+An insert **adds** to the total, a delete **subtracts**, an update does both. The read then touches **one row per group**. The price moves to **writes**.
+
+Sums and counts adjust easily. A **maximum** does not: deleting the largest value needs another look at the data.
+
+<ConceptWalkthrough title="Update the answer, not rescan" nodes={[
+  {"id":"w","label":"Write","x":17,"y":50},
+  {"id":"v","label":"Totals","x":50,"y":50},
+  {"id":"r","label":"Read","x":83,"y":50},
+]} edges={[
+  {"from":"w","to":"v"},
+  {"from":"v","to":"r"},
+]} frames={[
+  {"title":"A row arrives","note":"A sale of 40 in the north.","active":["w"],"values":{"w":"+40"}},
+  {"title":"Adjust the total","note":"Only one group changes.","active":["w","v"],"values":{"v":"+40"}},
+  {"title":"Read is cheap","note":"No rows are rescanned.","active":["v","r"],"values":{"r":"4 rows"}},
+]} />
+
+## Try it
+
+After **3,000** random inserts, updates and deletes the maintained table equals a full recount, and reading it touches **4** rows instead of over a thousand.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import sqlite3
+import random
+
+db = sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE sales (id INTEGER PRIMARY KEY, shop TEXT, amount INTEGER);
+CREATE TABLE totals (shop TEXT PRIMARY KEY, n INTEGER, total INTEGER);
+
+CREATE TRIGGER add_sale AFTER INSERT ON sales BEGIN
+  INSERT OR IGNORE INTO totals VALUES (NEW.shop, 0, 0);
+  UPDATE totals SET n = n + 1, total = total + NEW.amount WHERE shop = NEW.shop;
+END;
+CREATE TRIGGER remove_sale AFTER DELETE ON sales BEGIN
+  UPDATE totals SET n = n - 1, total = total - OLD.amount WHERE shop = OLD.shop;
+  DELETE FROM totals WHERE shop = OLD.shop AND n = 0;
+END;
+CREATE TRIGGER change_sale AFTER UPDATE ON sales BEGIN
+  UPDATE totals SET n = n - 1, total = total - OLD.amount WHERE shop = OLD.shop;
+  INSERT OR IGNORE INTO totals VALUES (NEW.shop, 0, 0);
+  UPDATE totals SET n = n + 1, total = total + NEW.amount WHERE shop = NEW.shop;
+  DELETE FROM totals WHERE n = 0;
+END;
+""")
+
+def view():
+    return db.execute("SELECT shop, n, total FROM totals ORDER BY shop").fetchall()
+
+def recomputed():
+    return db.execute("SELECT shop, COUNT(*), SUM(amount) FROM sales GROUP BY shop ORDER BY shop").fetchall()
+
+rng = random.Random(70)
+shops = ["north", "south", "east", "west"]
+ids = []
+for step in range(3000):
+    r = rng.random()
+    if r < 0.6 or not ids:
+        cur = db.execute("INSERT INTO sales (shop, amount) VALUES (?, ?)", (rng.choice(shops), rng.randint(1, 99)))
+        ids.append(cur.lastrowid)
+    elif r < 0.8:
+        db.execute("DELETE FROM sales WHERE id = ?", (ids.pop(rng.randrange(len(ids))),))
+    else:
+        db.execute("UPDATE sales SET shop = ?, amount = ? WHERE id = ?", (rng.choice(shops), rng.randint(1, 99), rng.choice(ids)))
+    if step % 100 == 0:
+        assert view() == recomputed()
+assert view() == recomputed()
+rows = db.execute("SELECT COUNT(*) FROM sales").fetchone()[0]
+print("after 3000 random changes the view matches a full recount")
+print("reading it touches", len(view()), "rows instead of", rows)
+
+# a maximum is not so easy: removing the largest value needs a second look
+db.execute("CREATE TABLE best (m INTEGER)")
+values = [5, 9, 7]
+best = max(values)
+values.remove(9)
+print("after deleting the largest, the stored maximum is", best, "but the real one is", max(values))
+assert best != max(values)
+`} />
+
+The demo uses SQLite triggers. PostgreSQL materialized views are refreshed on request rather than kept up to date automatically.
+
+## Trade-offs
+
+<TradeOffs caption="Serving an aggregate" rows={[
+  { option: "Compute on read", pros: "Always right, no upkeep", cons: "Slow on large data", chooseWhen: "Small or rare queries" },
+  { option: "Periodic refresh", pros: "Simple", cons: "Stale between runs", chooseWhen: "Reports" },
+  { option: "Incremental maintenance", pros: "Fresh and fast to read", cons: "Slower writes, more code", chooseWhen: "Dashboards read often" }
+]} />
+
+## Pitfalls
+
+- Missing a write path, so totals drift.
+- Forgetting updates that move a row between groups.
+- Contention on one busy total row.
+- Treating a maximum like a sum.
+- Never reconciling with a recount.
+- Floating point drift in money totals.
+
+## What would you choose and why?
+
+One group receives most of the writes. How would you keep its total from becoming a bottleneck?
+
+## Quiz
+
+<Quiz id="sd-m07-incremental-views" tags={["databases"]} questions={[
+  { type: "mcq", q: "What does an update do to a sum?", options: ["Subtract the old, add the new", "Rescan everything", "Nothing"], answer: 0, explain: "Apply the difference." },
+  { type: "mcq", q: "Where does the cost move?", options: ["To writes", "To reads", "Nowhere"], answer: 0, explain: "Each change does extra work." },
+  { type: "mcq", q: "Which is hard to maintain on delete?", options: ["Maximum", "Count", "Sum"], answer: 0, explain: "The next largest is unknown." },
+  { type: "mcq", q: "How do you catch drift?", options: ["Compare with a recount", "Restart", "Add an index"], answer: 0, explain: "Reconcile periodically." }
+]} />
