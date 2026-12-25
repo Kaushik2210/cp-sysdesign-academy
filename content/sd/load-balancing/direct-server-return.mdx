@@ -1,0 +1,112 @@
+---
+title: "Direct Server Return"
+track: sd
+module: load-balancing
+order: 10
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/load-balancing/load-balancer-basics"]
+tags: [load-balancing, networking, throughput]
+type: lesson
+furtherReading:
+  - title: "HAProxy: Layer 4 load balancing, direct server return mode"
+    url: https://www.haproxy.com/blog/layer-4-load-balancing-direct-server-return-mode
+---
+
+## Intuition
+
+A video request is **tiny** and its response is **huge**. Sending every response back through the load balancer makes it the bottleneck.
+
+## Answer the client directly
+
+The balancer forwards the request by changing only the **hardware address**. Each server also holds the shared **virtual address**, so it can reply **straight to the client**. The servers must not announce that address themselves.
+
+<ConceptWalkthrough title="The reply skips the balancer" nodes={[
+  {"id":"c","label":"Client","x":17,"y":50},
+  {"id":"l","label":"LB","x":50,"y":25},
+  {"id":"s","label":"Server","x":83,"y":70},
+]} edges={[
+  {"from":"c","to":"l"},
+  {"from":"l","to":"s"},
+  {"from":"s","to":"c"},
+]} frames={[
+  {"title":"Request","note":"It reaches the balancer.","active":["c","l"],"values":{"c":"1 KB"}},
+  {"title":"Forward","note":"Only the hardware address changes.","active":["l","s"],"values":{"l":"rewrite"}},
+  {"title":"Direct reply","note":"The server answers the client.","active":["s","c"],"values":{"s":"200 KB"}},
+]} />
+
+## Try it
+
+With 1 KB requests and 200 KB responses the balancer carries **201** times less. A server without the shared address **drops** the packet.
+
+<CodeRunner language="python" timeoutMs={30000} code={`VIP = "203.0.113.10"
+
+def traffic(requests, request_kb, response_kb, direct_return):
+    """Kilobytes that pass through the balancer."""
+    inbound = requests * request_kb
+    outbound = 0 if direct_return else requests * response_kb
+    return inbound + outbound
+
+def deliver(packet, server, rewrite_mac=True):
+    """Layer 2 direct return: only the hardware address changes."""
+    if rewrite_mac:
+        packet = dict(packet, mac=server["mac"])
+    if packet["mac"] != server["mac"]:
+        return None
+    if packet["dst"] not in server["addresses"]:
+        return None                                  # not my address, dropped
+    return {"src": packet["dst"], "dst": packet["src"]}
+
+proxy = traffic(1000, 1, 200, direct_return=False)
+direct = traffic(1000, 1, 200, direct_return=True)
+print("through the balancer: proxy %d KB, direct return %d KB, %d times less" % (proxy, direct, proxy // direct))
+assert proxy == 201000 and direct == 1000
+
+request = {"src": "198.51.100.7", "dst": VIP, "mac": "balancer"}
+ready = {"mac": "s1", "addresses": {"10.0.0.11", VIP}}
+unready = {"mac": "s2", "addresses": {"10.0.0.12"}}
+
+reply = deliver(request, ready)
+print("server holding the shared address replies from", reply["src"], "straight to", reply["dst"])
+assert reply == {"src": VIP, "dst": "198.51.100.7"}
+print("server without it:", deliver(request, unready))
+assert deliver(request, unready) is None
+
+# the balancer never sees responses, so it cannot learn from them
+seen_by_balancer = ["request"]
+server_status = 500
+print("balancer saw:", seen_by_balancer, "while the server answered", server_status)
+assert str(server_status) not in seen_by_balancer
+`} />
+
+The demo models addresses and byte counts only. Real deployments also need the servers and balancer on a suitable network and careful address announcement settings.
+
+## Trade-offs
+
+<TradeOffs caption="Where responses travel" rows={[
+  { option: "Direct server return", pros: "Balancer handles little traffic", cons: "Network setup, no view of responses", chooseWhen: "Large responses" },
+  { option: "Full proxy", pros: "Inspects both directions, ends TLS", cons: "Carries every byte", chooseWhen: "Routing on content" },
+  { option: "Network address translation", pros: "Servers need no special address", cons: "Replies return through it", chooseWhen: "Simple networks" }
+]} />
+
+## Pitfalls
+
+- Servers announcing the shared address on the network.
+- Expecting to route on the request path.
+- Health checks that miss failing responses.
+- Losing visibility of status codes.
+- A different network segment that breaks address rewriting.
+- Forgetting connection state when the balancer fails over.
+
+## What would you choose and why?
+
+The team wants to retry failed requests at the balancer. Can this design do it?
+
+## Quiz
+
+<Quiz id="sd-m05-dsr" tags={["load-balancing"]} questions={[
+  { type: "mcq", q: "What bypasses the balancer?", options: ["Responses", "Requests", "Health checks only"], answer: 0, explain: "They go straight to the client." },
+  { type: "mcq", q: "What is rewritten here?", options: ["The hardware address", "The URL", "The body"], answer: 0, explain: "The IP packet stays the same." },
+  { type: "mcq", q: "Why do servers hold the shared address?", options: ["To accept and reply as it", "To save memory", "To run DNS"], answer: 0, explain: "The client expects replies from it." },
+  { type: "mcq", q: "What is lost?", options: ["Seeing responses", "Balancing", "Connections"], answer: 0, explain: "They never pass through." }
+]} />

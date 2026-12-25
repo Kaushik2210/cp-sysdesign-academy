@@ -1,0 +1,128 @@
+---
+title: "Deterministic Databases"
+track: sd
+module: distributed-theory
+order: 15
+difficulty: hard
+estMinutes: 25
+prerequisites: ["sd/distributed-theory/percolator-transactions"]
+tags: [transactions, replication, ordering]
+type: lesson
+furtherReading:
+  - title: "Thomson et al.: Calvin, Fast Distributed Transactions for Partitioned Database Systems"
+    url: https://cs.yale.edu/homes/thomson/publications/calvin-sigmod12.pdf
+---
+
+## Intuition
+
+Replicas that run the same transactions in **different orders** end up different. **Agree on the order first**, then let each replica execute on its own.
+
+## Order, then execute
+
+A **sequencer** writes requests to a replicated **log**. Every node replays it. Execution must be **deterministic**: no local clock or random choice may change the result, so such values are picked **before** logging.
+
+<ConceptWalkthrough title="One log, many replicas" nodes={[
+  {"id":"s","label":"Order","x":17,"y":50},
+  {"id":"a","label":"Rep 1","x":75,"y":25},
+  {"id":"b","label":"Rep 2","x":75,"y":75},
+]} edges={[
+  {"from":"s","to":"a"},
+  {"from":"s","to":"b"},
+]} frames={[
+  {"title":"Sequence","note":"Requests get a fixed order.","active":["s"],"values":{"s":"1,2,3"}},
+  {"title":"Deliver","note":"Every replica gets the same log.","active":["s","a","b"],"values":{}},
+  {"title":"Execute","note":"Same input gives the same state.","active":["a","b"],"values":{"a":"same","b":"same"}},
+]} />
+
+## Try it
+
+Three replicas using their own arrival order reach **3** different states. With one log they reach **1**, and a random amount picked on each replica breaks it again.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+START = {"a": 100, "b": 100, "c": 100}
+
+def run(state, txn):
+    """Move money only if the source can afford it. Depends on the order."""
+    source, target, amount = txn
+    if state[source] >= amount:
+        state[source] -= amount
+        state[target] += amount
+
+def replica(log):
+    state = dict(START)
+    for txn in log:
+        run(state, txn)
+    return state
+
+rng = random.Random(80)
+txns = [(*rng.sample("abc", 2), rng.randrange(20, 101)) for _ in range(30)]
+
+# each replica receives the requests in its own arrival order
+arrivals = []
+for _ in range(3):
+    order = txns[:]
+    rng.shuffle(order)
+    arrivals.append(replica(order))
+print("own arrival order:", len({tuple(s.values()) for s in arrivals}), "different states across 3 replicas")
+
+# a sequencer fixes one order first, and every replica replays it
+log = txns[:]
+rng.shuffle(log)
+ordered = [replica(log) for _ in range(3)]
+print("agreed log:       ", len({tuple(s.values()) for s in ordered}), "state across 3 replicas:", ordered[0])
+
+assert len({tuple(s.values()) for s in arrivals}) > 1
+assert all(s == ordered[0] for s in ordered)
+assert sum(ordered[0].values()) == 300
+
+# a node that was down replays the log from its snapshot
+snapshot = replica(log[:10])
+for txn in log[10:]:
+    run(snapshot, txn)
+assert snapshot == ordered[0]
+print("replaying the log from a snapshot reaches the same state")
+
+# anything not determined by the log breaks it
+def noisy(log, seed):
+    r, state = random.Random(seed), dict(START)
+    for source, target, _ in log:
+        run(state, (source, target, r.randrange(20, 101)))   # amount chosen on the replica
+    return state
+
+different = len({tuple(noisy(log, seed).values()) for seed in range(3)})
+print("amount picked on each replica:", different, "different states")
+assert different > 1
+`} />
+
+The demo runs one transaction at a time. It leaves out how the log is replicated, partitioning, and running independent transactions in parallel.
+
+## Trade-offs
+
+<TradeOffs caption="Keeping replicas identical" rows={[
+  { option: "Deterministic execution of a log", pros: "No commit protocol between replicas", cons: "Read and write sets needed up front", chooseWhen: "Short predictable transactions" },
+  { option: "Execute once and ship the changes", pros: "Any logic works", cons: "Larger logs", chooseWhen: "General databases" },
+  { option: "Two-phase commit across shards", pros: "Flexible", cons: "Locks held while waiting", chooseWhen: "Few distributed transactions" }
+]} />
+
+## Pitfalls
+
+- Reading the clock during execution.
+- Iterating over an unordered collection.
+- Different code versions replaying one log.
+- A slow transaction holding up all those after it.
+- A sequencer with no replacement.
+- Never comparing replicas to detect drift.
+
+## What would you choose and why?
+
+A transaction must read a row before knowing what else to update. How would you order it?
+
+## Quiz
+
+<Quiz id="sd-m11-deterministic" tags={["distributed"]} questions={[
+  { type: "mcq", q: "What is agreed first?", options: ["The order of transactions", "The final state", "The hardware"], answer: 0, explain: "Execution follows from it." },
+  { type: "mcq", q: "Where is a random value chosen?", options: ["Before it enters the log", "On each replica", "After commit"], answer: 0, explain: "So all replicas see the same value." },
+  { type: "mcq", q: "How does a restarted node recover?", options: ["Snapshot plus replay", "Ask users", "Start empty"], answer: 0, explain: "The log is the history." },
+  { type: "mcq", q: "A common limitation?", options: ["Transactions must be declared early", "No replication", "No reads"], answer: 0, explain: "The sequencer needs to know what they touch." }
+]} />

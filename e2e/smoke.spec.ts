@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("658");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("661");
   });
 });
 
@@ -2378,6 +2378,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/hashing/minhash/", [
       ["Keep the minimum","Count agreement"],
+    ], true],
+    ["/sd/distributed-theory/deterministic-databases/", [
+      ["One log, many replicas","Execute"],
+    ], true],
+    ["/sd/load-balancing/direct-server-return/", [
+      ["The reply skips the balancer","Direct reply"],
+    ], true],
+    ["/sd/observability/toil-and-automation/", [
+      ["Weigh the work","Choose"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
