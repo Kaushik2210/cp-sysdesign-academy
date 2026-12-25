@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("631");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("634");
   });
 });
 
@@ -793,7 +793,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 324 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 327 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2297,6 +2297,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/consensus-and-coordination/witness-replicas/", [
       ["Two copies and a vote","One copy left"],
+    ], true],
+    ["/cp/number-theory-ii/diffie-hellman-key-exchange/", [
+      ["Exchange in the open","Same key"],
+    ], true],
+    ["/cp/number-theory-ii/shamir-secret-sharing/", [
+      ["Points on a hidden curve","Interpolate"],
+    ], true],
+    ["/cp/math-basics/damm-check-digit/", [
+      ["One table, one state","Append and verify"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
