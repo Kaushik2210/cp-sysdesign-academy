@@ -1,0 +1,110 @@
+---
+title: "MinHash"
+track: cp
+module: hashing
+order: 8
+difficulty: hard
+estMinutes: 25
+prerequisites: ["cp/hashing/hash-maps-counting"]
+tags: [hashing, similarity, sketches]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: MinHash"
+    url: https://en.wikipedia.org/wiki/MinHash
+---
+
+## Intuition
+
+Which of a million documents are **nearly the same**? Comparing every pair of word sets is too slow. Give each set a **small fingerprint** that preserves similarity.
+
+## The smallest hash
+
+Hash every item and keep the **minimum**. Two sets get the same minimum with probability equal to their **Jaccard similarity**, shared items over all items. Repeat with many hash functions and **count the matches**.
+
+<ConceptWalkthrough title="Keep the minimum" nodes={[
+  {"id":"a","label":"Set A","x":17,"y":25},
+  {"id":"b","label":"Set B","x":17,"y":75},
+  {"id":"m","label":"Minima","x":57,"y":50},
+  {"id":"e","label":"Estim.","x":85,"y":50},
+]} edges={[
+  {"from":"a","to":"m"},
+  {"from":"b","to":"m"},
+  {"from":"m","to":"e"},
+]} frames={[
+  {"title":"Hash the items","note":"Every word of both sets.","active":["a","b"],"values":{}},
+  {"title":"Keep the smallest","note":"One per hash function.","active":["m"],"values":{"m":"per hash"}},
+  {"title":"Count agreement","note":"The share estimates similarity.","active":["m","e"],"values":{"e":"share"}},
+]} />
+
+## Check it
+
+The true similarity is **0.600**; **512** hashes estimate **0.598**. Splitting signatures into bands compares a 0.90 pair and skips a 0.20 pair.
+
+<CodeRunner language="python" timeoutMs={60000} code={`import hashlib
+import random
+
+def h(text):
+    return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big")
+
+rng = random.Random(79)
+P = 2 ** 61 - 1
+SALTS = [(rng.randrange(1, P), rng.randrange(P)) for _ in range(512)]
+
+def signature(items, k):
+    values = [h(x) % P for x in items]
+    return [min((a * v + b) % P for v in values) for a, b in SALTS[:k]]
+
+def estimate(a, b):
+    return sum(x == y for x, y in zip(a, b)) / len(a)
+
+def pair(shared, only):
+    a = {"w%d" % i for i in range(shared + only)}
+    b = {"w%d" % i for i in range(shared)} | {"v%d" % i for i in range(only)}
+    return a, b
+
+a, b = pair(300, 100)
+truth = len(a & b) / len(a | b)
+print("true similarity %.3f" % truth)
+errors = {}
+for k in (16, 64, 512):
+    estimate_k = estimate(signature(a, k), signature(b, k))
+    errors[k] = abs(estimate_k - truth)
+    print("  %3d hashes estimate %.3f" % (k, estimate_k))
+assert abs(truth - 0.6) < 1e-9 and errors[512] < 0.05
+
+# banding: compare only documents that share a whole band
+def candidates(sig_a, sig_b, rows=4):
+    return any(sig_a[i:i + rows] == sig_b[i:i + rows] for i in range(0, len(sig_a), rows))
+
+for shared, only in [(90, 5), (20, 40)]:
+    x, y = pair(shared, only)
+    similarity = shared / (shared + 2 * only)
+    chance = 1 - (1 - similarity ** 4) ** 16
+    found = candidates(signature(x, 64), signature(y, 64))
+    print("similarity %.2f: chance of being compared %.3f, was it here? %s" % (similarity, chance, found))
+    assert found == (similarity > 0.5)
+`} />
+
+## Pitfalls
+
+- Too few hashes, giving noisy estimates.
+- Using a hash that changes between runs.
+- Choosing what an item is without testing it.
+- Expecting it to weigh repeated words.
+- Banding that misses pairs near the threshold.
+- Treating the estimate as exact.
+
+## Practice
+
+1. Plot the error against the number of hashes.
+2. Use word pairs as items.
+3. Choose rows and bands for a threshold of 0.8.
+
+## Quiz
+
+<Quiz id="cp-m08-minhash" tags={["hashing"]} questions={[
+  {type: "mcq", q: "What does MinHash estimate?", options: ["Jaccard similarity", "Edit distance", "Word count"], answer: 0, explain: "Shared items over all items."},
+  {type: "mcq", q: "Chance that two minima agree?", options: ["The similarity", "One half", "One over the size"], answer: 0, explain: "The smallest item of the union is shared with that probability."},
+  {type: "mcq", q: "More hash functions give?", options: ["A steadier estimate", "A larger set", "Exact answers"], answer: 0, explain: "The error shrinks slowly."},
+  {type: "mcq", q: "Why band the signature?", options: ["To compare only likely pairs", "To compress text", "To sort sets"], answer: 0, explain: "It avoids all pairs."}
+]} />
