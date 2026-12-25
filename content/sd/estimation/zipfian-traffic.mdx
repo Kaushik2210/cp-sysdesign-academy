@@ -1,0 +1,116 @@
+---
+title: "Zipfian Traffic"
+track: sd
+module: estimation
+order: 5
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/estimation/qps-storage-bandwidth"]
+tags: [estimation, caching, hot-keys]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Zipf's law"
+    url: https://en.wikipedia.org/wiki/Zipf%27s_law
+---
+
+## Intuition
+
+Requests are **not spread evenly**. A few videos, products or users get **most** of the traffic, and estimates that assume otherwise are badly wrong.
+
+## Rank and share
+
+Under a **Zipf** pattern the item of rank r is requested in proportion to **1 / r^s**. With s near 1 the top **1%** takes most requests. That makes **small caches** powerful and **hot keys** dangerous.
+
+<ConceptWalkthrough title="A few take the most" nodes={[
+  {"id":"h","label":"Head","x":17,"y":50},
+  {"id":"c","label":"Cache","x":52,"y":25},
+  {"id":"t","label":"Tail","x":52,"y":75},
+  {"id":"d","label":"DB","x":85,"y":50},
+]} edges={[
+  {"from":"h","to":"c"},
+  {"from":"t","to":"d"},
+]} frames={[
+  {"title":"Skew","note":"Few keys, many requests.","active":["h"],"values":{"h":"62%"}},
+  {"title":"Cache the head","note":"A small cache absorbs much.","active":["h","c"],"values":{"c":"hits"}},
+  {"title":"The long tail","note":"Rare keys still reach storage.","active":["t","d"],"values":{"t":"misses"}},
+]} />
+
+## Try it
+
+A cache for **1%** of 100,000 keys hits **50%** of skewed requests but **1%** of uniform ones. The hottest key alone is **8.3%** of traffic.
+
+<CodeRunner language="python" timeoutMs={60000} code={`import random
+from itertools import accumulate
+from collections import OrderedDict
+
+N = 100000
+
+def zipf_weights(s):
+    return [1 / rank ** s for rank in range(1, N + 1)]
+
+def top_share(weights, k):
+    return sum(weights[:k]) / sum(weights)
+
+for s in (0.0, 0.8, 1.0, 1.2):
+    w = zipf_weights(s)
+    print("exponent %.1f: top 1%% of keys get %4.1f%% of requests" % (s, 100 * top_share(w, N // 100)))
+assert abs(top_share(zipf_weights(0.0), N // 100) - 0.01) < 1e-9
+assert top_share(zipf_weights(1.0), N // 100) > 0.6
+
+def hit_rate(weights, capacity, requests=200000, seed=86):
+    rng = random.Random(seed)
+    cum = list(accumulate(weights))
+    cache, hits = OrderedDict(), 0
+    for key in rng.choices(range(N), cum_weights=cum, k=requests):
+        if key in cache:
+            hits += 1
+            cache.move_to_end(key)
+        else:
+            cache[key] = True
+            if len(cache) > capacity:
+                cache.popitem(last=False)
+    return hits / requests
+
+skewed, flat = zipf_weights(1.0), zipf_weights(0.0)
+for capacity in (1000, 10000):
+    a, b = hit_rate(skewed, capacity), hit_rate(flat, capacity)
+    print("cache holding %5d keys: skewed traffic hits %4.1f%%, uniform hits %4.1f%%" % (capacity, 100 * a, 100 * b))
+    assert a > 4 * b
+
+# one server per key: the hottest key alone can overload a shard
+hottest = top_share(skewed, 1)
+print("hottest key: %.1f%% of all traffic; a fair share of 100 servers is 1%%" % (100 * hottest))
+assert hottest > 0.05
+`} />
+
+The exponent is an assumption. Measure your own traffic before relying on any of these numbers.
+
+## Trade-offs
+
+<TradeOffs caption="Planning for skew" rows={[
+  { option: "Cache the popular items", pros: "Large saving from little memory", cons: "Misses on the tail", chooseWhen: "Read heavy, skewed" },
+  { option: "Replicate or split hot keys", pros: "Spreads the peak", cons: "Extra logic", chooseWhen: "One key is too big for a server" },
+  { option: "Plan for uniform load", pros: "Simple arithmetic", cons: "Wrong when skewed", chooseWhen: "Only after measuring" }
+]} />
+
+## Pitfalls
+
+- Assuming average load per shard.
+- Sizing a cache from the total number of items.
+- Forgetting that popularity changes over time.
+- Testing with uniform random keys.
+- Ignoring the cost of the long tail.
+- One celebrity account breaking a partition.
+
+## What would you choose and why?
+
+One product suddenly gets 8% of all reads. What do you do first?
+
+## Quiz
+
+<Quiz id="sd-m03-zipf" tags={["estimation"]} questions={[
+  { type: "mcq", q: "Zipf traffic is?", options: ["Heavily skewed", "Uniform", "Periodic"], answer: 0, explain: "A few items dominate." },
+  { type: "mcq", q: "Effect on caching?", options: ["Small caches work well", "Caches are useless", "No effect"], answer: 0, explain: "The head fits in little memory." },
+  { type: "mcq", q: "A hazard?", options: ["Hot keys overload one shard", "Too little traffic", "Disks fill at once"], answer: 0, explain: "A key lives in one place." },
+  { type: "mcq", q: "Uniform test keys will?", options: ["Understate hit rates and hide hot spots", "Match production", "Speed tests"], answer: 0, explain: "Real traffic is skewed." }
+]} />

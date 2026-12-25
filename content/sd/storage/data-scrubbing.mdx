@@ -1,0 +1,128 @@
+---
+title: "Data Scrubbing and Bit Rot"
+track: sd
+module: storage
+order: 11
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/storage/durability-backups-tiering"]
+tags: [durability, checksums, replication]
+type: lesson
+furtherReading:
+  - title: "Ceph documentation: OSD configuration, including scrubbing"
+    url: https://docs.ceph.com/en/latest/rados/configuration/osd-config-ref/
+---
+
+## Intuition
+
+Stored data can **change silently**. Nothing reports an error until someone reads it, perhaps **years** later, when the other copies may be damaged too.
+
+## Check before you need it
+
+Keep a **checksum** for every block. A **scrub** reads all copies in the background, compares them, and **repairs** bad ones from a good copy. The sooner damage is found, the less chance that **every** copy is hit.
+
+<ConceptWalkthrough title="Find and repair" nodes={[
+  {"id":"a","label":"Copy 1","x":17,"y":25},
+  {"id":"b","label":"Copy 2","x":17,"y":75},
+  {"id":"s","label":"Scrub","x":57,"y":50},
+  {"id":"o","label":"Sum","x":85,"y":50},
+]} edges={[
+  {"from":"a","to":"s"},
+  {"from":"b","to":"s"},
+  {"from":"s","to":"o"},
+]} frames={[
+  {"title":"Silent damage","note":"One bit flips on one copy.","active":["a"],"values":{"a":"rotten"}},
+  {"title":"Compare","note":"The checksum does not match.","active":["a","s","o"],"values":{"o":"differs"}},
+  {"title":"Repair","note":"Copy the good version over.","active":["b","s","a"],"values":{"a":"fixed"}},
+]} />
+
+## Try it
+
+In this model, never scrubbing loses about **23** blocks in two years; every 26 weeks **1.4**; every week **none**.
+
+<CodeRunner language="python" timeoutMs={60000} code={`import hashlib
+import random
+
+def digest(block):
+    return hashlib.sha256(block).hexdigest()
+
+def make_store(blocks, copies=3):
+    store = [[b for b in blocks] for _ in range(copies)]
+    return store, [digest(b) for b in blocks]
+
+def rot(store, replica, index):
+    block = bytearray(store[replica][index])
+    block[0] ^= 1                                        # one flipped bit, no error reported
+    store[replica][index] = bytes(block)
+
+def scrub(store, sums):
+    """Compare every copy with its checksum and repair bad ones from a good copy."""
+    repaired, lost = 0, []
+    for i, expected in enumerate(sums):
+        good = [c for c in range(len(store)) if digest(store[c][i]) == expected]
+        if not good:
+            lost.append(i)
+            continue
+        for c in range(len(store)):
+            if c not in good:
+                store[c][i] = store[good[0]][i]
+                repaired += 1
+    return repaired, lost
+
+blocks = [("block %d" % i).encode() * 8 for i in range(1000)]
+
+def lost_after(weeks, scrub_every, seed):
+    rng = random.Random(seed)
+    store, sums = make_store(blocks)
+    for week in range(1, weeks + 1):
+        for _ in range(12):                              # silent damage each week
+            rot(store, rng.randrange(3), rng.randrange(len(blocks)))
+        if scrub_every and week % scrub_every == 0:
+            scrub(store, sums)
+    return len(scrub(store, sums)[1])
+
+store, sums = make_store(blocks)
+rot(store, 0, 7)
+print("a read of the damaged copy raises no error:", store[0][7][:7])
+print("checksum comparison finds it:", digest(store[0][7]) != sums[7])
+print("scrub repaired", scrub(store, sums)[0], "copy")
+assert store[0][7] == blocks[7]
+
+results = {}
+for name, every in [("never", 0), ("every 26 weeks", 26), ("every week", 1)]:
+    results[name] = sum(lost_after(104, every, s) for s in range(5)) / 5
+    print("scrub %-14s average blocks lost after two years: %6.1f" % (name, results[name]))
+assert results["never"] > results["every 26 weeks"] > results["every week"]
+`} />
+
+The damage rate is far higher than real hardware, chosen so the effect shows. The demo also assumes checksums are never damaged.
+
+## Trade-offs
+
+<TradeOffs caption="How often to verify" rows={[
+  { option: "Scrub often", pros: "Damage caught early", cons: "Uses disk bandwidth", chooseWhen: "Valuable data" },
+  { option: "Scrub rarely", pros: "Little overhead", cons: "Copies can all decay", chooseWhen: "Easily rebuilt data" },
+  { option: "Verify on read only", pros: "No background work", cons: "Cold data is never checked", chooseWhen: "Short-lived data" }
+]} />
+
+## Pitfalls
+
+- Replication without checksums, which cannot tell which copy is right.
+- Scrubbing that competes with users at peak time.
+- Never alerting on repairs, so a failing disk goes unnoticed.
+- Checksums stored only beside the data they protect.
+- Copying a damaged block over the good ones.
+- Backups that are never read back.
+
+## What would you choose and why?
+
+An archive is rarely read and must survive ten years. How often would you scrub it?
+
+## Quiz
+
+<Quiz id="sd-m09-scrubbing" tags={["storage"]} questions={[
+  { type: "mcq", q: "What is bit rot?", options: ["Stored data changing silently", "Slow disks", "Old code"], answer: 0, explain: "No error is reported." },
+  { type: "mcq", q: "How is damage detected?", options: ["Comparing with a checksum", "Waiting", "Counting files"], answer: 0, explain: "A changed block has a different digest." },
+  { type: "mcq", q: "Why not only verify on read?", options: ["Cold data would never be checked", "Reads are free", "It is illegal"], answer: 0, explain: "Damage could accumulate unseen." },
+  { type: "mcq", q: "Repair needs?", options: ["A good copy or parity", "A faster CPU", "A new name"], answer: 0, explain: "A checksum alone cannot rebuild." }
+]} />

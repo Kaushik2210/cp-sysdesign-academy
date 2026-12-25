@@ -1,0 +1,138 @@
+---
+title: "Envelope Encryption"
+track: sd
+module: security
+order: 19
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/security/tls-encryption-and-key-management"]
+tags: [encryption, key-management, rotation]
+type: lesson
+furtherReading:
+  - title: "AWS KMS developer guide: cryptography concepts"
+    url: https://docs.aws.amazon.com/kms/latest/developerguide/kms-cryptography.html
+---
+
+## Intuition
+
+Encrypting terabytes with **one key** means that replacing it rewrites **everything**, and every server that reads data holds it.
+
+## Keys that wrap keys
+
+Give each object its own **data key** and encrypt the data with it. Then encrypt the data key with a **master key** that stays inside a key service, and store the **wrapped** key beside the data. Rotation **rewraps** small keys, not the data.
+
+<ConceptWalkthrough title="Two layers of keys" nodes={[
+  {"id":"m","label":"Master","x":17,"y":50},
+  {"id":"k","label":"Data key","x":52,"y":50},
+  {"id":"d","label":"Data","x":85,"y":50},
+]} edges={[
+  {"from":"m","to":"k"},
+  {"from":"k","to":"d"},
+]} frames={[
+  {"title":"Encrypt data","note":"A fresh key per object.","active":["k","d"],"values":{"d":"sealed"}},
+  {"title":"Wrap the key","note":"The master stays in the service.","active":["m","k"],"values":{"k":"wrapped"}},
+  {"title":"Rotate","note":"Only the small keys change.","active":["m","k"],"values":{"m":"v2","d":"same"}},
+]} />
+
+## Try it
+
+Rotating rewrites **6,400** bytes of keys and **none** of the 226,500 bytes of data. Destroying one data key removes access to that record only.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import hmac
+import secrets
+
+def keystream(key, nonce, length):
+    out, counter = b"", 0
+    while len(out) < length:
+        out += hmac.new(key, nonce + counter.to_bytes(8, "big"), hashlib.sha256).digest()
+        counter += 1
+    return out[:length]
+
+def seal(key, plain):
+    """Toy cipher for illustration only: never write your own."""
+    nonce = secrets.token_bytes(16)
+    body = bytes(a ^ b for a, b in zip(plain, keystream(key, nonce, len(plain))))
+    return nonce, body
+
+def open_(key, sealed):
+    nonce, body = sealed
+    return bytes(a ^ b for a, b in zip(body, keystream(key, nonce, len(body))))
+
+class KeyService:
+    """Holds the master keys. They never leave it."""
+    def __init__(self):
+        self.masters = {1: secrets.token_bytes(32)}
+        self.current, self.calls = 1, 0
+
+    def wrap(self, data_key):
+        self.calls += 1
+        return self.current, seal(self.masters[self.current], data_key)
+
+    def unwrap(self, wrapped):
+        self.calls += 1
+        version, sealed = wrapped
+        return open_(self.masters[version], sealed)
+
+    def rotate(self):
+        self.current += 1
+        self.masters[self.current] = secrets.token_bytes(32)
+
+kms = KeyService()
+documents = [("record %d: balance %d" % (i, i * 7)).encode() * 50 for i in range(200)]
+
+stored = []
+for doc in documents:
+    data_key = secrets.token_bytes(32)                   # a fresh key per document
+    stored.append({"body": seal(data_key, doc), "key": kms.wrap(data_key)})
+
+assert all(open_(kms.unwrap(r["key"]), r["body"]) == d for r, d in zip(stored, documents))
+print("all 200 documents decrypt")
+
+kms.rotate()
+before = [r["body"] for r in stored]
+for record in stored:
+    record["key"] = kms.wrap(kms.unwrap(record["key"]))
+rewrapped = sum(len(r["key"][1][1]) for r in stored)
+total = sum(len(d) for d in documents)
+print("rotation rewrote %d bytes of keys and 0 of %d bytes of data" % (rewrapped, total))
+assert [r["body"] for r in stored] == before and rewrapped == 200 * 32 and total > 20 * rewrapped
+del kms.masters[1]
+assert open_(kms.unwrap(stored[0]["key"]), stored[0]["body"]) == documents[0]
+print("old master key removed, documents still open")
+
+stored[5]["key"] = None                                  # destroying one data key
+print("document 5 can no longer be decrypted, the other 199 can")
+`} />
+
+The cipher in the demo is a **teaching toy** with no authentication. Use a reviewed library and a real key service.
+
+## Trade-offs
+
+<TradeOffs caption="Organising keys" rows={[
+  { option: "Envelope encryption", pros: "Cheap rotation, small blast radius", cons: "A key service call to open", chooseWhen: "Most stored data" },
+  { option: "One key for everything", pros: "Simple", cons: "Rewrite to rotate, total exposure", chooseWhen: "Rarely" },
+  { option: "Every record sent to the key service", pros: "Key never leaves", cons: "Slow and size limited", chooseWhen: "Tiny secrets" }
+]} />
+
+## Pitfalls
+
+- Storing the unwrapped data key.
+- Caching data keys without a limit.
+- Deleting an old master key still needed to unwrap.
+- Encryption without integrity checks.
+- A key service that becomes a single point of failure.
+- Logging keys while debugging.
+
+## What would you choose and why?
+
+The key service is unreachable for five minutes. Should reads continue from cached data keys?
+
+## Quiz
+
+<Quiz id="sd-m15-envelope" tags={["security"]} questions={[
+  { type: "mcq", q: "What encrypts the data?", options: ["A data key", "The master key directly", "A password"], answer: 0, explain: "The master only wraps keys." },
+  { type: "mcq", q: "What does rotation rewrite?", options: ["The wrapped keys", "All data", "Nothing ever"], answer: 0, explain: "The data key stays the same." },
+  { type: "mcq", q: "Where does the master key live?", options: ["In the key service", "Beside the data", "In the client"], answer: 0, explain: "It never leaves." },
+  { type: "mcq", q: "Delete one data key?", options: ["That object becomes unreadable", "Everything is lost", "Nothing changes"], answer: 0, explain: "The basis of crypto-shredding." }
+]} />
