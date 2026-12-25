@@ -1,0 +1,121 @@
+---
+title: "Post, Redirect, Get"
+track: sd
+module: networking-and-apis
+order: 24
+difficulty: easy
+estMinutes: 15
+prerequisites: ["sd/networking-and-apis/client-server-and-http"]
+tags: [http, forms, idempotency]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Post/Redirect/Get"
+    url: https://en.wikipedia.org/wiki/Post/Redirect/Get
+---
+
+## Intuition
+
+Submit an order form, press **reload**, and the browser sends the order **again**, because the page on screen was the result of a POST.
+
+## Redirect, then deduplicate
+
+Answer the POST with **303 See Other**, so the page you see came from a **GET** and reloading is harmless. A **double click** still sends two POSTs, so also include a **one-time token** that the server remembers.
+
+<ConceptWalkthrough title="Make reload harmless" nodes={[
+  {"id":"b","label":"Browser","x":17,"y":50},
+  {"id":"s","label":"Server","x":55,"y":50},
+  {"id":"p","label":"Page","x":85,"y":50},
+]} edges={[
+  {"from":"b","to":"s"},
+  {"from":"s","to":"p"},
+]} frames={[
+  {"title":"POST","note":"The order is created once.","active":["b","s"],"values":{"b":"POST","s":"1 order"}},
+  {"title":"303","note":"The server points to the result.","active":["s","b"],"values":{"s":"303"}},
+  {"title":"GET","note":"Reloading only reads.","active":["b","p"],"values":{"p":"order 1"}},
+]} />
+
+## Try it
+
+Three reloads make **4** orders without the redirect and **1** with it. A double click still makes **2** until the token is added.
+
+<CodeRunner language="python" timeoutMs={30000} code={`class Shop:
+    def __init__(self):
+        self.orders, self.used_tokens = [], {}
+
+    def post(self, item, token=None):
+        if token is not None and token in self.used_tokens:
+            return ("303", "/orders/%d" % self.used_tokens[token])
+        self.orders.append(item)
+        if token is not None:
+            self.used_tokens[token] = len(self.orders)
+        return ("303", "/orders/%d" % len(self.orders))
+
+class Browser:
+    """Reload repeats the request that produced the page on screen."""
+    def __init__(self):
+        self.last = None
+
+    def submit(self, shop, item, redirect, token=None):
+        status, location = shop.post(item, token)
+        if redirect:
+            self.last = ("GET", location)                  # follow the 303
+        else:
+            self.last = ("POST", item, token)              # the result page came from the POST
+
+    def reload(self, shop):
+        if self.last[0] == "POST":
+            shop.post(self.last[1], self.last[2])
+
+def orders(redirect, token, reloads=3, double_click=False):
+    shop, browser = Shop(), Browser()
+    browser.submit(shop, "book", redirect, token)
+    if double_click:
+        browser.submit(shop, "book", redirect, token)
+    for _ in range(reloads):
+        browser.reload(shop)
+    return len(shop.orders)
+
+rows = [("page returned by POST", False, None), ("redirect after POST", True, None),
+        ("redirect plus one-time token", True, "t1")]
+results = {}
+for name, redirect, token in rows:
+    results[name] = (orders(redirect, token), orders(redirect, token, double_click=True))
+    print("%-30s reload 3 times: %d orders, with a double click: %d" % (name, *results[name]))
+
+assert results["page returned by POST"] == (4, 8 - 3)
+assert results["redirect after POST"] == (1, 2)
+assert results["redirect plus one-time token"] == (1, 1)
+print("a redirect fixes reload, only the token also fixes the double click")
+`} />
+
+The demo imitates the browser and server in Python, one request at a time. A real server must record the token and the order in one transaction.
+
+## Trade-offs
+
+<TradeOffs caption="Stopping repeated submissions" rows={[
+  { option: "Redirect after POST", pros: "Fixes reload and back", cons: "Not double clicks", chooseWhen: "Every form" },
+  { option: "One-time token", pros: "Catches any repeat", cons: "Server must store it", chooseWhen: "Orders and payments" },
+  { option: "Disable the button", pros: "Easy", cons: "Only the client, easily bypassed", chooseWhen: "As an extra" }
+]} />
+
+## Pitfalls
+
+- Relying on a disabled button alone.
+- Checking the token and creating the order separately.
+- Putting private data in the redirect address.
+- Using 302 where 303 states the intent.
+- Tokens that never expire.
+- Forgetting that network retries repeat requests too.
+
+## What would you choose and why?
+
+A mobile app retries a payment after a timeout. Which of these helps?
+
+## Quiz
+
+<Quiz id="sd-m02-prg" tags={["http"]} questions={[
+  { type: "mcq", q: "Which status fits best?", options: ["303 See Other", "200 OK", "500"], answer: 0, explain: "It asks for a GET of another address." },
+  { type: "mcq", q: "What does it fix?", options: ["Resubmission on reload", "Slow queries", "Double clicks"], answer: 0, explain: "The shown page came from a GET." },
+  { type: "mcq", q: "What stops a double click?", options: ["A one-time token", "The redirect alone", "Caching"], answer: 0, explain: "The server recognises the repeat." },
+  { type: "mcq", q: "Where must dedupe happen?", options: ["On the server", "Only in the browser", "In DNS"], answer: 0, explain: "Clients cannot be relied on." }
+]} />

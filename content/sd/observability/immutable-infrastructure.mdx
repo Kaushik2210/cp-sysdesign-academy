@@ -1,0 +1,118 @@
+---
+title: "Immutable Infrastructure"
+track: sd
+module: observability
+order: 16
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/observability/infrastructure-as-code"]
+tags: [operations, deployment, configuration]
+type: lesson
+furtherReading:
+  - title: "Martin Fowler: ImmutableServer"
+    url: https://martinfowler.com/bliki/ImmutableServer.html
+---
+
+## Intuition
+
+Servers that are **patched in place** slowly become different from one another. A command fails here, somebody installs a tool there, and one day a bug appears on **only one** of them.
+
+## Replace, do not repair
+
+Build an **image** once, start servers from it, and to change anything build a **new image** and replace them. **Rollback** means starting the previous image. Data that must survive lives **outside** the server.
+
+<ConceptWalkthrough title="Swap the whole server" nodes={[
+  {"id":"i","label":"Image","x":17,"y":50},
+  {"id":"n","label":"New","x":55,"y":25},
+  {"id":"o","label":"Old","x":55,"y":75},
+  {"id":"t","label":"Traffic","x":85,"y":50},
+]} edges={[
+  {"from":"i","to":"n"},
+  {"from":"n","to":"t"},
+  {"from":"o","to":"t"},
+]} frames={[
+  {"title":"Build","note":"One tested image.","active":["i"],"values":{"i":"v2"}},
+  {"title":"Start","note":"New servers come from it.","active":["i","n"],"values":{"n":"v2","o":"v1"}},
+  {"title":"Shift","note":"Move traffic, remove old ones.","active":["n","t"],"values":{"o":"gone"}},
+]} />
+
+## Try it
+
+Patching 100 servers leaves **4** different configurations and **10** that are not as intended. One image gives **1**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import random
+
+def fingerprint(server):
+    return hashlib.sha256(repr(sorted(server.items())).encode()).hexdigest()[:8]
+
+BASE = {"app": "1.0", "openssl": "3.0"}
+STEPS = [("app", "1.1"), ("openssl", "3.1"), ("app", "1.2"), ("agent", "2.0")]
+
+def patch_in_place(servers, rng, failure_rate):
+    """Each upgrade command runs on each server and sometimes fails quietly."""
+    for package, version in STEPS:
+        for server in servers:
+            if rng.random() >= failure_rate:
+                server[package] = version
+    return servers
+
+def replace(count):
+    image = dict(BASE)
+    for package, version in STEPS:
+        image[package] = version                      # built once, then copied
+    return [dict(image) for _ in range(count)]
+
+rng = random.Random(82)
+pets = patch_in_place([dict(BASE) for _ in range(100)], rng, failure_rate=0.05)
+pets[7]["debug-tool"] = "0.1"                         # someone logged in during an incident
+fresh = replace(100)
+
+drifted = len({fingerprint(s) for s in pets})
+same = len({fingerprint(s) for s in fresh})
+print("patched in place: %d distinct configurations across 100 servers" % drifted)
+print("replaced from one image: %d" % same)
+assert drifted > 1 and same == 1
+
+wanted = fingerprint(fresh[0])
+stale = sum(fingerprint(s) != wanted for s in pets)
+print("servers that differ from the intended state:", stale)
+assert stale > 0
+
+# rolling back is starting the previous image
+images = {"v1": dict(BASE), "v2": replace(1)[0]}
+assert fingerprint(dict(images["v1"])) == fingerprint(BASE)
+print("rollback: the v1 image reproduces the old state exactly")
+`} />
+
+The failure rate and the incident tool are invented to show how drift arises.
+
+## Trade-offs
+
+<TradeOffs caption="Changing servers" rows={[
+  { option: "Replace from an image", pros: "No drift, simple rollback", cons: "Slower for tiny changes", chooseWhen: "Stateless services" },
+  { option: "Configuration management in place", pros: "Fast small changes", cons: "Partial failures and drift", chooseWhen: "Long-lived machines" },
+  { option: "Manual changes", pros: "Immediate", cons: "Undocumented", chooseWhen: "Emergencies, then rebuild" }
+]} />
+
+## Pitfalls
+
+- State stored on the local disk.
+- Logging in to fix a running server and leaving it.
+- Images that install the latest version at start.
+- Secrets baked into the image.
+- Never rebuilding, so old packages stay.
+- No way to debug once a server is replaced.
+
+## What would you choose and why?
+
+A critical security patch is needed within an hour. Does this approach help or hurt?
+
+## Quiz
+
+<Quiz id="sd-m14-immutable" tags={["operations"]} questions={[
+  { type: "mcq", q: "How is a change applied?", options: ["Build a new image and replace", "Edit each server", "Reboot"], answer: 0, explain: "Servers are not modified." },
+  { type: "mcq", q: "What is configuration drift?", options: ["Servers diverging over time", "Slow clocks", "Network jitter"], answer: 0, explain: "Unrecorded or partial changes." },
+  { type: "mcq", q: "How do you roll back?", options: ["Start the previous image", "Undo commands", "Restore the DNS"], answer: 0, explain: "The old image still exists." },
+  { type: "mcq", q: "Where should state live?", options: ["Outside the server", "On its disk", "In the image"], answer: 0, explain: "Servers are disposable." }
+]} />

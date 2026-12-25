@@ -1,0 +1,116 @@
+---
+title: "Noisy Neighbours"
+track: sd
+module: scalability
+order: 20
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/scalability/load-shedding-and-bulkheads"]
+tags: [multi-tenancy, fairness, queues]
+type: lesson
+furtherReading:
+  - title: "Microsoft: Noisy Neighbor antipattern"
+    url: https://learn.microsoft.com/en-us/azure/architecture/antipatterns/noisy-neighbor/noisy-neighbor
+---
+
+## Intuition
+
+Customers share the same machines. When **one** sends a flood, everyone behind it in the **same queue** waits.
+
+## Separate the queues
+
+Give each tenant its own queue and serve them **in turn**. A quiet tenant's request is handled at once, and the loud one gets the **spare capacity** and its own backlog. Quotas and dedicated pools add further isolation.
+
+<ConceptWalkthrough title="One queue or many" nodes={[
+  {"id":"l","label":"Loud","x":17,"y":25},
+  {"id":"q","label":"Quiet","x":17,"y":75},
+  {"id":"w","label":"Workers","x":75,"y":50},
+]} edges={[
+  {"from":"l","to":"w"},
+  {"from":"q","to":"w"},
+]} frames={[
+  {"title":"Flood","note":"One tenant sends far more.","active":["l"],"values":{"l":"500","q":"5"}},
+  {"title":"Shared queue","note":"Quiet requests wait behind it.","active":["l","q","w"],"values":{"q":"waits"}},
+  {"title":"Take turns","note":"Quiet is served at once.","active":["q","w"],"values":{"q":"0 wait"}},
+]} />
+
+## Try it
+
+In a shared queue quiet tenants wait up to **161** ticks and most of their work is unfinished. Taking turns they wait **0**, and the loud tenant still gets the rest.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections import deque
+
+CAPACITY = 100                                       # requests served each tick
+
+def simulate(policy, ticks=200):
+    """A loud tenant sends 500 a tick, nine quiet tenants send 5 each."""
+    arrivals = {"loud": 500}
+    arrivals.update({"quiet%d" % i: 5 for i in range(9)})
+    shared, queues = deque(), {t: deque() for t in arrivals}
+    waits = {t: [] for t in arrivals}
+    for now in range(ticks):
+        for tenant, count in arrivals.items():
+            for _ in range(count):
+                if policy == "shared":
+                    shared.append((tenant, now))
+                else:
+                    queues[tenant].append(now)
+        budget = CAPACITY
+        if policy == "shared":
+            while budget and shared:
+                tenant, born = shared.popleft()
+                waits[tenant].append(now - born)
+                budget -= 1
+        else:                                        # one from each busy queue in turn
+            while budget and any(queues.values()):
+                for tenant, queue in queues.items():
+                    if queue and budget:
+                        waits[tenant].append(now - queue.popleft())
+                        budget -= 1
+    return waits
+
+for policy in ("shared", "fair"):
+    waits = simulate(policy)
+    quiet = [w for t, ws in waits.items() if t != "loud" for w in ws]
+    loud = len(waits["loud"])
+    print("%-6s quiet tenants: %5d served, worst wait %3d ticks | loud served %5d"
+          % (policy, len(quiet), max(quiet), loud))
+    if policy == "shared":
+        assert max(quiet) > 100
+    else:
+        assert max(quiet) == 0 and len(quiet) == 9 * 5 * 200
+        assert loud == 200 * (CAPACITY - 45)
+print("fair queues keep quiet tenants at zero wait and give the loud one the spare capacity")
+`} />
+
+Every request costs the same here. Real requests differ, so fairness is usually weighted by cost.
+
+## Trade-offs
+
+<TradeOffs caption="Isolating tenants" rows={[
+  { option: "Per-tenant queues", pros: "Fair and uses spare capacity", cons: "Many queues to manage", chooseWhen: "Shared workers" },
+  { option: "Quotas and rate limits", pros: "Predictable", cons: "Can leave capacity idle", chooseWhen: "Paid tiers" },
+  { option: "Dedicated resources", pros: "Strong isolation", cons: "Costly", chooseWhen: "Large or sensitive tenants" }
+]} />
+
+## Pitfalls
+
+- Limiting request count when costs differ greatly.
+- Unbounded queues for the loud tenant.
+- Isolating workers but sharing one database.
+- Metrics without a tenant label.
+- Averages that hide one tenant's pain.
+- Retries that multiply the flood.
+
+## What would you choose and why?
+
+One customer is a third of your revenue and sends the most traffic. How do you isolate them?
+
+## Quiz
+
+<Quiz id="sd-m06-noisy-neighbour" tags={["scalability"]} questions={[
+  { type: "mcq", q: "What is a noisy neighbour?", options: ["A tenant hurting others by using shared resources", "A loud server fan", "A bad log"], answer: 0, explain: "The resource is shared." },
+  { type: "mcq", q: "Fair queueing gives quiet tenants?", options: ["Prompt service", "Nothing", "Higher bills"], answer: 0, explain: "They do not wait behind the flood." },
+  { type: "mcq", q: "What happens to spare capacity?", options: ["The loud tenant can use it", "It is wasted", "It is deleted"], answer: 0, explain: "Turns go to whoever has work." },
+  { type: "mcq", q: "A limit of quotas?", options: ["Idle capacity may go unused", "No fairness at all", "They need no config"], answer: 0, explain: "A hard cap applies even when idle." }
+]} />
