@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("682");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("685");
   });
 });
 
@@ -2450,6 +2450,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/recursion-and-bitmasks/langtons-ant/", [
       ["Turn, flip, step","Later"],
+    ], true],
+    ["/sd/databases-1/optimistic-concurrency-control/", [
+      ["Who wrote first","Bob is refused"],
+    ], true],
+    ["/sd/databases-1/covering-and-partial-indexes/", [
+      ["Index to answer","Partial"],
+    ], true],
+    ["/sd/load-balancing/sticky-sessions/", [
+      ["Where is my cart","Shared store"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

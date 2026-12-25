@@ -1,0 +1,117 @@
+---
+title: "Sticky Sessions"
+track: sd
+module: load-balancing
+order: 12
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/load-balancing/balancing-algorithms"]
+tags: [load-balancing, sessions, state]
+type: lesson
+furtherReading:
+  - title: "AWS documentation: sticky sessions for Application Load Balancers"
+    url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/sticky-sessions.html
+---
+
+## Intuition
+
+If a shopping cart lives in **one server's memory**, the next request must reach **that server**, or the cart seems empty.
+
+## Pin, or move the state out
+
+A **sticky** balancer sends a user to the same server, by cookie or hash. The alternative is **stateless** servers that read sessions from a **shared store**, so any server will do.
+
+<ConceptWalkthrough title="Where is my cart" nodes={[
+  {"id":"u","label":"User","x":17,"y":50},
+  {"id":"a","label":"Srv A","x":55,"y":25},
+  {"id":"b","label":"Srv B","x":55,"y":75},
+  {"id":"s","label":"Store","x":85,"y":50},
+]} edges={[
+  {"from":"u","to":"a"},
+  {"from":"u","to":"b"},
+  {"from":"b","to":"s"},
+]} frames={[
+  {"title":"Pinned","note":"The cart is in server A.","active":["u","a"],"values":{"a":"cart"}},
+  {"title":"A fails","note":"The memory is gone.","active":["u","a"],"values":{"a":"down"}},
+  {"title":"Shared store","note":"Any server can read it.","active":["u","b","s"],"values":{"s":"cart"}},
+]} />
+
+## Try it
+
+Losing one of five servers loses **1,092** of 5,000 sessions held in memory, and **none** held in a shared store. Users spread evenly, work does not.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import hashlib
+import random
+
+def pick(user, servers):
+    def score(server):
+        return hashlib.sha256(("%s:%s" % (user, server)).encode()).digest()
+    return max(servers, key=score)                       # same user, same server
+
+users = ["user%d" % i for i in range(5000)]
+servers = ["s1", "s2", "s3", "s4", "s5"]
+memory = {s: {} for s in servers}
+for u in users:
+    memory[pick(u, servers)][u] = "cart of " + u
+
+# one server dies and its memory goes with it
+alive = [s for s in servers if s != "s3"]
+lost = sum(1 for u in users if u not in memory[pick(u, alive)])
+print("sessions in server memory: %d of 5000 lost when s3 dies" % lost)
+assert lost == len(memory["s3"]) and 800 < lost < 1200
+
+shared = {u: "cart of " + u for u in users}
+assert sum(1 for u in users if u not in shared) == 0
+print("sessions in a shared store: none lost")
+
+# a new server receives users whose sessions live elsewhere
+bigger = servers + ["s6"]
+moved = sum(1 for u in users if pick(u, bigger) != pick(u, servers))
+print("adding s6 moves %d users away from their session" % moved)
+assert 600 < moved < 1100
+
+# sticky routing balances users, not work
+rng = random.Random(88)
+weight = {u: (200 if rng.random() < 0.01 else 1) for u in users}
+load = {s: 0 for s in servers}
+count = {s: 0 for s in servers}
+for u in users:
+    load[pick(u, servers)] += weight[u]
+    count[pick(u, servers)] += 1
+spread = max(load.values()) / min(load.values())
+print("users per server:", sorted(count.values()))
+print("work per server: ", sorted(load.values()))
+assert spread > max(count.values()) / min(count.values())
+`} />
+
+The heavy users here are invented to show the effect. The demo pins by hashing, while many balancers use a cookie.
+
+## Trade-offs
+
+<TradeOffs caption="Where session state lives" rows={[
+  { option: "Sticky to one server", pros: "Fast, no extra system", cons: "Lost on failure, uneven load", chooseWhen: "Losing state is acceptable" },
+  { option: "Shared session store", pros: "Any server, safe restarts", cons: "A network call and a dependency", chooseWhen: "State matters" },
+  { option: "Signed cookie in the client", pros: "No server state", cons: "Size limit, hard to revoke", chooseWhen: "Small, low risk data" }
+]} />
+
+## Pitfalls
+
+- Deploying and dropping every session.
+- One heavy user pinned to a busy server.
+- Scaling out while old sessions stay put.
+- Relying on client addresses that many users share.
+- Calling a service stateless while it caches per user.
+- A session store with no replica.
+
+## What would you choose and why?
+
+A chat server holds an open connection per user. Which part of this advice still applies?
+
+## Quiz
+
+<Quiz id="sd-m05-sticky" tags={["load-balancing"]} questions={[
+  { type: "mcq", q: "Sticky sessions do what?", options: ["Send a user to the same server", "Copy all servers", "Encrypt traffic"], answer: 0, explain: "Affinity." },
+  { type: "mcq", q: "A pinned server dies?", options: ["Its in-memory sessions are lost", "Nothing happens", "All servers die"], answer: 0, explain: "Memory is local." },
+  { type: "mcq", q: "Stateless servers need?", options: ["State kept elsewhere", "No users", "One machine"], answer: 0, explain: "A store or the client." },
+  { type: "mcq", q: "Equal users per server means equal load?", options: ["Not necessarily", "Always", "Only at night"], answer: 0, explain: "Users differ widely." }
+]} />

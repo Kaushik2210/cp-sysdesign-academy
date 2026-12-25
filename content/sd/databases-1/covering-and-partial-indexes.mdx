@@ -1,0 +1,131 @@
+---
+title: "Covering and Partial Indexes"
+track: sd
+module: databases-1
+order: 15
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/databases-1/indexes-and-query-plans"]
+tags: [indexes, queries, performance]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: index-only scans and covering indexes"
+    url: https://www.postgresql.org/docs/current/indexes-index-only-scans.html
+  - title: "PostgreSQL documentation: partial indexes"
+    url: https://www.postgresql.org/docs/current/indexes-partial.html
+---
+
+## Intuition
+
+An index finds rows quickly, but the database still **visits the table** for other columns, and it indexes rows you **never ask about**.
+
+## Carry more, or index less
+
+A **covering** index also stores the columns a query needs, so the table may not be read. A **partial** index holds only rows matching a **condition**, so it stays small.
+
+<ConceptWalkthrough title="Index to answer" nodes={[
+  {"id":"q","label":"Query","x":17,"y":50},
+  {"id":"i","label":"Index","x":52,"y":50},
+  {"id":"t","label":"Table","x":85,"y":50},
+]} edges={[
+  {"from":"q","to":"i"},
+  {"from":"i","to":"t"},
+]} frames={[
+  {"title":"Plain index","note":"Find ids, then fetch rows.","active":["q","i","t"],"values":{"t":"94 reads"}},
+  {"title":"Covering","note":"The amount is in the index.","active":["q","i"],"values":{"t":"0 reads"}},
+  {"title":"Partial","note":"Only open orders are kept.","active":["i"],"values":{"i":"2 pct"}},
+]} />
+
+## Try it
+
+The covering index answers with **no** table rows where the plain one fetched **94**. The partial index holds **2,000** entries instead of 100,000.
+
+<CodeRunner language="python" timeoutMs={60000} code={`import random
+from bisect import bisect_left
+
+rng = random.Random(88)
+# 100000 orders: (customer, status, total); only 1 in 50 is still open
+rows = [(rng.randrange(1000), "open" if i % 50 == 0 else "done", rng.randrange(1, 500)) for i in range(100000)]
+
+def build(include=(), where=None):
+    entries = [(r[0], i, tuple(r[c] for c in include)) for i, r in enumerate(rows) if where is None or where(r)]
+    return sorted(entries)
+
+def lookup(index, customer):
+    at = bisect_left(index, (customer,))
+    while at < len(index) and index[at][0] == customer:
+        yield index[at]
+        at += 1
+
+def total_plain(index, customer):
+    fetched, total = 0, 0
+    for _, row_id, _ in lookup(index, customer):
+        fetched += 1                                     # go to the table for the amount
+        total += rows[row_id][2]
+    return total, fetched
+
+def total_covering(index, customer):
+    return sum(extra[0] for _, _, extra in lookup(index, customer)), 0
+
+plain = build()
+covering = build(include=(2,))
+t1, f1 = total_plain(plain, 7)
+t2, f2 = total_covering(covering, 7)
+assert t1 == t2 == sum(r[2] for r in rows if r[0] == 7)
+print("plain index: %d table rows fetched; covering index: %d" % (f1, f2))
+assert f1 > 50 and f2 == 0
+
+def is_open(row):
+    return row[1] == "open"
+
+partial = build(where=is_open)
+print("index entries: full %d, open orders only %d" % (len(plain), len(partial)))
+assert len(partial) == 2000
+
+def open_orders(customer):
+    return [row_id for _, row_id, _ in lookup(partial, customer)]
+
+assert all(open_orders(c) == [i for i, r in enumerate(rows) if r[0] == c and is_open(r)] for c in (0, 7, 500))
+print("open orders answered correctly from the small index")
+
+# the same small index cannot answer a question about all orders
+assert len(open_orders(7)) < sum(1 for r in rows if r[0] == 7)
+print("it cannot count all orders of a customer: most are not in it")
+
+# every extra column makes entries wider and must be maintained on update
+width = lambda index: len(index) * (2 + len(index[0][2]))
+print("fields stored: plain %d, covering %d, partial %d" % (width(plain), width(covering), width(partial)))
+assert width(covering) > width(plain) > width(partial)
+`} />
+
+This models the idea in memory. A real database may still check the table for row visibility, so confirm with its query plan.
+
+## Trade-offs
+
+<TradeOffs caption="Shaping an index" rows={[
+  { option: "Plain index", pros: "Small and general", cons: "Table visits", chooseWhen: "Few rows match" },
+  { option: "Covering index", pros: "Can skip the table", cons: "Wider, costlier to update", chooseWhen: "A hot query needs few columns" },
+  { option: "Partial index", pros: "Small and cheap", cons: "Only serves matching queries", chooseWhen: "A small subset is queried" }
+]} />
+
+## Pitfalls
+
+- Adding every column to an index.
+- A query condition that does not match the partial index.
+- Forgetting the write cost of each index.
+- Assuming a covering index without reading the plan.
+- Indexing a condition whose matches grow to most rows.
+- Keeping indexes nobody uses.
+
+## What would you choose and why?
+
+A worker repeatedly asks for the oldest unprocessed jobs among millions of finished ones. What index?
+
+## Quiz
+
+<Quiz id="sd-m04-covering" tags={["databases"]} questions={[
+  { type: "mcq", q: "A covering index can?", options: ["Answer without reading the table", "Speed every write", "Replace backups"], answer: 0, explain: "The needed values are in it." },
+  { type: "mcq", q: "A partial index stores?", options: ["Only rows matching a condition", "Half of each value", "Old rows only"], answer: 0, explain: "Defined by a predicate." },
+  { type: "mcq", q: "Cost of extra columns?", options: ["Bigger index and slower updates", "None", "Lost rows"], answer: 0, explain: "They must be maintained." },
+  { type: "mcq", q: "Partial index on open orders, query on all?", options: ["It cannot answer it", "Works the same", "Fails with data loss"], answer: 0, explain: "Most rows are absent." }
+]} />

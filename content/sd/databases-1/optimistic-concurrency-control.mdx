@@ -1,0 +1,126 @@
+---
+title: "Optimistic Concurrency Control"
+track: sd
+module: databases-1
+order: 14
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/databases-1/acid-and-transactions"]
+tags: [concurrency, transactions, versioning]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Optimistic concurrency control"
+    url: https://en.wikipedia.org/wiki/Optimistic_concurrency_control
+---
+
+## Intuition
+
+Two people edit the same record. Both read it, both save, and the **second save silently erases** the first.
+
+## Check the version when writing
+
+Read the value **with its version**. Write only if the version is **unchanged**, in one atomic step. If it changed, **read again** and redo the work. No lock is held while you think.
+
+<ConceptWalkthrough title="Who wrote first" nodes={[
+  {"id":"a","label":"Alice","x":17,"y":25},
+  {"id":"b","label":"Bob","x":17,"y":75},
+  {"id":"r","label":"Row","x":75,"y":50},
+]} edges={[
+  {"from":"a","to":"r"},
+  {"from":"b","to":"r"},
+]} frames={[
+  {"title":"Both read","note":"Each sees version 1.","active":["a","b","r"],"values":{"r":"v1"}},
+  {"title":"Alice writes","note":"Version matches, so it applies.","active":["a","r"],"values":{"r":"v2"}},
+  {"title":"Bob is refused","note":"The version moved, so retry.","active":["b","r"],"values":{"b":"retry"}},
+]} />
+
+## Try it
+
+Ten clients asking for **1,000** increments leave a blind counter at **179**. With a version check it reaches **1,000**, after 2,011 rejected writes.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Store:
+    def __init__(self):
+        self.value, self.version = 0, 0
+
+    def read(self):
+        return self.value, self.version
+
+    def write(self, value):
+        self.value, self.version = value, self.version + 1
+
+    def write_if(self, value, version):
+        if version != self.version:                      # somebody else got there first
+            return False
+        self.write(value)
+        return True
+
+def run(clients, per_client, checked, seed=88):
+    """Each client repeatedly reads, thinks, then writes value + 1, interleaved at random."""
+    rng = random.Random(seed)
+    store = Store()
+    todo = [per_client] * clients
+    held = [None] * clients
+    conflicts = 0
+    while any(todo):
+        i = rng.choice([c for c in range(clients) if todo[c]])
+        if held[i] is None:
+            held[i] = store.read()
+            continue
+        value, version = held[i]
+        held[i] = None
+        if not checked:
+            store.write(value + 1)
+            todo[i] -= 1
+        elif store.write_if(value + 1, version):
+            todo[i] -= 1
+        else:
+            conflicts += 1                               # read again and retry
+    return store.value, conflicts
+
+blind, _ = run(10, 100, checked=False)
+safe, conflicts = run(10, 100, checked=True)
+print("blind writes: 1000 increments requested, counter says", blind)
+print("version check: counter says %d after %d rejected writes" % (safe, conflicts))
+assert blind < 1000 and safe == 1000 and conflicts > 0
+
+rates = []
+for clients in (1, 2, 10, 50):
+    _, c = run(clients, 2000 // clients, checked=True)
+    rates.append(c / 2000)
+    print("%2d writers on one row: %.2f rejected writes per success" % (clients, c / 2000))
+assert rates[0] == 0 and rates == sorted(rates) and rates[-1] > 5
+`} />
+
+This model interleaves clients at random. Real conflict rates depend on how long each client holds a value.
+
+## Trade-offs
+
+<TradeOffs caption="Protecting an update" rows={[
+  { option: "Version check and retry", pros: "No locks held, no deadlock", cons: "Wasted work under contention", chooseWhen: "Conflicts are rare" },
+  { option: "Lock the row first", pros: "No repeated work", cons: "Waiting and deadlocks", chooseWhen: "One row is very busy" },
+  { option: "Atomic update in the database", pros: "No read step at all", cons: "Only simple changes", chooseWhen: "Counters and sums" }
+]} />
+
+## Pitfalls
+
+- Checking the version and writing in two separate steps.
+- Retrying without rereading the value.
+- Retrying forever with no backoff.
+- Repeating side effects such as emails on each retry.
+- Using timestamps as versions when clocks disagree.
+- Forgetting to tell the user their edit conflicted.
+
+## What would you choose and why?
+
+A popular product has one stock counter that thousands of buyers change. Would you use a version check?
+
+## Quiz
+
+<Quiz id="sd-m04-occ" tags={["databases"]} questions={[
+  { type: "mcq", q: "What is a lost update?", options: ["One write erasing another", "A slow query", "A full disk"], answer: 0, explain: "Both started from the same value." },
+  { type: "mcq", q: "When is the version checked?", options: ["Atomically with the write", "Only at read time", "Never"], answer: 0, explain: "Otherwise a gap remains." },
+  { type: "mcq", q: "After a rejection?", options: ["Reread and recompute", "Write anyway", "Delete the row"], answer: 0, explain: "The old value is stale." },
+  { type: "mcq", q: "Heavy contention?", options: ["Many retries", "No effect", "Faster writes"], answer: 0, explain: "Most attempts collide." }
+]} />
