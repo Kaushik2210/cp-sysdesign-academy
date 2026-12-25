@@ -1,0 +1,107 @@
+---
+title: "Varints and ZigZag Encoding"
+track: cp
+module: string-matching
+order: 13
+difficulty: easy
+estMinutes: 20
+prerequisites: ["cp/recursion-and-bitmasks/bit-manipulation-basics"]
+tags: [encoding, bits, compression]
+type: lesson
+furtherReading:
+  - title: "Protocol Buffers: Encoding"
+    url: https://protobuf.dev/programming-guides/encoding/
+---
+
+## Intuition
+
+Most numbers are **small**, yet a fixed width integer spends eight bytes on each. A **varint** uses as few bytes as the value needs.
+
+## Seven bits and a flag
+
+Each byte carries **7 bits** of the number, lowest first. The top bit says whether **more** follows. Negative numbers look huge in two's complement, so **ZigZag** maps 0, -1, 1, -2 to 0, 1, 2, 3 first.
+
+<ConceptWalkthrough title="Split into sevens" nodes={[
+  {"id":"n","label":"Number","x":17,"y":50},
+  {"id":"a","label":"Byte 1","x":52,"y":50},
+  {"id":"b","label":"Byte 2","x":83,"y":50},
+]} edges={[
+  {"from":"n","to":"a"},
+  {"from":"a","to":"b"},
+]} frames={[
+  {"title":"Take the number","note":"Here it is 150.","active":["n"],"values":{"n":"150"}},
+  {"title":"Low seven bits","note":"The flag says more follows.","active":["n","a"],"values":{"a":"96"}},
+  {"title":"The rest","note":"No flag, so it ends.","active":["a","b"],"values":{"b":"01"}},
+]} />
+
+## Check it
+
+150 encodes as **9601** and 300 as **ac02**. 20,000 signed values round trip. Minus one takes **10** bytes raw and **1** with ZigZag.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def encode(n):
+    out = bytearray()
+    while True:
+        part, n = n & 127, n >> 7
+        out.append(part | (128 if n else 0))      # top bit means more bytes follow
+        if not n:
+            return bytes(out)
+
+def decode(data, start=0):
+    value, shift, i = 0, 0, start
+    while True:
+        value |= (data[i] & 127) << shift
+        if data[i] < 128:
+            return value, i + 1
+        shift, i = shift + 7, i + 1
+
+def zigzag(n):
+    return n * 2 if n >= 0 else -n * 2 - 1        # 0, -1, 1, -2 become 0, 1, 2, 3
+
+def unzigzag(z):
+    return z // 2 if z % 2 == 0 else -(z + 1) // 2
+
+for n in (1, 127, 128, 150, 300, 2 ** 63):
+    print("%20d takes %2d byte(s): %s" % (n, len(encode(n)), encode(n).hex()))
+assert encode(150).hex() == "9601" and encode(300).hex() == "ac02"
+
+rng = random.Random(75)
+values = [rng.randrange(-10 ** rng.randint(0, 12), 10 ** rng.randint(0, 12)) for _ in range(20000)]
+stream = b"".join(encode(zigzag(v)) for v in values)
+pos, back = 0, []
+while pos < len(stream):
+    z, pos = decode(stream, pos)
+    back.append(unzigzag(z))
+assert back == values
+print("20000 signed values survive the round trip")
+
+minus_one = 2 ** 64 - 1
+print("-1 as raw two's complement: %d bytes; with zigzag: %d" % (len(encode(minus_one)), len(encode(zigzag(-1)))))
+assert len(encode(minus_one)) == 10 and len(encode(zigzag(-1))) == 1
+assert [zigzag(v) for v in (0, -1, 1, -2, 2)] == [0, 1, 2, 3, 4]
+`} />
+
+## Pitfalls
+
+- Encoding negatives without ZigZag.
+- Reading past the end of a truncated input.
+- Accepting an endless run of flag bits.
+- Using varints for values that are always large.
+- Expecting random access by index.
+- Mixing byte orders.
+
+## Practice
+
+1. Reject inputs longer than ten bytes.
+2. Delta encode a sorted list first and compare sizes.
+3. Write a version with a length prefix in the first byte.
+
+## Quiz
+
+<Quiz id="cp-m14-varint" tags={["strings"]} questions={[
+  {type: "mcq", q: "Data bits per byte?", options: ["7", "8", "4"], answer: 0, explain: "One bit is the flag."},
+  {type: "mcq", q: "Largest value in one byte?", options: ["127", "255", "128"], answer: 0, explain: "Seven bits."},
+  {type: "mcq", q: "ZigZag maps -1 to?", options: ["1", "0", "2"], answer: 0, explain: "Order is 0, -1, 1, -2."},
+  {type: "mcq", q: "A drawback?", options: ["No direct indexing", "Cannot hold zero", "Only odd numbers"], answer: 0, explain: "Widths vary."}
+]} />
