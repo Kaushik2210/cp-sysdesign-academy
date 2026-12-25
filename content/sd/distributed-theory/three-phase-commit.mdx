@@ -1,0 +1,115 @@
+---
+title: "Three-Phase Commit"
+track: sd
+module: distributed-theory
+order: 13
+difficulty: hard
+estMinutes: 20
+prerequisites: ["sd/distributed-theory/distributed-commit-and-sagas"]
+tags: [transactions, commit-protocols, partitions]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Three-phase commit protocol"
+    url: https://en.wikipedia.org/wiki/Three-phase_commit_protocol
+---
+
+## Intuition
+
+In two-phase commit, if the coordinator dies, participants that voted yes may be **stuck**. Three-phase commit adds a step so survivors can **decide**.
+
+## Announce before committing
+
+After the votes, the coordinator sends **pre-commit** and waits for acknowledgements, and only then **commit**. Survivors commit if any saw pre-commit and abort otherwise.
+
+That relies on knowing who is **dead**. A network **split** breaks the assumption.
+
+<ConceptWalkthrough title="One extra round" nodes={[
+  {"id":"v","label":"Vote","x":17,"y":50},
+  {"id":"p","label":"Prepare","x":50,"y":50},
+  {"id":"c","label":"Commit","x":83,"y":50},
+]} edges={[
+  {"from":"v","to":"p"},
+  {"from":"p","to":"c"},
+]} frames={[
+  {"title":"Everyone votes yes","note":"Nothing is decided yet.","active":["v"],"values":{"v":"yes"}},
+  {"title":"Pre-commit","note":"All learn the outcome is coming.","active":["v","p"],"values":{"p":"ack"}},
+  {"title":"Commit","note":"Survivors can finish alone.","active":["p","c"],"values":{"c":"done"}},
+]} />
+
+## Try it
+
+With the coordinator and one participant dead, two-phase survivors are **blocked**; three-phase survivors **commit**. In a split, one side commits and the other **aborts**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`N = 3
+
+def two_phase(commits_sent):
+    """Everyone voted yes; the coordinator sent COMMIT to the first few, then died."""
+    return ["committed" if i < commits_sent else "prepared" for i in range(N)]
+
+def three_phase(precommits_sent, commits_sent=0):
+    assert commits_sent == 0 or precommits_sent == N     # COMMIT only after all acknowledged
+    states = []
+    for i in range(N):
+        states.append("committed" if i < commits_sent else "precommitted" if i < precommits_sent else "prepared")
+    return states
+
+def decide_2pc(group):
+    return "commit" if "committed" in group else "blocked"     # all prepared: cannot tell
+
+def decide_3pc(group):
+    return "commit" if {"committed", "precommitted"} & set(group) else "abort"
+
+# the coordinator and participant 0 both die
+states = two_phase(commits_sent=1)
+print("2PC, survivors", states[1:], "->", decide_2pc(states[1:]))
+assert decide_2pc(states[1:]) == "blocked" and states[0] == "committed"
+
+states = three_phase(N, commits_sent=1)
+print("3PC, survivors", states[1:], "->", decide_3pc(states[1:]))
+assert decide_3pc(states[1:]) == "commit"
+
+# without a network split, every crash point gives one consistent answer
+for sent, done in [(k, 0) for k in range(N + 1)] + [(N, j) for j in range(1, N + 1)]:
+    states = three_phase(sent, done)
+    decision = decide_3pc(states)
+    assert not ("committed" in states and decision == "abort")
+print("3PC with no split: every crash point resolves without contradiction")
+
+# now the network splits instead
+states = three_phase(precommits_sent=1)
+left, right = states[:1], states[1:]
+print("3PC split: one side ->", decide_3pc(left), "| other side ->", decide_3pc(right))
+assert decide_3pc(left) == "commit" and decide_3pc(right) == "abort"
+`} />
+
+The demo enumerates crash points with three participants and a simple termination rule. It is not a full protocol with timeouts and recovery.
+
+## Trade-offs
+
+<TradeOffs caption="Atomic commit choices" rows={[
+  { option: "Two-phase", pros: "Simple, never contradicts", cons: "Can block", chooseWhen: "A reliable coordinator" },
+  { option: "Three-phase", pros: "Survives some crashes without blocking", cons: "Unsafe under partitions, an extra round", chooseWhen: "Rarely used" },
+  { option: "Commit over consensus", pros: "Coordinator state is replicated", cons: "More machines and rounds", chooseWhen: "Production distributed databases" }
+]} />
+
+## Pitfalls
+
+- Believing it works under partitions.
+- Treating a timeout as proof of death.
+- Forgetting durable logging at each step.
+- Ignoring the added latency.
+- Holding locks while undecided.
+- Building it instead of using a replicated log.
+
+## What would you choose and why?
+
+Your services span two data centres with a flaky link. Would three-phase commit help?
+
+## Quiz
+
+<Quiz id="sd-m11-three-phase" tags={["distributed"]} questions={[
+  { type: "mcq", q: "What is the added phase for?", options: ["Spreading the decision before acting", "Compression", "Voting twice"], answer: 0, explain: "Survivors then know what is coming." },
+  { type: "mcq", q: "What breaks it?", options: ["A network partition", "A fast disk", "More participants"], answer: 0, explain: "Each side decides alone." },
+  { type: "mcq", q: "2PC can?", options: ["Block", "Diverge under its rules", "Never commit"], answer: 0, explain: "Prepared participants must wait." },
+  { type: "mcq", q: "Common practical answer?", options: ["Replicate the coordinator with consensus", "Longer timeouts only", "No transactions"], answer: 0, explain: "The decision survives failures." }
+]} />

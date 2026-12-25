@@ -1,0 +1,111 @@
+---
+title: "Gap Locks and Phantom Reads"
+track: sd
+module: databases-2
+order: 22
+difficulty: hard
+estMinutes: 20
+prerequisites: ["sd/databases-2/mvcc-and-snapshot-isolation"]
+tags: [transactions, locking, isolation]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: Transaction Isolation"
+    url: https://www.postgresql.org/docs/current/transaction-iso.html
+---
+
+## Intuition
+
+A transaction locks every row in a **range**, then another **inserts** a new row into it. Locking existing rows cannot stop a row that **does not exist yet**.
+
+## Lock the space between
+
+A **gap lock** covers the space between index keys. A **next-key lock** is a row lock plus the gap before it. Inserts into a locked gap **wait**.
+
+The cost: the lock reaches the **next existing key**, so it can block inserts **outside** the range.
+
+<ConceptWalkthrough title="Lock the gaps too" nodes={[
+  {"id":"a","label":"Txn A","x":17,"y":50},
+  {"id":"g","label":"Index","x":50,"y":50},
+  {"id":"b","label":"Txn B","x":83,"y":50},
+]} edges={[
+  {"from":"a","to":"g"},
+  {"from":"b","to":"g"},
+]} frames={[
+  {"title":"Scan the range","note":"Keys 10 to 20.","active":["a","g"],"values":{"a":"2 rows"}},
+  {"title":"Insert arrives","note":"Key 15 falls in a locked gap.","active":["b","g"],"values":{"b":"waits"}},
+  {"title":"Over-locking","note":"Key 25 waits as well.","active":["b"],"values":{"b":"25 waits"}},
+]} />
+
+## Try it
+
+With row locks only, the same query returns **2** then **3**. Next-key locks keep it at 2, but also block **25** and **5**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from bisect import bisect_left, bisect_right
+
+keys = [10, 20, 30, 40]          # an indexed column
+
+def record_locks(low, high):
+    """Lock only the rows that exist in the range."""
+    locked = {k for k in keys if low <= k <= high}
+    return lambda new_key: new_key in locked
+
+def next_key_locks(low, high):
+    """Lock each scanned row together with the gap before it, up to the next key past the range."""
+    first = bisect_left(keys, low)
+    past = bisect_right(keys, high)
+    left = keys[first - 1] if first else float("-inf")
+    right = keys[past] if past < len(keys) else float("inf")
+    return lambda new_key: left < new_key <= right
+
+def count(low, high, table):
+    return sum(low <= k <= high for k in table)
+
+for name, scheme in [("row locks only", record_locks), ("next-key locks", next_key_locks)]:
+    blocks = scheme(10, 20)
+    table = list(keys)
+    before = count(10, 20, table)
+    if not blocks(15):
+        table.append(15)           # another transaction inserts
+    after = count(10, 20, table)
+    print("%-15s transaction A counts %d, then %d" % (name, before, after))
+    assert (after != before) == (name == "row locks only")
+
+blocks = next_key_locks(10, 20)
+result = {k: blocks(k) for k in (5, 15, 25, 30, 35)}
+print("inserts blocked by next-key locks:", [k for k, b in result.items() if b])
+print("inserts allowed:", [k for k, b in result.items() if not b])
+assert result == {5: True, 15: True, 25: True, 30: True, 35: False}
+print("25 is outside the range that was asked for, yet it waits")
+`} />
+
+This is a simplified model of one index. Engines differ: InnoDB uses next-key locks at its default level, while PostgreSQL prevents phantoms with snapshots and serializable checks.
+
+## Trade-offs
+
+<TradeOffs caption="Preventing phantoms" rows={[
+  { option: "Next-key locks", pros: "Blocks conflicting inserts", cons: "Over-locking and deadlocks", chooseWhen: "Locking engines" },
+  { option: "Serializable snapshot checks", pros: "Readers do not block", cons: "Transactions abort and retry", chooseWhen: "Low contention" },
+  { option: "Unique or exclusion constraint", pros: "Enforced directly", cons: "Only for rules it can express", chooseWhen: "Bookings and names" }
+]} />
+
+## Pitfalls
+
+- Range updates on a column without an index, locking far more.
+- Surprise deadlocks between inserts.
+- Assuming every engine behaves alike.
+- Long transactions holding gaps.
+- Checking then inserting without any protection.
+- Testing with one connection only.
+
+## What would you choose and why?
+
+Two users must not book overlapping times for one room. Which approach would you use?
+
+## Quiz
+
+<Quiz id="sd-m07-gap-locks" tags={["databases"]} questions={[
+  { type: "mcq", q: "What is a phantom?", options: ["A new row matching an earlier query", "A deleted index", "A slow read"], answer: 0, explain: "The set changes under you." },
+  { type: "mcq", q: "A next-key lock covers?", options: ["A row and the gap before it", "A whole table", "Only the row"], answer: 0, explain: "So inserts there wait." },
+  { type: "mcq", q: "Why can 25 be blocked?", options: ["The lock reaches the next key", "25 is in the range", "A bug"], answer: 0, explain: "The gap extends to 30." },
+  { type: "mcq", q: "Alternative to locking?", options: ["Serializable checks with retry", "No isolation", "Larger pages"], answer: 0, explain: "Conflicts abort instead of wait." }
+]} />

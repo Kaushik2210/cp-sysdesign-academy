@@ -1,0 +1,104 @@
+---
+title: "Synthetic Monitoring"
+track: sd
+module: observability
+order: 14
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/observability/slos-error-budgets-and-alerting"]
+tags: [monitoring, alerting, availability]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Synthetic monitoring"
+    url: https://en.wikipedia.org/wiki/Synthetic_monitoring
+---
+
+## Intuition
+
+At 3 in the morning almost nobody visits. If checkout breaks, alerts built on **user errors** may take an hour. A **scripted probe** asks every minute instead.
+
+## Pretend to be a user
+
+A probe runs a **known journey** on a schedule from outside and alarms on failures. It detects problems **without traffic**, but only on the paths it **walks**.
+
+<ConceptWalkthrough title="Ask before users do" nodes={[
+  {"id":"p","label":"Probe","x":17,"y":50},
+  {"id":"s","label":"Service","x":50,"y":50},
+  {"id":"a","label":"Alarm","x":83,"y":50},
+]} edges={[
+  {"from":"p","to":"s"},
+  {"from":"s","to":"a"},
+]} frames={[
+  {"title":"Probe on schedule","note":"Once a minute.","active":["p","s"],"values":{"p":"1/min"}},
+  {"title":"It fails","note":"Checkout returns an error.","active":["s"],"values":{"s":"error"}},
+  {"title":"Alarm","note":"Three failures in a row.","active":["s","a"],"values":{"a":"page"}},
+]} />
+
+## Try it
+
+By day user errors alarm in seconds, faster than probes. At one visit every ten minutes users take about **50 minutes** and probes **2.5**. A health probe **misses** a broken checkout.
+
+<CodeRunner language="python" timeoutMs={60000} code={`import random
+
+def alarm_after(failure_times, needed):
+    """Alarm when this many failed requests have been seen."""
+    return failure_times[needed - 1] if len(failure_times) >= needed else None
+
+def real_traffic(rng, per_minute, start, length=24 * 60):
+    t, out = start, []
+    while t < start + length:
+        t += rng.expovariate(per_minute)
+        out.append(t)
+    return out
+
+rng = random.Random(76)
+print("minutes until 5 failed user requests / 3 failed probes (one probe a minute)")
+for label, per_minute in [("daytime, 100 a minute", 100), ("night, 1 in 10 minutes", 0.1)]:
+    passive, probe = [], []
+    for _ in range(500):
+        start = rng.random()
+        passive.append(alarm_after(real_traffic(rng, per_minute, start), 5) - start)
+        probe.append(alarm_after([m for m in range(1, 20) if m > start], 3) - start)
+    p, s = sum(passive) / len(passive), sum(probe) / len(probe)
+    print("%-24s users %6.2f   probes %4.2f" % (label, p, s))
+    assert (p < s) == (per_minute == 100)
+
+# a probe only tests what it asks for
+broken = {"/health": False, "/checkout": True}
+probe_paths = ["/health"]
+print("checkout is broken; health probe alarms?", any(broken[p] for p in probe_paths))
+assert not any(broken[p] for p in probe_paths)
+print("probe that walks the checkout alarms?", any(broken[p] for p in ["/health", "/checkout"]))
+`} />
+
+Visit times are simulated as random arrivals, and every request fails once the outage starts.
+
+## Trade-offs
+
+<TradeOffs caption="Noticing an outage" rows={[
+  { option: "Real user errors", pros: "Shows true impact", cons: "Slow when quiet", chooseWhen: "Busy services" },
+  { option: "Synthetic probes", pros: "Works with no traffic", cons: "Only scripted paths", chooseWhen: "Critical journeys" },
+  { option: "Both", pros: "Covers each other", cons: "Two systems to keep", chooseWhen: "Most production services" }
+]} />
+
+## Pitfalls
+
+- Probing only a health endpoint.
+- Probing only from inside the network.
+- Test orders that pollute real data.
+- Probes excluded from nothing, skewing metrics.
+- Alerting on a single failed probe.
+- Scripts that rot and are ignored.
+
+## What would you choose and why?
+
+Which three journeys in a shop would you probe first, and how would you keep them harmless?
+
+## Quiz
+
+<Quiz id="sd-m16-synthetic" tags={["observability"]} questions={[
+  { type: "mcq", q: "Main advantage?", options: ["Detects with no user traffic", "Finds every bug", "Costs nothing"], answer: 0, explain: "It generates its own requests." },
+  { type: "mcq", q: "Main blind spot?", options: ["Paths it does not walk", "Night time", "Fast failures"], answer: 0, explain: "Only the script is tested." },
+  { type: "mcq", q: "Why require several failures?", options: ["To avoid noisy pages", "To save disk", "To hide outages"], answer: 0, explain: "Single failures can be blips." },
+  { type: "mcq", q: "Test data should be?", options: ["Marked and harmless", "Charged to customers", "Random real users"], answer: 0, explain: "So it does not pollute results." }
+]} />
