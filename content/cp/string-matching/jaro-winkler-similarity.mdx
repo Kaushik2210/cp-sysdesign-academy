@@ -1,0 +1,119 @@
+---
+title: "Jaro-Winkler Similarity"
+track: cp
+module: string-matching
+order: 14
+difficulty: medium
+estMinutes: 20
+prerequisites: ["cp/string-matching/soundex-phonetic-matching"]
+tags: [strings, similarity, record-linkage]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Jaro-Winkler distance"
+    url: https://en.wikipedia.org/wiki/Jaro%E2%80%93Winkler_distance
+---
+
+## Intuition
+
+Is **MARHTA** a typo of **MARTHA**? Edit distance counts 2, the same as two wrong letters. For short names, **swapped** letters and a **shared start** say more.
+
+## Matches, swaps and prefix
+
+Letters **match** if equal and close in position. Jaro averages the matched share of each string and the share **in the same order**. Winkler adds a bonus for up to four **equal leading** letters. The score runs from 0 to 1.
+
+<ConceptWalkthrough title="Score two names" nodes={[
+  {"id":"m","label":"Match","x":17,"y":50},
+  {"id":"s","label":"Swaps","x":50,"y":50},
+  {"id":"p","label":"Prefix","x":83,"y":50},
+]} edges={[
+  {"from":"m","to":"s"},
+  {"from":"s","to":"p"},
+]} frames={[
+  {"title":"Find matches","note":"Within a short window.","active":["m"],"values":{"m":"6 of 6"}},
+  {"title":"Count disorder","note":"T and H are swapped.","active":["s"],"values":{"s":"1 swap"}},
+  {"title":"Reward the start","note":"MAR is shared.","active":["p"],"values":{"p":"0.961"}},
+]} />
+
+## Check it
+
+MARTHA against MARHTA scores **0.944** (**0.961** with the prefix), while two wrong letters score **0.778**, though both are 2 edits.
+
+<CodeRunner language="python" timeoutMs={30000} code={`def jaro(a, b):
+    if a == b:
+        return 1.0
+    window = max(max(len(a), len(b)) // 2 - 1, 0)
+    used_a, used_b = [False] * len(a), [False] * len(b)
+    for i, ch in enumerate(a):
+        for j in range(max(0, i - window), min(len(b), i + window + 1)):
+            if not used_b[j] and b[j] == ch:
+                used_a[i] = used_b[j] = True
+                break
+    matches = sum(used_a)
+    if not matches:
+        return 0.0
+    first = [c for c, u in zip(a, used_a) if u]
+    second = [c for c, u in zip(b, used_b) if u]
+    half_swaps = sum(x != y for x, y in zip(first, second))
+    return (matches / len(a) + matches / len(b) + (matches - half_swaps / 2) / matches) / 3
+
+def jaro_winkler(a, b, scale=0.1):
+    score = jaro(a, b)
+    prefix = 0
+    for x, y in zip(a[:4], b[:4]):
+        if x != y:
+            break
+        prefix += 1
+    return score + prefix * scale * (1 - score)
+
+def edit_distance(a, b):
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1]
+
+for a, b, expected_j, expected_jw in [("MARTHA", "MARHTA", 0.9444, 0.9611),
+                                      ("DIXON", "DICKSONX", 0.7667, 0.8133),
+                                      ("JELLYFISH", "SMELLYFISH", 0.8963, 0.8963)]:
+    j, jw = jaro(a, b), jaro_winkler(a, b)
+    print("%-9s %-10s jaro %.4f  winkler %.4f  edits %d" % (a, b, j, jw, edit_distance(a, b)))
+    assert round(j, 4) == expected_j and round(jw, 4) == expected_jw
+
+# a swap costs edit distance 2, the same as two wrong letters
+assert edit_distance("MARTHA", "MARHTA") == edit_distance("MARTHA", "MARXYA") == 2
+swapped, wrong = jaro("MARTHA", "MARHTA"), jaro("MARTHA", "MARXYA")
+print("swap scores %.3f, two wrong letters %.3f, both 2 edits" % (swapped, wrong))
+assert swapped > wrong
+
+names = ["JONATHAN", "JOHNATHAN", "NATHAN", "JOSEPH", "JONATHON"]
+ranked = sorted(names[1:], key=lambda n: -jaro_winkler(names[0], n))
+print("closest to JONATHAN:", ranked)
+assert ranked[0] == "JONATHON" and ranked[-1] == "JOSEPH"
+`} />
+
+The demo also shows a quirk: **NATHAN** ranks above **JOHNATHAN** for JONATHAN, because matching takes the first available letter.
+
+## Pitfalls
+
+- Treating it as a distance that obeys the triangle inequality.
+- Comparing long documents with it.
+- Forgetting to normalise case and accents.
+- Choosing a threshold without labelled examples.
+- Trusting the prefix bonus for all data.
+- Comparing every pair in a large table.
+
+## Practice
+
+1. Tune a threshold on a small labelled list.
+2. Compare only records that share a birth year.
+3. Contrast its ranking with edit distance.
+
+## Quiz
+
+<Quiz id="cp-m14-jaro-winkler" tags={["strings"]} questions={[
+  {type: "mcq", q: "Best suited to?", options: ["Short strings such as names", "Whole books", "Images"], answer: 0, explain: "It was designed for record matching."},
+  {type: "mcq", q: "Winkler rewards?", options: ["A shared prefix", "Long strings", "Vowels"], answer: 0, explain: "Errors are rarer at the start."},
+  {type: "mcq", q: "Identical strings score?", options: ["1", "0", "100"], answer: 0, explain: "The maximum similarity."},
+  {type: "mcq", q: "Is it a metric?", options: ["No", "Yes", "Only for names"], answer: 0, explain: "It does not satisfy the triangle inequality."}
+]} />

@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("667");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("670");
   });
 });
 
@@ -793,7 +793,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 342 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 345 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2405,6 +2405,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/scalability/noisy-neighbours/", [
       ["One queue or many","Take turns"],
+    ], true],
+    ["/cp/string-matching/jaro-winkler-similarity/", [
+      ["Score two names","Reward the start"],
+    ], true],
+    ["/cp/math-basics/date-of-easter/", [
+      ["From year to date","Next Sunday"],
+    ], true],
+    ["/cp/contest-strategy/elo-ratings/", [
+      ["One game","Upset"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
