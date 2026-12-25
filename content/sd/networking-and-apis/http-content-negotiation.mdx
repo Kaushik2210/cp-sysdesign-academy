@@ -1,0 +1,129 @@
+---
+title: "HTTP Content Negotiation"
+track: sd
+module: networking-and-apis
+order: 21
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/networking-and-apis/client-server-and-http"]
+tags: [http, caching, apis]
+type: lesson
+furtherReading:
+  - title: "RFC 9110: HTTP Semantics, content negotiation"
+    url: https://www.rfc-editor.org/rfc/rfc9110#name-content-negotiation
+---
+
+## Intuition
+
+One URL can offer a report as **JSON, HTML or CSV**. The client says what it **prefers**, and the server picks.
+
+## Preferences with weights
+
+The **Accept** header lists media types with **q** weights from 0 to 1. The **most specific** matching rule applies, and q=0 means **never**. If nothing fits, answer **406**.
+
+A cache must be told the answer **depends** on the header, using **Vary**.
+
+<ConceptWalkthrough title="Ask, choose, label" nodes={[
+  {"id":"c","label":"Client","x":17,"y":50},
+  {"id":"s","label":"Server","x":50,"y":50},
+  {"id":"k","label":"Cache","x":83,"y":50},
+]} edges={[
+  {"from":"c","to":"s"},
+  {"from":"s","to":"k"},
+]} frames={[
+  {"title":"State preferences","note":"HTML first, JSON as second choice.","active":["c"],"values":{"c":"Accept"}},
+  {"title":"Pick the best","note":"Match the offers against the weights.","active":["c","s"],"values":{"s":"html"}},
+  {"title":"Mark the variance","note":"Vary keeps cached copies apart.","active":["s","k"],"values":{"k":"Vary"}},
+]} />
+
+## Try it
+
+A wildcard gets the server's first offer, a type refused with q=0 is skipped, and an image request gets **406**. Without **Vary**, a browser receives the **CSV** cached for someone else.
+
+<CodeRunner language="python" timeoutMs={30000} code={`def parse(header):
+    prefs = []
+    for part in header.split(","):
+        pieces = [p.strip() for p in part.split(";")]
+        media, q = pieces[0].lower(), 1.0
+        for p in pieces[1:]:
+            if p.startswith("q="):
+                q = float(p[2:])
+        prefs.append((media, q))
+    return prefs
+
+def quality(offer, prefs):
+    kind, sub = offer.split("/")
+    best = None                                  # (specificity, q)
+    for media, q in prefs:
+        k, s = media.split("/")
+        if k in (kind, "*") and s in (sub, "*"):
+            spec = (k != "*") + (s != "*")       # the most specific rule wins
+            if best is None or spec > best[0]:
+                best = (spec, q)
+    return 0.0 if best is None else best[1]
+
+def choose(header, offers):
+    prefs = parse(header) if header else [("*/*", 1.0)]
+    scored = [(quality(o, prefs), -i, o) for i, o in enumerate(offers)]
+    q, _, offer = max(scored)
+    return offer if q > 0 else None              # None means 406 Not Acceptable
+
+OFFERS = ["application/json", "text/html", "text/csv"]
+cases = [
+    ("text/html,application/json;q=0.9", "text/html"),
+    ("text/*;q=0.5, application/json", "application/json"),
+    ("*/*", "application/json"),
+    ("text/*, text/csv;q=0", "text/html"),
+    ("image/png", None),
+    ("", "application/json"),
+]
+for header, expected in cases:
+    got = choose(header, OFFERS)
+    print("%-36s -> %s" % (repr(header), got or "406 Not Acceptable"))
+    assert got == expected, header
+
+cache = {}
+def fetch(accept, vary):
+    key = ("/report", accept) if vary else "/report"
+    if key not in cache:
+        cache[key] = choose(accept, OFFERS)
+    return cache[key]
+
+fetch("text/csv", vary=False)
+print("cache without Vary: a browser asking for HTML receives", fetch("text/html", vary=False))
+assert fetch("text/html", vary=False) == "text/csv"
+cache.clear()
+fetch("text/csv", vary=True)
+print("cache with Vary: Accept, it receives", fetch("text/html", vary=True))
+assert fetch("text/html", vary=True) == "text/html"
+`} />
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a representation" rows={[
+  { option: "Accept header", pros: "One URL per resource", cons: "Harder to cache and test", chooseWhen: "APIs with real clients" },
+  { option: "Extension or query parameter", pros: "Visible and cacheable", cons: "Several URLs", chooseWhen: "Downloads and links" },
+  { option: "Single format", pros: "Simplest", cons: "No choice", chooseWhen: "Internal services" }
+]} />
+
+## Pitfalls
+
+- Omitting Vary on negotiated responses.
+- Ignoring q values and taking the first item.
+- Treating q=0 as merely low.
+- Returning a default with a wrong Content-Type.
+- Vary on headers with endless variants, which ruins caching.
+- Sniffing the User-Agent instead.
+
+## What would you choose and why?
+
+Your responses are negotiated by language as well as type. What happens to the cache hit rate, and how would you limit it?
+
+## Quiz
+
+<Quiz id="sd-m02-conneg" tags={["networking"]} questions={[
+  { type: "mcq", q: "What does q=0 mean?", options: ["Not acceptable", "Lowest preference", "Highest"], answer: 0, explain: "It rules the type out." },
+  { type: "mcq", q: "Why send Vary?", options: ["So caches separate variants", "To compress", "To log"], answer: 0, explain: "The header changes the answer." },
+  { type: "mcq", q: "Status when nothing fits?", options: ["406", "200", "500"], answer: 0, explain: "Not Acceptable." },
+  { type: "mcq", q: "Which rule applies when several match?", options: ["The most specific", "The last", "The first"], answer: 0, explain: "text/csv beats text/*." }
+]} />

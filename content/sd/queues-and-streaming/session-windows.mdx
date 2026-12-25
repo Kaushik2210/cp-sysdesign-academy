@@ -1,0 +1,124 @@
+---
+title: "Session Windows"
+track: sd
+module: queues-and-streaming
+order: 12
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/queues-and-streaming/event-time-and-watermarks"]
+tags: [streaming, windowing, events]
+type: lesson
+furtherReading:
+  - title: "Apache Flink documentation: Windows"
+    url: https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/operators/windows/
+---
+
+## Intuition
+
+A visit to a site has no fixed length. It ends when the user **goes quiet**. A **session window** groups events separated by less than a **gap**.
+
+## Windows that merge
+
+Each event could start its own window. Any windows **within the gap** of each other become **one**. A **late** event can fall between two sessions and **join** them, so earlier results may need **correcting**.
+
+<ConceptWalkthrough title="A late event joins two" nodes={[
+  {"id":"a","label":"Visit A","x":17,"y":50},
+  {"id":"e","label":"Late","x":50,"y":25},
+  {"id":"b","label":"Visit B","x":83,"y":50},
+]} edges={[
+  {"from":"a","to":"e"},
+  {"from":"e","to":"b"},
+]} frames={[
+  {"title":"Two sessions","note":"A long quiet gap separates them.","active":["a","b"],"values":{"a":"0-55","b":"100"}},
+  {"title":"A late event","note":"It lies within the gap of both.","active":["e"],"values":{"e":"80"}},
+  {"title":"Merge","note":"One session now covers everything.","active":["a","e","b"],"values":{"a":"0-110"}},
+]} />
+
+## Try it
+
+Arrival order does not matter: **2,000** shuffled streams end like a sorted batch. A late event at 80 joins two sessions. Events just around the hour make **two** fixed windows but **one** session.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+GAP = 30          # a session ends after 30 quiet minutes
+
+def batch(times):
+    out = []
+    for t in sorted(times):
+        if out and t - out[-1][1] <= GAP:
+            out[-1][1] = t
+            out[-1][2] += 1
+        else:
+            out.append([t, t, 1])            # start, end, events
+    return out
+
+class Stream:
+    def __init__(self):
+        self.sessions, self.merges = [], 0
+
+    def add(self, t):
+        near = [s for s in self.sessions if s[0] - GAP <= t <= s[1] + GAP]
+        rest = [s for s in self.sessions if s not in near]
+        if len(near) > 1:
+            self.merges += 1                 # one late event joins two sessions
+        start = min([t] + [s[0] for s in near])
+        end = max([t] + [s[1] for s in near])
+        rest.append([start, end, 1 + sum(s[2] for s in near)])
+        self.sessions = sorted(rest)
+
+s = Stream()
+for t in (0, 10, 25, 100, 110):
+    s.add(t)
+print("after five events:", s.sessions)
+assert s.sessions == [[0, 25, 3], [100, 110, 2]]
+for late in (55, 80):
+    s.add(late)
+    print("late event at %d:" % late, s.sessions)
+assert s.sessions == [[0, 110, 7]] and s.merges == 1
+
+rng = random.Random(66)
+for _ in range(2000):
+    events = [rng.randint(0, 600) for _ in range(rng.randint(1, 25))]
+    st = Stream()
+    for t in events:                          # arrival order is random
+        st.add(t)
+    assert st.sessions == batch(events)
+print("2000 shuffled streams end with the same sessions as a sorted batch")
+
+day = [50, 55, 58, 62, 65]
+fixed = sorted({t // 60 for t in day})
+print("events", day, "-> fixed hourly windows:", len(fixed), " sessions:", len(batch(day)))
+assert len(fixed) == 2 and len(batch(day)) == 1
+`} />
+
+The demo keeps every session forever. A real job closes them with a watermark and drops or redirects events that arrive too late.
+
+## Trade-offs
+
+<TradeOffs caption="Grouping events in time" rows={[
+  { option: "Tumbling windows", pros: "Cheap and predictable", cons: "Splits activity at edges", chooseWhen: "Hourly reports" },
+  { option: "Sliding windows", pros: "Smooth recent view", cons: "Overlapping work", chooseWhen: "Alerts on rates" },
+  { option: "Session windows", pros: "Follows behaviour", cons: "State and merging", chooseWhen: "Visits and activity bursts" }
+]} />
+
+## Pitfalls
+
+- Using arrival time instead of event time.
+- Never closing sessions, so state grows.
+- A constant stream that makes one endless session.
+- Publishing results without handling later merges.
+- Mixing users into one session key.
+- Picking a gap without looking at real pauses.
+
+## What would you choose and why?
+
+A monitoring client sends a heartbeat every few seconds. How would you define a session so it does not last for weeks?
+
+## Quiz
+
+<Quiz id="sd-m08-session-windows" tags={["queues"]} questions={[
+  { type: "mcq", q: "What ends a session?", options: ["A quiet period longer than the gap", "The hour ending", "A fixed count"], answer: 0, explain: "Inactivity defines it." },
+  { type: "mcq", q: "What can a late event do?", options: ["Merge two sessions", "Nothing", "Delete one"], answer: 0, explain: "It bridges the gap." },
+  { type: "mcq", q: "What decides when state is dropped?", options: ["The watermark", "The CPU", "The key length"], answer: 0, explain: "It bounds lateness." },
+  { type: "mcq", q: "Which time should be used?", options: ["Event time", "Arrival time", "Build time"], answer: 0, explain: "Delays would distort sessions." }
+]} />

@@ -1,0 +1,123 @@
+---
+title: "Row-Level Security for Tenants"
+track: sd
+module: security
+order: 17
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/security/cloud-iam-and-least-privilege"]
+tags: [multi-tenancy, authorization, databases]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: Row Security Policies"
+    url: https://www.postgresql.org/docs/current/ddl-rowsecurity.html
+---
+
+## Intuition
+
+Many customers share one table. If every query must remember **WHERE tenant = ?**, one forgotten clause **leaks data**. Let the **database** apply the filter.
+
+## The filter lives with the data
+
+The application states **who is asking** once per request. A **policy** then limits which rows can be read and written. With **no identity set**, nothing is visible.
+
+PostgreSQL does this with row security policies. The demo below imitates the idea in SQLite with a **view** and a trigger.
+
+<ConceptWalkthrough title="One policy, every query" nodes={[
+  {"id":"a","label":"App","x":17,"y":50},
+  {"id":"p","label":"Policy","x":52,"y":50},
+  {"id":"t","label":"Table","x":83,"y":50},
+]} edges={[
+  {"from":"a","to":"p"},
+  {"from":"p","to":"t"},
+]} frames={[
+  {"title":"Say who is asking","note":"The request sets its tenant.","active":["a"],"values":{"a":"acme"}},
+  {"title":"Filter rows","note":"The policy adds the condition.","active":["a","p"],"values":{"p":"acme"}},
+  {"title":"Block strays","note":"Writing another tenant's row fails.","active":["p","t"],"values":{"t":"safe"}},
+]} />
+
+## Try it
+
+One tenant sees **350** of the table's 1,250, cannot fetch another's row by id and cannot write one. With no tenant it sees **0**. A query on the **raw table** still sees everything, so access to it must be removed.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import sqlite3
+
+db = sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE invoices (id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, amount INTEGER NOT NULL);
+CREATE TABLE session (tenant TEXT);
+INSERT INTO session VALUES (NULL);
+INSERT INTO invoices VALUES (1, 'acme', 100), (2, 'acme', 250), (3, 'globex', 900);
+
+CREATE VIEW my_invoices AS
+  SELECT * FROM invoices WHERE tenant = (SELECT tenant FROM session);
+
+CREATE TRIGGER my_insert INSTEAD OF INSERT ON my_invoices
+BEGIN
+  SELECT RAISE(ABORT, 'row belongs to another tenant')
+    WHERE NEW.tenant IS NOT (SELECT tenant FROM session);
+  INSERT INTO invoices VALUES (NEW.id, NEW.tenant, NEW.amount);
+END;
+""")
+
+def login(tenant):
+    db.execute("UPDATE session SET tenant = ?", (tenant,))
+
+def total(source):
+    return db.execute("SELECT COALESCE(SUM(amount), 0) FROM " + source).fetchone()[0]
+
+login("acme")
+print("acme through the view sees", total("my_invoices"), "| the raw table holds", total("invoices"))
+assert total("my_invoices") == 350 and total("invoices") == 1250
+print("asking for globex's row by id:", db.execute("SELECT * FROM my_invoices WHERE id = 3").fetchall())
+assert db.execute("SELECT * FROM my_invoices WHERE id = 3").fetchall() == []
+
+db.execute("INSERT INTO my_invoices VALUES (4, 'acme', 50)")
+try:
+    db.execute("INSERT INTO my_invoices VALUES (5, 'globex', 1)")
+except sqlite3.IntegrityError as e:
+    print("writing a globex row as acme:", e)
+assert total("invoices") == 1300
+
+login(None)
+print("with no tenant set the view shows", total("my_invoices"), "(it fails closed)")
+assert total("my_invoices") == 0
+
+login("globex")
+assert total("my_invoices") == 900
+leak = db.execute("SELECT SUM(amount) FROM invoices").fetchone()[0]
+print("globex sees", total("my_invoices"), "through the view, but a query on the raw table still sees", leak)
+assert leak == 1300
+`} />
+
+The demo's session table is global to one connection. A real database keeps the identity per session or transaction.
+
+## Trade-offs
+
+<TradeOffs caption="Keeping tenants apart" rows={[
+  { option: "Filter in application code", pros: "Simple and visible", cons: "One miss leaks", chooseWhen: "Very small codebases" },
+  { option: "Row-level security", pros: "Enforced in one place", cons: "Harder to debug and tune", chooseWhen: "Shared tables with many queries" },
+  { option: "Database per tenant", pros: "Strong isolation", cons: "Costly to operate", chooseWhen: "Few large or regulated tenants" }
+]} />
+
+## Pitfalls
+
+- Connecting as a role that bypasses the policy.
+- Leaving the tenant set on a pooled connection.
+- Forgetting to restrict writes as well as reads.
+- No index on the tenant column.
+- Trusting a tenant id sent by the client.
+- Never testing with two tenants.
+
+## What would you choose and why?
+
+A connection pool reuses connections between requests. How do you make sure one request's tenant never carries into the next?
+
+## Quiz
+
+<Quiz id="sd-m15-row-level-security" tags={["security"]} questions={[
+  { type: "mcq", q: "What does row-level security do?", options: ["Filters rows in the database", "Encrypts columns", "Speeds queries"], answer: 0, explain: "The policy applies to every query." },
+  { type: "mcq", q: "With no identity set it should?", options: ["Show nothing", "Show all", "Crash the server"], answer: 0, explain: "Fail closed." },
+  { type: "mcq", q: "A major risk with pooling?", options: ["A leftover tenant setting", "Too few tables", "Slow DNS"], answer: 0, explain: "Reset it per transaction." },
+  { type: "mcq", q: "Where should the tenant id come from?", options: ["The authenticated session", "The request body", "A query string"], answer: 0, explain: "Clients can lie." }
+]} />
