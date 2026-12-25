@@ -1,0 +1,113 @@
+---
+title: "Happy Eyeballs: Racing Connections"
+track: sd
+module: networking-and-apis
+order: 22
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/networking-and-apis/dns"]
+tags: [ipv6, latency, connections]
+type: lesson
+furtherReading:
+  - title: "RFC 8305: Happy Eyeballs Version 2"
+    url: https://www.rfc-editor.org/rfc/rfc8305
+---
+
+## Intuition
+
+A name often resolves to both **IPv6 and IPv4** addresses. If the preferred path silently **drops packets**, trying addresses **one at a time** leaves the user staring at a blank page.
+
+## A short head start
+
+Start with the preferred address. If it has not connected after a **short delay**, start the **next** one without cancelling the first, and use **whichever wins**. Healthy networks never open the second attempt.
+
+<ConceptWalkthrough title="Head start, then race" nodes={[
+  {"id":"c","label":"Client","x":17,"y":50},
+  {"id":"six","label":"IPv6","x":80,"y":25},
+  {"id":"four","label":"IPv4","x":80,"y":75},
+]} edges={[
+  {"from":"c","to":"six"},
+  {"from":"c","to":"four"},
+]} frames={[
+  {"title":"Try the preferred","note":"The IPv6 attempt starts first.","active":["c","six"],"values":{"six":"0 ms"}},
+  {"title":"No answer yet","note":"After a short wait, start IPv4 too.","active":["c","four"],"values":{"four":"250 ms"}},
+  {"title":"Take the winner","note":"The first to connect is used.","active":["four","c"],"values":{"four":"290 ms"}},
+]} />
+
+## Try it
+
+With a broken IPv6 path, one at a time takes **21 seconds** and racing **290 milliseconds**. When healthy, both take 30.
+
+<CodeRunner language="python" timeoutMs={30000} code={`DELAY = 250     # milliseconds to wait before starting the next attempt
+
+def one_at_a_time(attempts, timeout=21000):
+    clock = 0
+    for name, connect in attempts:          # connect is None when packets vanish
+        if connect is not None and connect <= timeout:
+            return clock + connect, name
+        clock += timeout
+    return clock, None
+
+def race(attempts, delay=DELAY, timeout=21000):
+    start, finished = 0, []
+    for name, connect in attempts:
+        if finished and min(finished)[0] <= start:
+            break                           # someone already connected
+        if connect is not None and connect <= timeout:
+            finished.append((start + connect, name))
+        start += delay
+    if finished:
+        return min(finished)
+    return start - delay + timeout, None
+
+cases = {
+    "both healthy": [("IPv6", 30), ("IPv4", 40)],
+    "IPv6 slow": [("IPv6", 900), ("IPv4", 40)],
+    "IPv6 silently broken": [("IPv6", None), ("IPv4", 40)],
+    "everything broken": [("IPv6", None), ("IPv4", None)],
+}
+for name, attempts in cases.items():
+    a, b = one_at_a_time(attempts), race(attempts)
+    print("%-22s one at a time: %5d ms via %-4s | racing: %5d ms via %s" % (name, a[0], a[1], b[0], b[1]))
+
+assert race(cases["both healthy"]) == (30, "IPv6")
+assert race(cases["IPv6 slow"]) == (290, "IPv4")
+assert race(cases["IPv6 silently broken"]) == (290, "IPv4")
+assert one_at_a_time(cases["IPv6 silently broken"]) == (21040, "IPv4")
+assert race(cases["everything broken"]) == (21250, None)
+
+print("on a healthy network the second attempt is never started:", race(cases["both healthy"])[0] < DELAY)
+assert race(cases["both healthy"])[0] < DELAY
+`} />
+
+The demo omits details of the standard, such as starting the next attempt at once when one fails outright.
+
+## Trade-offs
+
+<TradeOffs caption="Trying several addresses" rows={[
+  { option: "Sequential", pros: "No extra load", cons: "Long stalls", chooseWhen: "Background tasks" },
+  { option: "Race after a delay", pros: "Fast failover, little waste", cons: "More logic", chooseWhen: "User-facing clients" },
+  { option: "Race all at once", pros: "Lowest latency", cons: "Wasted connections", chooseWhen: "Rarely justified" }
+]} />
+
+## Pitfalls
+
+- Waiting for both lookups before connecting.
+- A delay so short that every request doubles.
+- Leaving losing connections open.
+- Ignoring that a family is always broken.
+- Sending a request on both connections.
+- Testing only on a healthy network.
+
+## What would you choose and why?
+
+A client has five addresses for one name. In what order and at what spacing would you try them?
+
+## Quiz
+
+<Quiz id="sd-m02-happy-eyeballs" tags={["networking"]} questions={[
+  { type: "mcq", q: "When is the second attempt started?", options: ["After a short delay with no connection", "Immediately", "Never"], answer: 0, explain: "It gives the first a head start." },
+  { type: "mcq", q: "What happens to the first attempt?", options: ["It continues", "It is cancelled", "It restarts"], answer: 0, explain: "It may still win." },
+  { type: "mcq", q: "Cost on a healthy network?", options: ["No extra connection", "Double", "Triple"], answer: 0, explain: "The first wins before the delay." },
+  { type: "mcq", q: "What failure does it soften?", options: ["A silently broken path", "A wrong password", "A full disk"], answer: 0, explain: "Packets vanish without a reply." }
+]} />

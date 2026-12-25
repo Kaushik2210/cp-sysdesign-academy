@@ -1,0 +1,116 @@
+---
+title: "Lock Convoys"
+track: sd
+module: scalability
+order: 19
+difficulty: hard
+estMinutes: 20
+prerequisites: ["sd/scalability/universal-scalability-law"]
+tags: [concurrency, locks, throughput]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Lock convoy"
+    url: https://en.wikipedia.org/wiki/Lock_convoy
+---
+
+## Intuition
+
+A short lock is rarely contended. Then one holder is **paused**, others line up, and the line **never clears** even though the pause is long over.
+
+## Why it persists
+
+With **strict handoff**, the lock passes to a sleeping thread and stays **held while it wakes**. That wake time makes each turn longer than the rate at which threads return, so the queue feeds itself.
+
+Allowing a **running** thread to take a free lock breaks the pattern, at the cost of strict fairness.
+
+<ConceptWalkthrough title="A queue that feeds itself" nodes={[
+  {"id":"h","label":"Holder","x":17,"y":50},
+  {"id":"q","label":"Queue","x":52,"y":50},
+  {"id":"w","label":"Waking","x":83,"y":50},
+]} edges={[
+  {"from":"h","to":"q"},
+  {"from":"q","to":"w"},
+  {"from":"w","to":"h"},
+]} frames={[
+  {"title":"One long pause","note":"Everyone else arrives and waits.","active":["h","q"],"values":{"q":"7"}},
+  {"title":"Hand over","note":"The next owner is still asleep.","active":["q","w"],"values":{"w":"5 ticks"}},
+  {"title":"Back in line","note":"The old owner returns before the queue empties.","active":["w","h"],"values":{"h":"waits"}},
+]} />
+
+## Try it
+
+In this model one pause cuts throughput by **79 percent** for good: every acquisition then waits. Without the wake cost the queue drains and throughput stays.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from collections import deque
+
+# Each thread loops: hold the lock for 1 tick, then work alone for 9 ticks.
+# Switching a sleeping thread back in costs 5 ticks.
+
+def simulate(handoff, threads=8, ticks=20000, pause_at=1000, pause=200):
+    ready_at = [i for i in range(threads)]     # when each thread wants the lock
+    queue = deque()
+    free_at, done, t, waits = 0, 0, 0, 0
+    while t < ticks:
+        for i in range(threads):
+            if ready_at[i] == t:
+                queue.append(i)
+        if t >= free_at and queue:
+            i = queue.popleft()
+            cost = 1
+            asleep = t > ready_at[i]
+            if asleep and handoff:
+                cost += 5                      # lock is held while the owner wakes
+            if pause and t >= pause_at:
+                cost += pause                  # one holder is delayed once
+                pause = 0
+            free_at = t + cost
+            ready_at[i] = free_at + 9
+            if ticks // 2 <= t:
+                done += 1
+                waits += asleep
+        t += 1
+    return done, waits / max(done, 1)
+
+calm = simulate(True, pause=0)
+convoy = simulate(True)
+barging = simulate(False)
+print("no hiccup, strict handoff:   %5d lock uses, %3.0f%% had to wait" % (calm[0], 100 * calm[1]))
+print("one hiccup, strict handoff:  %5d lock uses, %3.0f%% had to wait" % (convoy[0], 100 * convoy[1]))
+print("one hiccup, waking is free:  %5d lock uses, %3.0f%% had to wait" % (barging[0], 100 * barging[1]))
+print("one pause long ago cost %.0f%% of throughput and it never came back" % (100 * (1 - convoy[0] / calm[0])))
+assert calm[1] < 0.01 and convoy[1] > 0.99
+assert convoy[0] < 0.7 * calm[0]
+assert barging[0] > 0.95 * calm[0]
+`} />
+
+This is a tick model with chosen costs, not a measurement of a real lock.
+
+## Trade-offs
+
+<TradeOffs caption="Granting a lock" rows={[
+  { option: "Strict handoff", pros: "Fair, no starvation", cons: "Prone to convoys", chooseWhen: "Fairness is essential" },
+  { option: "Allow barging", pros: "High throughput", cons: "A waiter may starve", chooseWhen: "General use" },
+  { option: "Shorten or remove the lock", pros: "Attacks the cause", cons: "More design work", chooseWhen: "A hot path" }
+]} />
+
+## Pitfalls
+
+- Doing slow work while holding a lock.
+- Assuming low utilisation rules out contention.
+- Adding threads to a convoyed lock.
+- Reading high context switching as CPU shortage.
+- Ignoring pauses from garbage collection or preemption.
+- Making every lock strictly fair by default.
+
+## What would you choose and why?
+
+A profile shows many threads waiting on one short lock. What would you measure to tell a convoy from plain overload?
+
+## Quiz
+
+<Quiz id="sd-m10-lock-convoy" tags={["scalability"]} questions={[
+  { type: "mcq", q: "What keeps a convoy going?", options: ["Lock held while the next owner wakes", "A full disk", "Too much memory"], answer: 0, explain: "Each turn takes longer." },
+  { type: "mcq", q: "Does it end when the pause ends?", options: ["Not necessarily", "Always", "At once"], answer: 0, explain: "The queue sustains itself." },
+  { type: "mcq", q: "What does barging trade away?", options: ["Fairness", "Safety", "Mutual exclusion"], answer: 0, explain: "A waiter can be overtaken." },
+  { type: "mcq", q: "Best structural fix?", options: ["Hold the lock less or split it", "More threads", "Longer timeouts"], answer: 0, explain: "It reduces contention." }
+]} />
