@@ -1,0 +1,109 @@
+---
+title: "Head-of-Line Blocking"
+track: sd
+module: networking-and-apis
+order: 25
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/networking-and-apis/client-server-and-http"]
+tags: [latency, tcp, quic]
+type: lesson
+furtherReading:
+  - title: "RFC 9000: QUIC"
+    url: https://www.rfc-editor.org/rfc/rfc9000.html
+---
+
+## Intuition
+
+A queue is only as fast as its **front**. One slow or lost item holds back everything behind it, even items that have **nothing to do** with it.
+
+## One ordered pipe
+
+**TCP** delivers bytes in order, so when several streams share one connection, a single lost packet stalls **all of them** until it is resent. **QUIC** orders each stream **separately**, so only the stream with the loss waits.
+
+<ConceptWalkthrough title="A gap holds the queue" nodes={[
+  {"id":"a","label":"CSS","x":17,"y":25},
+  {"id":"b","label":"Image","x":17,"y":75},
+  {"id":"p","label":"Pipe","x":55,"y":50},
+  {"id":"c","label":"Client","x":85,"y":50},
+]} edges={[
+  {"from":"a","to":"p"},
+  {"from":"b","to":"p"},
+  {"from":"p","to":"c"},
+]} frames={[
+  {"title":"Share a pipe","note":"Two streams, one order.","active":["a","b","p"],"values":{}},
+  {"title":"Lose one","note":"An image packet is lost.","active":["b","p"],"values":{"b":"lost"}},
+  {"title":"All wait","note":"Later data sits behind the gap.","active":["p","c"],"values":{"c":"stalled"}},
+]} />
+
+## Try it
+
+One lost image packet delays CSS and script from about **62** to **152** ticks in one ordered stream. With independent streams they finish **on time**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`def finish_times(streams, lost, mode, rtt=100):
+    """Packets leave one per tick in round robin. A lost packet arrives one round trip late."""
+    order = []
+    for i in range(max(streams.values())):
+        order += [(name, i) for name, size in streams.items() if i < size]
+    arrival = {}
+    for tick, packet in enumerate(order):
+        arrival[packet] = tick + rtt // 2 + (rtt if packet == lost else 0)
+    done = {}
+    if mode == "one ordered stream":                  # nothing is delivered past a gap
+        ready = 0
+        for packet in order:
+            ready = max(ready, arrival[packet])
+            done[packet[0]] = ready
+    else:                                             # each stream is ordered on its own
+        for name, size in streams.items():
+            done[name] = max(arrival[(name, i)] for i in range(size))
+    return done
+
+streams = {"css": 5, "script": 5, "image": 20}
+clean = finish_times(streams, None, "one ordered stream")
+assert clean == finish_times(streams, None, "independent streams")
+print("no loss:          ", clean)
+
+results = {}
+for mode in ("one ordered stream", "independent streams"):
+    results[mode] = finish_times(streams, ("image", 0), mode)
+    print("%-19s first image packet lost: %s" % (mode, results[mode]))
+
+shared, independent = results["one ordered stream"], results["independent streams"]
+assert shared["css"] > 150 and shared["script"] > 150      # held back by someone else's loss
+assert independent["css"] == clean["css"] and independent["script"] == clean["script"]
+assert independent["image"] == shared["image"]             # the stream that lost still waits
+print("only the stream that lost the packet waits when streams are independent")
+`} />
+
+The demo sends at a fixed rate and resends after one round trip. It ignores congestion control, which loss also affects.
+
+## Trade-offs
+
+<TradeOffs caption="Carrying many requests" rows={[
+  { option: "One connection per request", pros: "No shared queue", cons: "Setup cost, many connections", chooseWhen: "Few large transfers" },
+  { option: "Multiplexing over TCP", pros: "One warm connection", cons: "One loss stalls all", chooseWhen: "Reliable networks" },
+  { option: "Streams over QUIC", pros: "Loss affects one stream", cons: "Newer, some networks block UDP", chooseWhen: "Lossy or mobile links" }
+]} />
+
+## Pitfalls
+
+- Assuming multiplexing removes all blocking.
+- Testing only on a network without loss.
+- One connection for bulk and urgent traffic.
+- A single queue in your own service with mixed request sizes.
+- Forgetting a fallback when UDP is blocked.
+- Judging by averages that hide the stalls.
+
+## What would you choose and why?
+
+A phone app on a train loads many small resources. Which transport fits?
+
+## Quiz
+
+<Quiz id="sd-m02-hol" tags={["networking"]} questions={[
+  { type: "mcq", q: "What blocks the others?", options: ["The item at the front", "The last item", "The smallest item"], answer: 0, explain: "Order forces the rest to wait." },
+  { type: "mcq", q: "Why does TCP cause it?", options: ["It delivers bytes in order", "It is encrypted", "It uses ports"], answer: 0, explain: "Data after a gap cannot be handed over." },
+  { type: "mcq", q: "QUIC orders data per?", options: ["Stream", "Connection", "Host"], answer: 0, explain: "A gap affects only its own stream." },
+  { type: "mcq", q: "Does it help the stream that lost data?", options: ["No, it still waits", "Yes, it is instant", "It drops it"], answer: 0, explain: "The data must still be resent." }
+]} />

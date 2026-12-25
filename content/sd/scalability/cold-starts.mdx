@@ -1,0 +1,124 @@
+---
+title: "Cold Starts"
+track: sd
+module: scalability
+order: 21
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/scalability/scaling-stateless-autoscaling"]
+tags: [serverless, latency, capacity]
+type: lesson
+furtherReading:
+  - title: "AWS Lambda: execution environment lifecycle"
+    url: https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html
+---
+
+## Intuition
+
+A platform that runs code **on demand** removes idle instances. The next request must **start one first** and wait for it.
+
+## Rarity and bursts
+
+**Quiet** services suffer most, since instances expire between requests. A few **warm** instances fix that, but a sudden **burst** still needs many new ones at once.
+
+<ConceptWalkthrough title="Start before serving" nodes={[
+  {"id":"r","label":"Request","x":17,"y":50},
+  {"id":"s","label":"Start","x":52,"y":25},
+  {"id":"w","label":"Warm","x":52,"y":75},
+  {"id":"d","label":"Done","x":85,"y":50},
+]} edges={[
+  {"from":"r","to":"s"},
+  {"from":"r","to":"w"},
+  {"from":"s","to":"d"},
+  {"from":"w","to":"d"},
+]} frames={[
+  {"title":"Warm path","note":"An instance is waiting.","active":["r","w","d"],"values":{"w":"40 ms"}},
+  {"title":"None free","note":"A new one must start.","active":["r","s"],"values":{"s":"+1200 ms"}},
+  {"title":"Slow reply","note":"The user pays the start time.","active":["s","d"],"values":{"d":"1240 ms"}},
+]} />
+
+## Try it
+
+A request every ten minutes is cold **62%** of the time; five a second almost **never**. A burst of 50 with one warm instance leaves **48** cold.
+
+<CodeRunner language="python" timeoutMs={60000} code={`import random
+
+COLD, WARM = 1200, 40                                # milliseconds, invented
+
+def run(arrivals, idle_timeout, kept_warm=0):
+    """Each instance handles one request at a time and is dropped after sitting idle."""
+    free_at = [0.0] * kept_warm                      # when each instance last finished
+    latencies, instance_seconds = [], 0.0
+    for t in arrivals:
+        alive = [f for i, f in enumerate(free_at) if i < kept_warm or t - f <= idle_timeout]
+        free_at = alive
+        idle = [i for i, f in enumerate(free_at) if f <= t]
+        if idle:
+            i = max(idle, key=lambda i: free_at[i])
+            latency = WARM
+            free_at[i] = t + latency / 1000
+        else:
+            latency = COLD + WARM
+            free_at.append(t + latency / 1000)
+        latencies.append(latency)
+    return latencies
+
+def cold_share(latencies):
+    return sum(x > WARM for x in latencies) / len(latencies)
+
+rng = random.Random(84)
+def arrivals(rate, seconds=36000):
+    t, out = 0.0, []
+    while t < seconds:
+        t += rng.expovariate(rate)
+        out.append(t)
+    return out
+
+quiet, busy = arrivals(1 / 600), arrivals(5)         # one per 10 minutes, five a second
+for name, traffic in [("quiet", quiet), ("busy", busy)]:
+    share = cold_share(run(traffic, idle_timeout=300))
+    print("%-5s service: %4.1f%% of requests are cold" % (name, 100 * share))
+assert cold_share(run(quiet, 300)) > 0.4 and cold_share(run(busy, 300)) < 0.01
+
+print("quiet, one instance kept warm: %.1f%% cold" % (100 * cold_share(run(quiet, 300, kept_warm=1))))
+assert cold_share(run(quiet, 300, kept_warm=1)) < 0.01
+
+# a sudden burst needs many new instances at once, warm pool or not
+burst = [1000 + i * 0.001 for i in range(50)]
+result = run([999.0] + burst, 300, kept_warm=1)
+cold = sum(x > WARM for x in result)
+print("50 requests in 50 ms with one warm instance: %d cold" % cold)
+assert cold >= 45
+`} />
+
+The timings and the idle limit are invented. Platforms differ and change them.
+
+## Trade-offs
+
+<TradeOffs caption="Reducing cold starts" rows={[
+  { option: "Keep instances warm", pros: "Removes most cold starts", cons: "Pay while idle", chooseWhen: "Latency matters" },
+  { option: "Make startup smaller", pros: "Helps every cold start", cons: "Engineering effort", chooseWhen: "Heavy dependencies" },
+  { option: "Always-on servers", pros: "No start delay", cons: "Capacity planning, idle cost", chooseWhen: "Steady traffic" }
+]} />
+
+## Pitfalls
+
+- Measuring only the average latency.
+- Opening new database connections in every instance.
+- Loading large libraries at start.
+- Pinging one instance and expecting a warm fleet.
+- Ignoring bursts.
+- A timeout shorter than the start time.
+
+## What would you choose and why?
+
+A login endpoint has bursts at nine each morning. How would you prepare?
+
+## Quiz
+
+<Quiz id="sd-m06-cold-starts" tags={["scalability"]} questions={[
+  { type: "mcq", q: "When is a start cold?", options: ["No idle instance exists", "The server is chilled", "At midnight only"], answer: 0, explain: "A new one must be prepared." },
+  { type: "mcq", q: "Who suffers most?", options: ["Quiet services", "Very busy steady ones", "Neither"], answer: 0, explain: "Their instances expire." },
+  { type: "mcq", q: "One warm instance in a burst?", options: ["Serves only a few", "Serves all", "Prevents starts"], answer: 0, explain: "Each instance takes one request at a time here." },
+  { type: "mcq", q: "A cheap improvement?", options: ["Smaller startup work", "More logging", "Longer URLs"], answer: 0, explain: "It shortens every cold start." }
+]} />
