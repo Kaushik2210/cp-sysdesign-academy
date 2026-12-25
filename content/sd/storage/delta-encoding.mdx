@@ -1,0 +1,137 @@
+---
+title: "Delta Encoding"
+track: sd
+module: storage
+order: 12
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/storage/columnar-storage"]
+tags: [compression, encoding, time-series]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Delta encoding"
+    url: https://en.wikipedia.org/wiki/Delta_encoding
+---
+
+## Intuition
+
+Timestamps in a log are **huge numbers** that differ by a **few milliseconds**. Storing each in full repeats almost everything.
+
+## Store the changes
+
+Keep the first value, then only the **difference** from the previous one. Small numbers need **few bytes** with a **variable length** code. To read a value you add up the gaps before it.
+
+<ConceptWalkthrough title="Keep the gaps" nodes={[
+  {"id":"v","label":"Values","x":17,"y":50},
+  {"id":"d","label":"Gaps","x":52,"y":50},
+  {"id":"b","label":"Bytes","x":83,"y":50},
+]} edges={[
+  {"from":"v","to":"d"},
+  {"from":"d","to":"b"},
+]} frames={[
+  {"title":"Large values","note":"Each takes many bytes.","active":["v"],"values":{"v":"13 digit"}},
+  {"title":"Subtract","note":"Neighbours are close.","active":["v","d"],"values":{"d":"under100"}},
+  {"title":"Pack","note":"Mostly one byte each.","active":["d","b"],"values":{"b":"1 each"}},
+]} />
+
+## Try it
+
+10,000 timestamps take **80,000** bytes fixed, **60,000** as variable length values and **10,005** as gaps.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def varint(n):
+    """Small numbers take fewer bytes: 7 bits of value per byte."""
+    out = bytearray()
+    while n >= 128:
+        out.append(n % 128 + 128)
+        n //= 128
+    out.append(n)
+    return bytes(out)
+
+def read_varints(data):
+    n = shift = 0
+    for byte in data:
+        n |= (byte % 128) << shift
+        if byte < 128:
+            yield n
+            n = shift = 0
+        else:
+            shift += 7
+
+def encode(values):
+    out, previous = bytearray(), 0
+    for v in values:
+        out += varint(v - previous)
+        previous = v
+    return bytes(out)
+
+def decode(data):
+    total, out = 0, []
+    for gap in read_varints(data):
+        total += gap
+        out.append(total)
+    return out
+
+rng = random.Random(90)
+stamps, t = [], 1_767_000_000_000
+for _ in range(10000):
+    t += rng.randrange(1, 100)                           # events a few milliseconds apart
+    stamps.append(t)
+
+plain = b"".join(varint(v) for v in stamps)
+small = encode(stamps)
+assert decode(small) == stamps and list(read_varints(plain)) == stamps
+print("fixed 8 byte integers: %6d bytes" % (8 * len(stamps)))
+print("varints of the values: %6d bytes" % len(plain))
+print("varints of the gaps:   %6d bytes" % len(small))
+assert len(small) < 10100 and len(plain) == 60000
+
+shuffled = stamps[:]
+rng.shuffle(shuffled)
+
+def zigzag(n):
+    return 2 * n if n >= 0 else -2 * n - 1              # store a sign without a huge number
+
+wild = b"".join(varint(zigzag(b - a)) for a, b in zip([0] + shuffled, shuffled))
+print("same values shuffled:  %6d bytes" % len(wild))
+assert len(wild) > 2 * len(small)
+
+damaged = bytearray(small)
+damaged[20] ^= 1                                         # one flipped bit
+wrong = sum(a != b for a, b in zip(decode(bytes(damaged)), stamps))
+print("one flipped bit corrupts %d of 10000 values" % wrong)
+assert wrong > 9000
+`} />
+
+The saving depends on sorted, closely spaced data. Shuffled, the same values take three times as much.
+
+## Trade-offs
+
+<TradeOffs caption="Storing numeric sequences" rows={[
+  { option: "Full values", pros: "Read any item directly", cons: "Large", chooseWhen: "Random access matters" },
+  { option: "One long delta chain", pros: "Smallest", cons: "Read from the start, fragile", chooseWhen: "Read whole, verified" },
+  { option: "Deltas in blocks with a full first value", pros: "Small and seekable", cons: "Slightly larger", chooseWhen: "Most databases" }
+]} />
+
+## Pitfalls
+
+- One chain for a whole file.
+- No checksum, so one bad bit spoils the rest.
+- Assuming the data is sorted.
+- Forgetting negative differences.
+- Overflow when subtracting extremes.
+- Compressing data that is read one item at a time.
+
+## What would you choose and why?
+
+You need the value at position ten million quickly. How would you lay out the deltas?
+
+## Quiz
+
+<Quiz id="sd-m09-delta" tags={["storage"]} questions={[
+  { type: "mcq", q: "Delta encoding stores?", options: ["Differences from the previous value", "Only the largest value", "Hashes"], answer: 0, explain: "Small for close values." },
+  { type: "mcq", q: "Why variable length integers?", options: ["Small numbers use fewer bytes", "They are encrypted", "They never overflow"], answer: 0, explain: "Length follows size." },
+  { type: "mcq", q: "Cost of one long chain?", options: ["Reading item n needs all before it", "No cost", "More disk"], answer: 0, explain: "Values are cumulative." },
+  { type: "mcq", q: "How to limit damage?", options: ["Restart the chain in blocks", "Delete checksums", "Sort backwards"], answer: 0, explain: "An error stays inside its block." }
+]} />

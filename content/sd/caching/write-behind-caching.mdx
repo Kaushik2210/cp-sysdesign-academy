@@ -1,0 +1,120 @@
+---
+title: "Write-Behind Caching"
+track: sd
+module: caching
+order: 8
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/caching/caching-strategies"]
+tags: [caching, writes, durability]
+type: lesson
+furtherReading:
+  - title: "AWS whitepaper: caching patterns"
+    url: https://docs.aws.amazon.com/whitepapers/latest/database-caching-strategies-using-redis/caching-patterns.html
+---
+
+## Intuition
+
+Writing to the database on **every** update is slow and wasteful when the same key changes **many times** a second.
+
+## Acknowledge first, save later
+
+Update the **cache**, confirm to the caller, and **flush** changed keys to the database in **batches**. Repeated changes to a key **collapse** into one write. Anything not flushed is **lost** if the cache dies.
+
+<ConceptWalkthrough title="Write now, save later" nodes={[
+  {"id":"a","label":"App","x":17,"y":50},
+  {"id":"c","label":"Cache","x":52,"y":50},
+  {"id":"d","label":"DB","x":83,"y":50},
+]} edges={[
+  {"from":"a","to":"c"},
+  {"from":"c","to":"d"},
+]} frames={[
+  {"title":"Accept","note":"Only the cache changes.","active":["a","c"],"values":{"c":"dirty"}},
+  {"title":"Flush","note":"Latest values in one batch.","active":["c","d"],"values":{"d":"saved"}},
+  {"title":"Crash","note":"Unflushed changes vanish.","active":["c"],"values":{"c":"lost"}},
+]} />
+
+## Try it
+
+Flushing every 500 updates cuts **10,000** database writes to **1,986**. A crash then loses the latest value of **99** of 100 keys.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+class Database:
+    def __init__(self):
+        self.rows, self.writes = {}, 0
+
+    def put(self, key, value):
+        self.rows[key] = value
+        self.writes += 1
+
+def run(flush_every, updates=10000, keys=100, crash_at=None, seed=90):
+    """flush_every=0 writes straight through; otherwise dirty entries are flushed in batches."""
+    rng = random.Random(seed)
+    db, cache, dirty, latest = Database(), {}, set(), {}
+    for i in range(1, updates + 1):
+        key = "k%d" % rng.randrange(keys)
+        cache[key] = latest[key] = i
+        if flush_every == 0:
+            db.put(key, i)
+        else:
+            dirty.add(key)
+        if i == crash_at:                                # the cache node dies here
+            break
+        if flush_every and i % flush_every == 0:
+            for k in sorted(dirty):
+                db.put(k, cache[k])
+            dirty.clear()
+    else:
+        for k in sorted(dirty):
+            db.put(k, cache[k])
+        dirty.clear()
+    stale = sum(1 for k, v in latest.items() if db.rows.get(k) != v)
+    return db.writes, stale
+
+through = run(0)
+behind = run(500)
+print("write through: %d database writes" % through[0])
+print("write behind, flush every 500 updates: %d database writes" % behind[0])
+assert through == (10000, 0) and behind[1] == 0 and behind[0] <= 2000
+
+print("cache node crashes after update 9999:")
+for every in (0, 10, 500, 2000):
+    writes, stale = run(every, crash_at=9999)
+    name = "write through" if every == 0 else "flush every %d" % every
+    print("  %-16s writes %5d, keys with lost updates %3d" % (name, writes, stale))
+assert run(0, crash_at=9999)[1] == 0
+assert 0 < run(10, crash_at=9999)[1] <= 10 < run(2000, crash_at=9999)[1]
+`} />
+
+The demo uses 100 busy keys, so updates collapse well. Keys rarely updated twice would save little.
+
+## Trade-offs
+
+<TradeOffs caption="When the database is written" rows={[
+  { option: "Write through", pros: "Nothing lost, simple", cons: "Every update hits the database", chooseWhen: "Data must not be lost" },
+  { option: "Write behind", pros: "Fast, fewer writes", cons: "Loses unflushed data", chooseWhen: "Counters and metrics" },
+  { option: "Write behind with a durable log", pros: "Recoverable batching", cons: "More parts to run", chooseWhen: "Speed and safety both matter" }
+]} />
+
+## Pitfalls
+
+- Using it for payments.
+- Never measuring how old the unflushed data is.
+- Evicting a dirty entry without saving it.
+- Flushing out of order when order matters.
+- A backlog that grows while the database is slow.
+- Readers going straight to a stale database.
+
+## What would you choose and why?
+
+A video counts views at 50,000 per second. How much loss is acceptable, and how often would you flush?
+
+## Quiz
+
+<Quiz id="sd-m06-writebehind" tags={["caching"]} questions={[
+  { type: "mcq", q: "Write behind confirms?", options: ["After updating the cache", "After the database commit", "Never"], answer: 0, explain: "The database is updated later." },
+  { type: "mcq", q: "Main risk?", options: ["Losing unflushed updates", "Slow reads", "No caching"], answer: 0, explain: "They exist only in the cache." },
+  { type: "mcq", q: "Why fewer writes?", options: ["Repeated changes collapse", "Data is dropped at random", "Disks are faster"], answer: 0, explain: "Only the latest value is flushed." },
+  { type: "mcq", q: "Flushing more often?", options: ["Loses less, writes more", "Loses more", "Changes nothing"], answer: 0, explain: "A smaller window of risk." }
+]} />

@@ -1,0 +1,113 @@
+---
+title: "The Phi Accrual Failure Detector"
+track: sd
+module: distributed-theory
+order: 16
+difficulty: hard
+estMinutes: 20
+prerequisites: ["sd/distributed-theory/failure-detection-and-gossip"]
+tags: [failure-detection, statistics, heartbeats]
+type: lesson
+furtherReading:
+  - title: "Akka documentation: the phi accrual failure detector"
+    url: https://doc.akka.io/libraries/akka-core/current/typed/failure-detector.html
+---
+
+## Intuition
+
+A **fixed timeout** is too slow on a steady network and too jumpy on a noisy one. Judge silence by **how unusual** it is for this link.
+
+## A level of suspicion
+
+Keep recent **gaps** between heartbeats. From their mean and spread, estimate the chance a gap this long happens to a **live** node. **Phi** is minus the base 10 logarithm of that chance, so it rises with silence.
+
+<ConceptWalkthrough title="Suspicion grows" nodes={[
+  {"id":"h","label":"Beats","x":17,"y":50},
+  {"id":"s","label":"Stats","x":45,"y":50},
+  {"id":"p","label":"Phi","x":70,"y":50},
+  {"id":"a","label":"Act","x":85,"y":50},
+]} edges={[
+  {"from":"h","to":"s"},
+  {"from":"s","to":"p"},
+  {"from":"p","to":"a"},
+]} frames={[
+  {"title":"Record gaps","note":"Learn the usual rhythm.","active":["h","s"],"values":{"s":"mean 1s"}},
+  {"title":"Silence","note":"The score climbs.","active":["s","p"],"values":{"p":"rising"}},
+  {"title":"Threshold","note":"The caller decides.","active":["p","a"],"values":{"a":"suspect"}},
+]} />
+
+## Try it
+
+Phi 8 is reached after **1.29** seconds on a calm link and **3.34** on a noisy one. A fixed 1.5 second timeout raises **523** false alarms in 5,000 noisy heartbeats.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+from math import erfc, log10, sqrt
+from statistics import mean, pstdev
+
+def phi(silence, gaps):
+    """How surprising is this silence, given the gaps seen so far? Higher means more likely dead."""
+    mu, sigma = mean(gaps), max(pstdev(gaps), 0.05)
+    later = 0.5 * erfc((silence - mu) / (sigma * sqrt(2)))   # chance a normal gap is longer
+    return -log10(max(later, 1e-300))
+
+rng = random.Random(90)
+calm = [rng.gauss(1.0, 0.05) for _ in range(500)]        # heartbeats about once a second
+noisy = [max(0.1, rng.gauss(1.0, 0.4)) for _ in range(500)]
+
+for silence in (1.0, 1.5, 2.5):
+    print("silence %.1fs: phi on a calm network %6.1f, on a noisy one %4.1f" % (silence, phi(silence, calm), phi(silence, noisy)))
+assert phi(1.5, calm) > 8 > phi(1.5, noisy)
+assert phi(1.0, calm) < 1 and phi(2.5, calm) > phi(1.5, calm)
+
+def detect_after(gaps, threshold):
+    silence = 0.0
+    while phi(silence, gaps) < threshold:
+        silence += 0.01
+    return silence
+
+calm_wait, noisy_wait = detect_after(calm, 8), detect_after(noisy, 8)
+print("phi 8 is reached after %.2fs when calm, %.2fs when noisy" % (calm_wait, noisy_wait))
+assert calm_wait < 1.5 < 2.5 < noisy_wait
+
+# a fixed timeout must choose once for both networks
+def false_alarms(gaps, timeout):
+    return sum(1 for g in gaps if g > timeout)
+
+live_noisy = [max(0.1, rng.gauss(1.0, 0.4)) for _ in range(5000)]
+fixed = false_alarms(live_noisy, 1.5)
+adaptive = false_alarms(live_noisy, noisy_wait)
+print("5000 noisy heartbeats: fixed 1.5s timeout raises %d false alarms, phi 8 raises %d" % (fixed, adaptive))
+assert fixed > 100 and adaptive == 0
+`} />
+
+The demo assumes gaps follow a normal curve. Real networks have longer tails, so false alarms can still happen.
+
+## Trade-offs
+
+<TradeOffs caption="Deciding a node is gone" rows={[
+  { option: "Fixed timeout", pros: "Easy to reason about", cons: "One value for every link", chooseWhen: "Stable networks" },
+  { option: "Phi accrual", pros: "Adapts to each link", cons: "Needs history and a threshold", chooseWhen: "Variable latency" },
+  { option: "Ask other nodes to check", pros: "Rules out a local fault", cons: "More messages", chooseWhen: "Large clusters" }
+]} />
+
+## Pitfalls
+
+- Treating suspicion as proof of death.
+- No history right after startup.
+- Learning a long pause as normal.
+- Picking a threshold without measuring.
+- Ignoring the sender's own pauses.
+- Acting on suspicion without fencing.
+
+## What would you choose and why?
+
+A node pauses for ten seconds during memory cleanup, then carries on. What should protect the data?
+
+## Quiz
+
+<Quiz id="sd-m11-phi" tags={["distributed"]} questions={[
+  { type: "mcq", q: "Phi measures?", options: ["How surprising the silence is", "CPU load", "Bandwidth"], answer: 0, explain: "Based on past gaps." },
+  { type: "mcq", q: "On a noisy link phi rises?", options: ["More slowly", "Faster", "Not at all"], answer: 0, explain: "Long gaps are less unusual." },
+  { type: "mcq", q: "A high phi proves death?", options: ["No", "Yes", "Only at night"], answer: 0, explain: "The node may be paused." },
+  { type: "mcq", q: "Who picks the threshold?", options: ["The application", "The network card", "Nobody"], answer: 0, explain: "It trades speed against false alarms." }
+]} />
