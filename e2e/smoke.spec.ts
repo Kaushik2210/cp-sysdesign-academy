@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("673");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("676");
   });
 });
 
@@ -793,7 +793,7 @@ test.describe("track, lesson and sandbox pages", () => {
     const bar = page.getByRole("progressbar", { name: "Sorting and Binary Search progress" });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 345 lessons");
+    await expect(page.getByRole("group", { name: "Competitive Programming progress" })).toContainText("1 / 348 lessons");
   });
 
   test("the lesson table of contents highlights the section being read", async ({ page }) => {
@@ -2423,6 +2423,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/sd/load-balancing/flapping-health-checks/", [
       ["Streaks before switching","Recover"],
+    ], true],
+    ["/cp/computational-geometry/midpoint-circle-algorithm/", [
+      ["Choose the next pixel","Outside"],
+    ], true],
+    ["/cp/string-matching/trigram-indexes/", [
+      ["Filter then verify","Verify"],
+    ], true],
+    ["/cp/math-basics/coupon-collector/", [
+      ["Each new card takes longer","Last card"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

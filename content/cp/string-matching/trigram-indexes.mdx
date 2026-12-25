@@ -1,0 +1,109 @@
+---
+title: "Trigram Indexes"
+track: cp
+module: string-matching
+order: 15
+difficulty: medium
+estMinutes: 20
+prerequisites: ["cp/string-matching/kmp"]
+tags: [strings, indexing, search]
+type: lesson
+furtherReading:
+  - title: "PostgreSQL documentation: pg_trgm"
+    url: https://www.postgresql.org/docs/current/pgtrgm.html
+---
+
+## Intuition
+
+Finding a **substring** in a million documents by reading each is slow. A word index does not help with parts of words.
+
+## Index every three letters
+
+List every **3 character** piece of each document. For a query, **intersect** the lists of its pieces, then **check** the survivors, because having all pieces does not mean having the string.
+
+<ConceptWalkthrough title="Filter then verify" nodes={[
+  {"id":"q","label":"Query","x":17,"y":50},
+  {"id":"g","label":"Grams","x":45,"y":50},
+  {"id":"c","label":"Cands","x":70,"y":50},
+  {"id":"v","label":"Check","x":90,"y":50},
+]} edges={[
+  {"from":"q","to":"g"},
+  {"from":"g","to":"c"},
+  {"from":"c","to":"v"},
+]} frames={[
+  {"title":"Split","note":"Take all three letter pieces.","active":["q","g"],"values":{"q":"abcd","g":"abc bcd"}},
+  {"title":"Intersect","note":"Documents having every piece.","active":["g","c"],"values":{"c":"few"}},
+  {"title":"Verify","note":"Remove false candidates.","active":["c","v"],"values":{"v":"match?"}},
+]} />
+
+## Check it
+
+A long pattern reads **165** of 5000 documents instead of all of them. A **2** letter pattern gets no help, and **abcxbcd** is a candidate for abcd but not a match.
+
+<CodeRunner language="python" timeoutMs={60000} code={`import random
+
+def trigrams(text):
+    return {text[i:i + 3] for i in range(len(text) - 2)}
+
+def build_index(docs):
+    index = {}
+    for doc_id, text in enumerate(docs):
+        for gram in trigrams(text):
+            index.setdefault(gram, set()).add(doc_id)
+    return index
+
+def search(docs, index, pattern):
+    """Returns matching ids and how many documents had to be read."""
+    grams = trigrams(pattern)
+    if not grams:                                        # shorter than 3: no help
+        candidates = set(range(len(docs)))
+    else:
+        candidates = set.intersection(*(index.get(g, set()) for g in grams))
+    return sorted(i for i in candidates if pattern in docs[i]), len(candidates)
+
+rng = random.Random(85)
+words = ["cache", "queue", "shard", "replica", "leader", "lease", "token", "bucket", "index", "commit",
+         "quorum", "stream", "offset", "segment", "compaction", "heartbeat", "retry", "timeout"]
+docs = [" ".join(rng.choice(words) for _ in range(6)) for _ in range(5000)]
+index = build_index(docs)
+
+for pattern in ("compaction qu", "ease tok", "zebra", "ry"):
+    found, read = search(docs, index, pattern)
+    brute = [i for i, text in enumerate(docs) if pattern in text]
+    assert found == brute
+    print("%-14r matches %4d, documents read %4d of %d" % (pattern, len(found), read, len(docs)))
+
+assert search(docs, index, "zebra")[1] == 0 and search(docs, index, "ry")[1] == 5000
+found, read = search(docs, index, "compaction qu")
+assert read < len(docs) / 3
+
+# having every trigram does not mean having the string
+small = ["abcxbcd"]
+hits, read = search(small, build_index(small), "abcd")
+print("'abcx bcd' has both trigrams of 'abcd': read", read, "matched", len(hits))
+assert (read, hits) == (1, [])
+`} />
+
+## Pitfalls
+
+- Queries shorter than three characters.
+- Skipping the verification step.
+- Very common pieces that filter nothing.
+- Ignoring the size of the index.
+- Not updating it when documents change.
+- Treating case and accents inconsistently.
+
+## Practice
+
+1. Intersect the rarest list first.
+2. Rank documents by the share of common trigrams.
+3. Compare with a suffix array.
+
+## Quiz
+
+<Quiz id="cp-m14-trigram" tags={["strings"]} questions={[
+  {type: "mcq", q: "A trigram is?", options: ["Three consecutive characters", "Three words", "Three files"], answer: 0, explain: "A sliding window of length three."},
+  {type: "mcq", q: "Why verify candidates?", options: ["Pieces may be in the wrong order", "To sort them", "To save memory"], answer: 0, explain: "All pieces present is not enough."},
+  {type: "mcq", q: "A two letter query?", options: ["Cannot use the index", "Is fastest", "Finds nothing"], answer: 0, explain: "It has no trigram."},
+  {type: "mcq", q: "Which list to start with?", options: ["The shortest", "The longest", "Any, it never matters"], answer: 0, explain: "It bounds the intersection."}
+]} />
