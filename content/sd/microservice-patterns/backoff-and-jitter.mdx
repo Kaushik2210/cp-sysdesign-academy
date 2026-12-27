@@ -1,0 +1,109 @@
+---
+title: "Backoff and Jitter"
+track: sd
+module: microservice-patterns
+order: 13
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/microservice-patterns/retry-amplification-and-circuit-breakers"]
+tags: [retries, reliability, load]
+type: lesson
+furtherReading:
+  - title: "AWS Architecture Blog: exponential backoff and jitter"
+    url: https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/
+---
+
+## Intuition
+
+Two hundred clients are rejected at once. If each waits **the same time**, they all **come back together** and are rejected together again.
+
+## Wait longer, and differently
+
+**Exponential backoff** doubles the wait after each failure, up to a cap. **Jitter** picks a **random** time inside that window, which **spreads** the retries out.
+
+<ConceptWalkthrough title="Spread the retries" nodes={[
+  {"id":"c","label":"Clients","x":17,"y":50},
+  {"id":"w","label":"Wait","x":50,"y":50},
+  {"id":"s","label":"Server","x":83,"y":50},
+]} edges={[
+  {"from":"c","to":"w"},
+  {"from":"w","to":"s"},
+]} frames={[
+  {"title":"Rejected","note":"Too many at once.","active":["c","s"],"values":{"s":"full"}},
+  {"title":"Back off","note":"Same delay, same wave.","active":["c","w"],"values":{"w":"2 4 8"}},
+  {"title":"Add jitter","note":"Arrivals spread out.","active":["w","s"],"values":{"w":"random"}},
+]} />
+
+## Try it
+
+Backoff alone finishes at tick **959**. With jitter it finishes at **41**, using **780** calls instead of 2,100.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def run(strategy, clients=200, capacity=10, seed=92):
+    """The server accepts 'capacity' requests per tick and rejects the rest, who retry."""
+    rng = random.Random(seed)
+    due = {0: list(range(clients))}
+    attempts = {c: 0 for c in range(clients)}
+    calls, tick, served, peak_after_start = 0, 0, 0, 0
+    while served < clients:
+        waiting = due.pop(tick, [])
+        calls += len(waiting)
+        if tick:
+            peak_after_start = max(peak_after_start, len(waiting))
+        rng.shuffle(waiting)
+        served += min(capacity, len(waiting))
+        for c in waiting[capacity:]:
+            attempts[c] += 1
+            window = min(64, 2 ** attempts[c])
+            if strategy == "immediate":
+                delay = 1
+            elif strategy == "backoff":
+                delay = window
+            else:                                        # full jitter
+                delay = rng.randint(1, window)
+            due.setdefault(tick + delay, []).append(c)
+        tick += 1
+    return calls, tick, peak_after_start
+
+results = {}
+for name in ("immediate", "backoff", "backoff + jitter"):
+    results[name] = run(name)
+    print("%-17s calls %5d, finished at tick %4d, largest later wave %3d" % ((name,) + results[name]))
+
+immediate, backoff, jitter = (results[k] for k in ("immediate", "backoff", "backoff + jitter"))
+assert immediate[0] > 1.5 * jitter[0] and backoff[1] > 3 * jitter[1] and jitter[2] < backoff[2]
+print("without jitter, rejected clients come back together and capacity sits idle between waves")
+`} />
+
+This model is one server with a fixed capacity and no new arrivals. Real traffic keeps coming.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a retry delay" rows={[
+  { option: "Retry at once", pros: "Fastest if the fault is tiny", cons: "Hammers a sick server", chooseWhen: "Rarely" },
+  { option: "Exponential backoff", pros: "Eases pressure", cons: "Waves stay together", chooseWhen: "Few clients" },
+  { option: "Backoff with jitter", pros: "Spreads load", cons: "Less predictable delay", chooseWhen: "Many clients" }
+]} />
+
+## Pitfalls
+
+- No limit on the number of attempts.
+- No cap, so waits grow absurdly long.
+- Retrying requests that are not safe to repeat.
+- Every layer retrying, multiplying the calls.
+- Retrying errors that will never succeed.
+- Ignoring a retry time the server suggested.
+
+## What would you choose and why?
+
+Thousands of devices reconnect after an outage. What delay would you give them?
+
+## Quiz
+
+<Quiz id="sd-m13-jitter" tags={["reliability"]} questions={[
+  { type: "mcq", q: "Jitter adds?", options: ["Randomness to the delay", "More retries", "Encryption"], answer: 0, explain: "So clients spread out." },
+  { type: "mcq", q: "Why does backoff alone fail here?", options: ["Clients stay synchronised", "It is too fast", "It drops data"], answer: 0, explain: "They wait the same time." },
+  { type: "mcq", q: "A cap is for?", options: ["Bounding the wait", "Adding clients", "Skipping errors"], answer: 0, explain: "Doubling grows quickly." },
+  { type: "mcq", q: "Retry a payment blindly?", options: ["Only with an idempotency key", "Always", "Never at all"], answer: 0, explain: "It could charge twice." }
+]} />

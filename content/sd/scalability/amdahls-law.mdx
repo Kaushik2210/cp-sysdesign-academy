@@ -1,0 +1,102 @@
+---
+title: "Amdahl's Law"
+track: sd
+module: scalability
+order: 22
+difficulty: easy
+estMinutes: 15
+prerequisites: ["sd/scalability/scaling-stateless-autoscaling"]
+tags: [scalability, performance, parallelism]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Amdahl's law"
+    url: https://en.wikipedia.org/wiki/Amdahl%27s_law
+---
+
+## Intuition
+
+Nine cooks cannot bake a cake nine times faster if it still spends the same time **in one oven**. The part that cannot be split **sets the limit**.
+
+## The formula
+
+If a fraction **s** of the work is serial, then with N workers the speedup is **1 / (s + (1 - s) / N)**. As N grows it approaches **1 / s** and never passes it.
+
+<ConceptWalkthrough title="The serial limit" nodes={[
+  {"id":"s","label":"Serial","x":17,"y":30},
+  {"id":"p","label":"Parallel","x":17,"y":75},
+  {"id":"t","label":"Time","x":70,"y":50},
+]} edges={[
+  {"from":"s","to":"t"},
+  {"from":"p","to":"t"},
+]} frames={[
+  {"title":"One worker","note":"Ten percent cannot split.","active":["s","p","t"],"values":{"t":"100"}},
+  {"title":"Ten workers","note":"Only the rest shrinks.","active":["p","t"],"values":{"t":"19"}},
+  {"title":"Endless workers","note":"The serial part remains.","active":["s","t"],"values":{"t":"10"}},
+]} />
+
+## Try it
+
+With **10%** serial work, 10 workers give **5.26** times, 100 give **9.17**, and nothing reaches **10**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`from heapq import heappush, heapreplace
+
+def speedup(serial, workers):
+    """Amdahl: the serial part is not helped by more workers."""
+    return 1 / (serial + (1 - serial) / workers)
+
+def simulate(serial_units, parallel_tasks, workers):
+    done = [0] * workers                                 # when each worker is next free
+    for _ in range(parallel_tasks):
+        heapreplace(done, done[0] + 1)
+    return serial_units + max(done)
+
+base = simulate(100, 900, 1)
+for workers in (1, 2, 10, 100, 900):
+    measured = base / simulate(100, 900, workers)
+    print("%4d workers: simulated %5.2f, formula %5.2f" % (workers, measured, speedup(0.1, workers)))
+    assert abs(measured - speedup(0.1, workers)) < 1e-9
+
+assert speedup(0.1, 10 ** 9) < 10
+print("with 10 percent serial, no number of workers reaches 10 times")
+
+for serial in (0.01, 0.05, 0.1):
+    need = next(n for n in range(1, 10 ** 6) if speedup(serial, n) >= 0.5 / serial)
+    print("serial %4.0f%%: half of the best possible needs %3d workers" % (100 * serial, need))
+
+# halving the serial part does as much here as doubling the machines
+print("10 workers, 10%% serial: %.2f; 10 workers, 5%% serial: %.2f; 20 workers, 10%% serial: %.2f"
+      % (speedup(0.1, 10), speedup(0.05, 10), speedup(0.1, 20)))
+assert abs(speedup(0.05, 10) - speedup(0.1, 20)) < 1e-9
+`} />
+
+The law assumes a fixed amount of work. It ignores coordination costs, which make real results worse.
+
+## Trade-offs
+
+<TradeOffs caption="Getting faster" rows={[
+  { option: "Add workers", pros: "Simple to try", cons: "Returns fade quickly", chooseWhen: "Serial share is small" },
+  { option: "Shrink the serial part", pros: "Raises the limit itself", cons: "Needs redesign", chooseWhen: "Speedup has flattened" },
+  { option: "Grow the work with the machines", pros: "Keeps machines busy", cons: "Does not finish one job sooner", chooseWhen: "Throughput matters" }
+]} />
+
+## Pitfalls
+
+- Guessing the serial share instead of measuring it.
+- Forgetting locks and a single database.
+- Buying machines after the curve is flat.
+- Treating queueing delay as parallel work.
+- Ignoring the cost of splitting and merging.
+- Confusing throughput with the time for one request.
+
+## What would you choose and why?
+
+A request spends 40% of its time in one database write. What is the most that more web servers can do?
+
+## Quiz
+
+<Quiz id="sd-m10-amdahl" tags={["scalability"]} questions={[
+  { type: "mcq", q: "With serial share s, the limit is?", options: ["1 / s", "N", "s"], answer: 0, explain: "The serial part never shrinks." },
+  { type: "mcq", q: "10% serial, unlimited workers?", options: ["At most 10 times", "100 times", "No limit"], answer: 0, explain: "1 divided by 0.1." },
+  { type: "mcq", q: "After speedup flattens?", options: ["Shrink the serial part", "Add more workers", "Do nothing ever"], answer: 0, explain: "That raises the ceiling." },
+  { type: "mcq", q: "Real systems usually do?", options: ["Worse than the formula", "Better always", "Exactly it"], answer: 0, explain: "Coordination costs extra." }
+]} />
