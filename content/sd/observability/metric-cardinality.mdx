@@ -1,0 +1,101 @@
+---
+title: "Metric Cardinality"
+track: sd
+module: observability
+order: 17
+difficulty: easy
+estMinutes: 15
+prerequisites: ["sd/observability/logs-metrics-and-traces"]
+tags: [observability, metrics, cost]
+type: lesson
+furtherReading:
+  - title: "Prometheus: metric and label naming"
+    url: https://prometheus.io/docs/practices/naming/
+---
+
+## Intuition
+
+One counter per **colour** of car is easy. One counter per **number plate** is a counter for every car you ever saw.
+
+## Series multiply
+
+Each distinct combination of **label values** is its own **time series**, held in memory. Labels with few values, such as method or status, are fine. **User ids**, request ids and raw paths are **unbounded**.
+
+<ConceptWalkthrough title="Labels multiply" nodes={[
+  {"id":"m","label":"Method","x":17,"y":30},
+  {"id":"s","label":"Status","x":17,"y":75},
+  {"id":"u","label":"User","x":50,"y":50},
+  {"id":"t","label":"Series","x":83,"y":50},
+]} edges={[
+  {"from":"m","to":"t"},
+  {"from":"s","to":"t"},
+  {"from":"u","to":"t"},
+]} frames={[
+  {"title":"Few values","note":"A small product.","active":["m","s","t"],"values":{"t":"60"}},
+  {"title":"Add user id","note":"Unbounded values.","active":["u","t"],"values":{"t":"184k"}},
+  {"title":"Pay in memory","note":"Each one is stored.","active":["t"],"values":{"t":"554 MB"}},
+]} />
+
+## Try it
+
+The same 200,000 requests make **60** series with method, route and status, **110,638** with raw paths and **184,616** with user ids.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+rng = random.Random(96)
+METHODS = ["GET", "POST", "PUT", "DELETE"]
+ROUTES = ["/users/%d", "/orders/%d", "/search", "/health", "/cart/%d"]
+STATUS = [200] * 90 + [404] * 6 + [500] * 4
+requests = [(rng.choice(METHODS), rng.choice(ROUTES), rng.choice(STATUS), rng.randrange(50000))
+            for _ in range(200000)]
+
+def series(label):
+    return len({label(r) for r in requests})             # one time series per distinct label set
+
+def template(route):
+    return route.replace("%d", "{id}")
+
+safe = series(lambda r: (r[0], template(r[1]), r[2]))
+raw_path = series(lambda r: (r[0], r[1] % r[3] if "%d" in r[1] else r[1], r[2]))
+with_user = series(lambda r: (r[0], template(r[1]), r[2], r[3]))
+
+BYTES = 3000                                             # assumed memory per active series
+for name, count in (("method, route, status", safe), ("full path with ids", raw_path), ("plus user id", with_user)):
+    print("%-22s %7d series, about %8.1f MB" % (name, count, count * BYTES / 1e6))
+
+assert safe == 4 * 5 * 3 == 60
+assert raw_path > 100000 and with_user > 150000
+print("same requests, the label choice changed the cost by over %d times" % (with_user // safe))
+`} />
+
+The **3,000 bytes** per series is an assumption for scale. Real memory depends on the system.
+
+## Trade-offs
+
+<TradeOffs caption="Where to put detail" rows={[
+  { option: "Metric label", pros: "Fast to graph and alert", cons: "Cost multiplies", chooseWhen: "Few fixed values" },
+  { option: "Log field", pros: "Any value", cons: "Slower to aggregate", chooseWhen: "Per request detail" },
+  { option: "Trace attribute", pros: "Shows one request fully", cons: "Usually sampled", chooseWhen: "Debugging slow paths" }
+]} />
+
+## Pitfalls
+
+- Using the raw URL path as a label.
+- Putting error messages in labels.
+- Ignoring labels added by a library.
+- Forgetting that pod names change on each deploy.
+- No limit or alert on series count.
+- Deleting a label that dashboards depend on.
+
+## What would you choose and why?
+
+You want to know which customer is causing errors. Where would you record the customer id?
+
+## Quiz
+
+<Quiz id="sd-m16-cardinality" tags={["observability"]} questions={[
+  { type: "mcq", q: "Series count comes from?", options: ["Distinct label combinations", "Request count only", "Dashboard count"], answer: 0, explain: "Each combination is stored." },
+  { type: "mcq", q: "A safe label?", options: ["HTTP method", "User id", "Request id"], answer: 0, explain: "It has few values." },
+  { type: "mcq", q: "For paths with ids?", options: ["Use the route template", "Use the full path", "Hash each one"], answer: 0, explain: "The template stays bounded." },
+  { type: "mcq", q: "Per user detail belongs in?", options: ["Logs or traces", "Metric labels", "Alert names"], answer: 0, explain: "They handle unbounded values." }
+]} />

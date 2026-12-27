@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("706");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("709");
   });
 });
 
@@ -2522,6 +2522,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/math-basics/newtons-method/", [
       ["Follow the tangent","Jump"],
+    ], true],
+    ["/sd/caching/cache-warming/", [
+      ["Fill before serving","Open warm"],
+    ], true],
+    ["/sd/security/mutual-tls/", [
+      ["Prove who you are","Prove"],
+    ], true],
+    ["/sd/observability/metric-cardinality/", [
+      ["Labels multiply","Pay in memory"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],
