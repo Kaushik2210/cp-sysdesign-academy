@@ -1,0 +1,111 @@
+---
+title: "The N+1 Query Problem"
+track: sd
+module: databases-1
+order: 16
+difficulty: easy
+estMinutes: 15
+prerequisites: ["sd/databases-1/indexes-and-query-plans"]
+tags: [databases, performance, orm]
+type: lesson
+furtherReading:
+  - title: "SQLAlchemy: relationship loading techniques"
+    url: https://docs.sqlalchemy.org/en/20/orm/queryguide/relationships.html
+---
+
+## Intuition
+
+You go to the shop once for a **list** of ingredients, then make **one more trip for each item**. The trips cost more than the shopping.
+
+## One query, then one per row
+
+Code loads **N** rows with one query, then asks for a **related record** inside a loop. That is **N + 1** round trips. It often hides inside an object mapper, where reading a field runs a query.
+
+<ConceptWalkthrough title="Count the trips" nodes={[
+  {"id":"a","label":"App","x":17,"y":50},
+  {"id":"d","label":"DB","x":70,"y":50},
+]} edges={[
+  {"from":"a","to":"d"},
+]} frames={[
+  {"title":"Load posts","note":"One query.","active":["a","d"],"values":{"a":"1 query"}},
+  {"title":"Loop authors","note":"One query per post.","active":["a","d"],"values":{"a":"500 more"}},
+  {"title":"Ask together","note":"One join or batch.","active":["d"],"values":{"d":"1 or 2"}},
+]} />
+
+## Try it
+
+For 500 posts the loop sends **501** queries, a join sends **1** and a batch sends **2**, with identical results.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import sqlite3
+
+db = sqlite3.connect(":memory:")
+db.execute("CREATE TABLE author (id INTEGER PRIMARY KEY, name TEXT)")
+db.execute("CREATE TABLE post (id INTEGER PRIMARY KEY, author_id INTEGER, title TEXT)")
+db.executemany("INSERT INTO author VALUES (?, ?)", [(i, "author %d" % i) for i in range(1, 101)])
+db.executemany("INSERT INTO post VALUES (?, ?, ?)", [(i, i % 100 + 1, "post %d" % i) for i in range(1, 501)])
+
+queries = []
+db.set_trace_callback(queries.append)
+
+def one_at_a_time():
+    out = []
+    for post_id, author_id, title in db.execute("SELECT id, author_id, title FROM post ORDER BY id").fetchall():
+        name = db.execute("SELECT name FROM author WHERE id = ?", (author_id,)).fetchone()[0]
+        out.append((title, name))
+    return out
+
+def joined():
+    return db.execute("SELECT post.title, author.name FROM post "
+                      "JOIN author ON author.id = post.author_id ORDER BY post.id").fetchall()
+
+def batched():
+    posts = db.execute("SELECT author_id, title FROM post ORDER BY id").fetchall()
+    ids = sorted({a for a, _ in posts})
+    marks = ",".join("?" * len(ids))
+    names = dict(db.execute("SELECT id, name FROM author WHERE id IN (%s)" % marks, ids))
+    return [(title, names[a]) for a, title in posts]
+
+results = []
+for label, load in (("one at a time", one_at_a_time), ("join", joined), ("batch", batched)):
+    queries.clear()
+    results.append(load())
+    count = len(queries)
+    print("%-14s %3d queries, %d rows, about %5.1f ms at 1 ms per round trip"
+          % (label, count, len(results[-1]), count * 1.0))
+    assert count == {"one at a time": 501, "join": 1, "batch": 2}[label]
+
+assert results[0] == results[1] == results[2]
+print("all three return the same data")
+`} />
+
+The database here is in memory, so the milliseconds assume a **1 ms** network round trip rather than measuring one.
+
+## Trade-offs
+
+<TradeOffs caption="Loading related data" rows={[
+  { option: "Query in the loop", pros: "Easy to write", cons: "Round trips grow with rows", chooseWhen: "A handful of rows" },
+  { option: "Join", pros: "One round trip", cons: "Repeats parent columns", chooseWhen: "One related row each" },
+  { option: "Batch by ids", pros: "Two queries, no repetition", cons: "Join is done in code", chooseWhen: "Many related rows" }
+]} />
+
+## Pitfalls
+
+- Testing only with three rows.
+- Lazy loading triggered while rendering a page.
+- Joining two large child lists and multiplying rows.
+- Huge lists of ids in one statement.
+- No query logging in development.
+- Caching each call to hide the problem.
+
+## What would you choose and why?
+
+A page shows 50 orders, each with its items. Which approach avoids both extra trips and repeated data?
+
+## Quiz
+
+<Quiz id="sd-m4-nplusone" tags={["databases"]} questions={[
+  { type: "mcq", q: "Why N+1?", options: ["One list query plus one per row", "N joins", "N tables"], answer: 0, explain: "Each row triggers another call." },
+  { type: "mcq", q: "Main cost?", options: ["Round trips", "Disk space", "Encryption"], answer: 0, explain: "Each query crosses the network." },
+  { type: "mcq", q: "A fix for many children?", options: ["Fetch them with one query by ids", "A bigger loop", "More connections"], answer: 0, explain: "Two queries instead of N+1." },
+  { type: "mcq", q: "How to notice it?", options: ["Count queries per request", "Read the schema", "Restart"], answer: 0, explain: "The count grows with rows." }
+]} />

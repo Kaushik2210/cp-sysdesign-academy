@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("700");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("703");
   });
 });
 
@@ -2504,6 +2504,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/game-theory-and-counting/penneys-game/", [
       ["Strike first","Race"],
+    ], true],
+    ["/sd/databases-1/n-plus-one-queries/", [
+      ["Count the trips","Ask together"],
+    ], true],
+    ["/sd/distributed-theory/session-guarantees/", [
+      ["Carry a token","Go elsewhere"],
+    ], true],
+    ["/sd/distributed-theory/measuring-clock-offset/", [
+      ["One exchange","Work it out"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

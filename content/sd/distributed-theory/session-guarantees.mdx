@@ -1,0 +1,106 @@
+---
+title: "Session Guarantees"
+track: sd
+module: distributed-theory
+order: 17
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/distributed-theory/consistency-models"]
+tags: [consistency, replication, sessions]
+type: lesson
+furtherReading:
+  - title: "Jepsen: read your writes"
+    url: https://jepsen.io/consistency/models/read-your-writes
+---
+
+## Intuition
+
+You post a comment, refresh, and it has **gone**. Refresh again and it is **back**. The replicas are fine; you just **read from different ones**.
+
+## Promises to one user
+
+**Read your writes**: you see your own changes. **Monotonic reads**: what you saw never **disappears**. A client keeps the **newest version** it wrote or saw as a **token**, and only accepts a replica at least that fresh.
+
+<ConceptWalkthrough title="Carry a token" nodes={[
+  {"id":"c","label":"Client","x":17,"y":50},
+  {"id":"r","label":"Replica","x":50,"y":50},
+  {"id":"l","label":"Leader","x":83,"y":50},
+]} edges={[
+  {"from":"c","to":"r"},
+  {"from":"r","to":"l"},
+]} frames={[
+  {"title":"Write","note":"Token is the version.","active":["c","l"],"values":{"c":"v7","l":"v7"}},
+  {"title":"Stale replica","note":"It has only v5.","active":["c","r"],"values":{"r":"v5"}},
+  {"title":"Go elsewhere","note":"Use a fresh copy.","active":["r","l"],"values":{"l":"v7"}},
+]} />
+
+## Try it
+
+Reading any replica misses your own write **3447** times and goes backwards **1261** times. With a token both are **0**, at the price of **19.1%** of reads going to the leader.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def run(use_token, steps=20000, seed=94):
+    rng = random.Random(seed)
+    leader, replicas = 0, [0, 0, 0]                     # a value is just its version number
+    wrote, seen = 0, 0                                  # what this user wrote and has seen
+    stale_own, went_back, leader_reads, reads = 0, 0, 0, 0
+    for _ in range(steps):
+        for i in range(3):                              # replicas catch up at their own pace
+            if rng.random() < 0.3:
+                replicas[i] = leader
+        if rng.random() < 0.1:
+            leader += 1
+            wrote = leader
+            continue
+        value = rng.choice(replicas)
+        if use_token and value < max(wrote, seen):
+            value = leader                              # this replica is too old for us
+            leader_reads += 1
+        reads += 1
+        stale_own += value < wrote
+        went_back += value < seen
+        seen = max(seen, value)
+    return stale_own, went_back, leader_reads, reads
+
+for name, token in (("any replica", False), ("with a token", True)):
+    stale_own, went_back, fallback, reads = run(token)
+    print("%-13s own write missing %4d, time went backwards %4d, leader reads %4.1f%%"
+          % (name, stale_own, went_back, 100 * fallback / reads))
+
+plain, guarded = run(False), run(True)
+assert plain[0] > 0 and plain[1] > 0
+assert guarded[0] == 0 and guarded[1] == 0 and 0 < guarded[2] < guarded[3] / 2
+`} />
+
+The lag here is random and the leader never fails. A failover needs more care.
+
+## Trade-offs
+
+<TradeOffs caption="Keeping one user consistent" rows={[
+  { option: "Read any replica", pros: "Spreads load", cons: "Visible oddities", chooseWhen: "Staleness is harmless" },
+  { option: "Stick to one replica", pros: "Simple", cons: "Breaks when it fails", chooseWhen: "Monotonic reads suffice" },
+  { option: "Version token", pros: "Both promises", cons: "Client carries state", chooseWhen: "Users edit and reload" }
+]} />
+
+## Pitfalls
+
+- Keeping the token in one server's memory.
+- Losing it when the user switches devices.
+- Sending every read to the leader after a write forever.
+- Comparing wall clock times instead of versions.
+- Promising this across users, which it does not.
+- Forgetting caches between client and replica.
+
+## What would you choose and why?
+
+A profile page must show an edit immediately on the same phone. What would you carry, and where?
+
+## Quiz
+
+<Quiz id="sd-m11-session" tags={["consistency"]} questions={[
+  { type: "mcq", q: "Read your writes means?", options: ["You see your own changes", "Everyone sees them at once", "No replicas"], answer: 0, explain: "It is a promise to one client." },
+  { type: "mcq", q: "Monotonic reads forbids?", options: ["Going back to older data", "Writing twice", "Reading twice"], answer: 0, explain: "Seen data stays visible." },
+  { type: "mcq", q: "The token holds?", options: ["A version", "A password", "A price"], answer: 0, explain: "Replicas are compared with it." },
+  { type: "mcq", q: "If no replica is fresh enough?", options: ["Read the leader or wait", "Return anything", "Delete the token"], answer: 0, explain: "That keeps the promise." }
+]} />

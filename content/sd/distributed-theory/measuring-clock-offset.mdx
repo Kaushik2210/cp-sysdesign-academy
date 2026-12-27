@@ -1,0 +1,100 @@
+---
+title: "Measuring Clock Offset like NTP"
+track: sd
+module: distributed-theory
+order: 18
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/distributed-theory/clocks-and-ordering"]
+tags: [time, clocks, networking]
+type: lesson
+furtherReading:
+  - title: "RFC 5905: Network Time Protocol version 4"
+    url: https://www.rfc-editor.org/rfc/rfc5905
+---
+
+## Intuition
+
+You ask a friend the time by post. Their answer is **old** when it arrives. If the letter took **as long each way**, you can correct for it exactly.
+
+## Four timestamps
+
+Note **t0** when you send, **t1** when the server receives, **t2** when it replies and **t3** when you receive. The **offset** is ((t1 - t0) + (t2 - t3)) / 2 and the **delay** is (t3 - t0) - (t2 - t1). The error is **half the difference** between the two directions.
+
+<ConceptWalkthrough title="One exchange" nodes={[
+  {"id":"c","label":"Client","x":17,"y":50},
+  {"id":"n","label":"Network","x":50,"y":50},
+  {"id":"s","label":"Server","x":83,"y":50},
+]} edges={[
+  {"from":"c","to":"n"},
+  {"from":"n","to":"s"},
+]} frames={[
+  {"title":"Send","note":"Record t0.","active":["c","n"],"values":{"c":"t0"}},
+  {"title":"Reply","note":"Server adds t1 and t2.","active":["n","s"],"values":{"s":"t1 t2"}},
+  {"title":"Work it out","note":"Record t3, then halve.","active":["c"],"values":{"c":"offset"}},
+]} />
+
+## Try it
+
+Equal paths give the true **250 ms**. A 60 and 20 ms split is wrong by **20 ms**. Keeping the **lowest-delay** sample of 8 cuts the average error from **12.5** to **4.6 ms**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+TRUE_OFFSET = 250.0                                     # server clock is this far ahead, in ms
+
+def exchange(out, back, work=2.0):
+    t0 = 1000.0                                         # client sends, client clock
+    t1 = t0 + out + TRUE_OFFSET                         # server receives, server clock
+    t2 = t1 + work                                      # server replies, server clock
+    t3 = t0 + out + work + back                         # client receives, client clock
+    offset = ((t1 - t0) + (t2 - t3)) / 2
+    delay = (t3 - t0) - (t2 - t1)
+    return offset, delay
+
+for out, back in ((20, 20), (60, 20), (20, 60)):
+    offset, delay = exchange(out, back)
+    print("out %2d ms, back %2d ms: estimate %.1f, delay %.0f, error %+.1f"
+          % (out, back, offset, delay, offset - TRUE_OFFSET))
+    assert abs((offset - TRUE_OFFSET) - (out - back) / 2) < 1e-9
+    assert abs(offset - TRUE_OFFSET) <= delay / 2
+
+rng = random.Random(94)
+samples = [exchange(20 + rng.expovariate(1 / 30), 20 + rng.expovariate(1 / 30)) for _ in range(1000)]
+groups = [samples[i:i + 8] for i in range(0, 1000, 8)]
+first = sum(abs(g[0][0] - TRUE_OFFSET) for g in groups) / len(groups)
+best = sum(abs(min(g, key=lambda s: s[1])[0] - TRUE_OFFSET) for g in groups) / len(groups)
+print("average error: first sample %.1f ms, lowest delay of 8 samples %.1f ms" % (first, best))
+assert best < first / 2
+`} />
+
+This models one server and random delays. Real NTP also filters several servers and adjusts the clock speed gradually.
+
+## Trade-offs
+
+<TradeOffs caption="Keeping time" rows={[
+  { option: "Trust the local clock", pros: "No traffic", cons: "Drifts", chooseWhen: "Only durations matter, using a monotonic clock" },
+  { option: "NTP", pros: "Cheap and widespread", cons: "Milliseconds of error", chooseWhen: "Logs and most services" },
+  { option: "Hardware time sources", pros: "Microseconds or better", cons: "Special equipment", chooseWhen: "Ordering needs tight bounds" }
+]} />
+
+## Pitfalls
+
+- Assuming the two directions take equal time.
+- Measuring elapsed time with the wall clock.
+- Jumping the clock backwards under running code.
+- Ordering events across machines by timestamp alone.
+- Trusting a single server.
+- Ignoring how large the uncertainty is.
+
+## What would you choose and why?
+
+Two log lines from different machines are 3 ms apart. Can you say which happened first?
+
+## Quiz
+
+<Quiz id="sd-m11-ntp" tags={["time"]} questions={[
+  { type: "mcq", q: "The estimate is exact when?", options: ["Both directions take equal time", "Delay is large", "Always"], answer: 0, explain: "Asymmetry causes the error." },
+  { type: "mcq", q: "Which sample to trust?", options: ["The lowest delay", "The latest", "The largest"], answer: 0, explain: "It leaves least room for asymmetry." },
+  { type: "mcq", q: "Error is at most?", options: ["Half the delay", "Twice the delay", "Zero"], answer: 0, explain: "One direction can take almost all of it." },
+  { type: "mcq", q: "For timing a task use?", options: ["A monotonic clock", "The wall clock", "The server date"], answer: 0, explain: "It never jumps back." }
+]} />
