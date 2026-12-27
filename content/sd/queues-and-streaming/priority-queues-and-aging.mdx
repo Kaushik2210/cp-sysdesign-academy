@@ -1,0 +1,112 @@
+---
+title: "Priority Queues and Aging"
+track: sd
+module: queues-and-streaming
+order: 15
+difficulty: medium
+estMinutes: 15
+prerequisites: ["sd/queues-and-streaming/why-queues"]
+tags: [queues, scheduling, fairness]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: aging in scheduling"
+    url: https://en.wikipedia.org/wiki/Aging_(scheduling)
+---
+
+## Intuition
+
+An emergency room treats the **urgent** first. If urgent cases never stop, someone with a sprain could wait **all night**.
+
+## Starvation and aging
+
+**Strict priority** always takes the highest class, so lower ones can **starve**. **Aging** raises a job's priority the longer it waits, so it eventually gets a turn.
+
+<ConceptWalkthrough title="Waiting raises rank" nodes={[
+  {"id":"u","label":"Urgent","x":17,"y":30},
+  {"id":"b","label":"Batch","x":17,"y":75},
+  {"id":"w","label":"Worker","x":70,"y":50},
+]} edges={[
+  {"from":"u","to":"w"},
+  {"from":"b","to":"w"},
+]} frames={[
+  {"title":"Urgent first","note":"Batch waits.","active":["u","w"],"values":{"u":"100"}},
+  {"title":"Batch ages","note":"Rank climbs.","active":["b"],"values":{"b":"rising"}},
+  {"title":"Its turn","note":"It passes urgent.","active":["b","w"],"values":{"b":"101"}},
+]} />
+
+## Try it
+
+With aging, the 99th percentile batch wait falls from **741** to **245** ticks, while urgent goes from **0** to **45**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+def run(policy, ticks=20000, seed=98, rate=0.08):
+    """One worker, one job per tick. Urgent jobs alone nearly fill it at busy times."""
+    rng = random.Random(seed)
+    queue, waits = [], {"urgent": [], "batch": []}
+    for t in range(ticks):
+        busy = (t // 500) % 4 != 3                       # three busy periods, then a quiet one
+        if rng.random() < (0.95 if busy else 0.4):
+            queue.append(("urgent", t))
+        if rng.random() < rate:
+            queue.append(("batch", t))
+        if not queue:
+            continue
+        def rank(job):
+            kind, born = job
+            base = 100 if kind == "urgent" else 0
+            boost = (t - born) * rate_of_aging if policy == "aging" else 0
+            return base + boost, -born
+        rate_of_aging = 0.5
+        job = max(queue, key=rank)
+        queue.remove(job)
+        waits[job[0]].append(t - job[1])
+    for kind, born in queue:                             # count jobs still waiting at the end
+        waits[kind].append(ticks - born)
+    return waits
+
+def p99(values):
+    return sorted(values)[int(0.99 * len(values))]
+
+stats = {}
+for policy in ("strict", "aging"):
+    w = run(policy)
+    stats[policy] = {k: (p99(v), max(v)) for k, v in w.items()}
+    print("%-7s urgent p99 %4d, max %4d | batch p99 %5d, max %5d"
+          % ((policy,) + stats[policy]["urgent"] + stats[policy]["batch"]))
+
+assert stats["aging"]["batch"][1] < stats["strict"]["batch"][1]
+assert stats["aging"]["urgent"][0] >= stats["strict"]["urgent"][0]
+`} />
+
+Aging moves waiting around; it does not create capacity. If load stays above 100%, every queue grows.
+
+## Trade-offs
+
+<TradeOffs caption="Sharing a worker" rows={[
+  { option: "Strict priority", pros: "Best for urgent work", cons: "Others can starve", chooseWhen: "Urgent work is rare" },
+  { option: "Aging", pros: "Bounds long waits", cons: "Urgent work waits sometimes", chooseWhen: "Everything must finish" },
+  { option: "Reserved workers", pros: "Predictable share", cons: "Idle capacity", chooseWhen: "Classes need isolation" }
+]} />
+
+## Pitfalls
+
+- Every team marking its work urgent.
+- Aging so fast that priority means nothing.
+- No limit on queue length.
+- Not measuring the oldest waiting job.
+- Priority inversion when a low job holds a lock.
+- Retries jumping back to the front.
+
+## What would you choose and why?
+
+Password emails and a monthly report share workers. How would you schedule them?
+
+## Quiz
+
+<Quiz id="sd-m8-aging" tags={["queues"]} questions={[
+  { type: "mcq", q: "Starvation is?", options: ["A job never getting a turn", "An empty queue", "A full disk"], answer: 0, explain: "Higher classes keep arriving." },
+  { type: "mcq", q: "Aging raises?", options: ["Priority with waiting time", "The job size", "The arrival rate"], answer: 0, explain: "Old jobs move up." },
+  { type: "mcq", q: "Aging adds capacity?", options: ["No", "Yes", "Only at night"], answer: 0, explain: "It only reorders work." },
+  { type: "mcq", q: "Useful alert?", options: ["Age of the oldest job", "Number of classes", "Queue name"], answer: 0, explain: "It reveals starvation." }
+]} />

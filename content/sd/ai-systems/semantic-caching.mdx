@@ -1,0 +1,120 @@
+---
+title: "Semantic Caching"
+track: sd
+module: ai-systems
+order: 8
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/ai-systems/retrieval-augmented-generation"]
+tags: [ai, caching, embeddings]
+type: lesson
+furtherReading:
+  - title: "Sentence Transformers: semantic search"
+    url: https://www.sbert.net/examples/applications/semantic-search/README.html
+---
+
+## Intuition
+
+A help desk notices that two people asked **the same thing in different words** and reuses the answer. The danger is two questions that **sound alike** but are not.
+
+## Match by meaning
+
+Turn each question into a **vector**, called an embedding. If a new one is **close enough** to a stored one, return the saved answer without calling the model. The **threshold** decides how close is enough.
+
+<ConceptWalkthrough title="Close enough" nodes={[
+  {"id":"q","label":"Question","x":17,"y":50},
+  {"id":"c","label":"Cache","x":50,"y":30},
+  {"id":"m","label":"Model","x":83,"y":75},
+]} edges={[
+  {"from":"q","to":"c"},
+  {"from":"q","to":"m"},
+  {"from":"m","to":"c"},
+]} frames={[
+  {"title":"Embed","note":"Question to vector.","active":["q"],"values":{"q":"vector"}},
+  {"title":"Hit","note":"Similar one stored.","active":["q","c"],"values":{"c":"reuse"}},
+  {"title":"Miss","note":"Ask, then store.","active":["m","c"],"values":{"m":"call"}},
+]} />
+
+## Try it
+
+A threshold of **0.99** gives 3 correct hits and no wrong ones. At **0.80** there are 4 and **1 wrong**, and at **0.70** there are **3 wrong**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import math
+from collections import Counter
+
+FILLER = {"how", "do", "i", "can", "the", "a", "my", "to", "is", "what", "please", "you", "me"}
+
+def embed(text):
+    """A toy stand-in for an embedding model: counts of the meaningful words."""
+    return Counter(w for w in text.lower().replace("?", "").split() if w not in FILLER)
+
+def cosine(a, b):
+    dot = sum(a[w] * b[w] for w in a)
+    norm = math.sqrt(sum(v * v for v in a.values())) * math.sqrt(sum(v * v for v in b.values()))
+    return dot / norm if norm else 0.0
+
+stored = {
+    "how do i delete my account": "delete-account",
+    "how do i reset my password": "reset-password",
+    "what is the refund policy for annual plans": "refund-annual",
+    "can i export my data as csv": "export-csv",
+}
+asked = [
+    ("please can you delete my account", "delete-account"),
+    ("how to reset password", "reset-password"),
+    ("refund policy for annual plans please", "refund-annual"),
+    ("export data csv", "export-csv"),
+    ("how do i delete my post", "delete-post"),
+    ("how do i not delete my account", "keep-account"),
+    ("what is the refund policy for monthly plans", "refund-monthly"),
+    ("can i import my data as csv", "import-csv"),
+]
+
+def run(threshold):
+    right = wrong = 0
+    for question, meaning in asked:
+        score, answer = max((cosine(embed(question), embed(k)), v) for k, v in stored.items())
+        if score >= threshold:
+            if answer == meaning:
+                right += 1
+            else:
+                wrong += 1
+    return right, wrong
+
+results = {t: run(t) for t in (0.99, 0.8, 0.7)}
+for t, (right, wrong) in results.items():
+    print("threshold %.2f: %d correct hits, %d wrong answers served" % (t, right, wrong))
+assert results[0.99] == (3, 0) and results[0.8] == (4, 1) and results[0.7][1] > results[0.8][1]
+`} />
+
+The embedding here **counts words**, a toy. Real models do better but still confuse close meanings, so measure on your own questions.
+
+## Trade-offs
+
+<TradeOffs caption="Reusing model answers" rows={[
+  { option: "Exact text cache", pros: "Never mismatches", cons: "Few hits", chooseWhen: "Repeated identical requests" },
+  { option: "Semantic cache", pros: "Catches paraphrases", cons: "Can answer the wrong question", chooseWhen: "Low-risk, repetitive questions" },
+  { option: "No cache", pros: "Fresh and specific", cons: "Cost and latency", chooseWhen: "Answers depend on the user" }
+]} />
+
+## Pitfalls
+
+- Sharing answers between users who may see different data.
+- Ignoring words such as not.
+- Never expiring answers that go out of date.
+- Choosing a threshold without test questions.
+- Caching a wrong answer and repeating it.
+- Forgetting to clear it when the model or prompt changes.
+
+## What would you choose and why?
+
+A bot answers billing questions using each customer's account. What may safely be cached?
+
+## Quiz
+
+<Quiz id="sd-ai-semantic-cache" tags={["ai"]} questions={[
+  { type: "mcq", q: "A semantic cache matches by?", options: ["Vector similarity", "Exact bytes only", "Time of day"], answer: 0, explain: "Similar meaning, similar vectors." },
+  { type: "mcq", q: "Lowering the threshold?", options: ["More hits and more mistakes", "Fewer hits", "No change"], answer: 0, explain: "Looser matching admits errors." },
+  { type: "mcq", q: "Private answers should be?", options: ["Keyed per user or not cached", "Shared widely", "Cached forever"], answer: 0, explain: "Otherwise data leaks." },
+  { type: "mcq", q: "After a prompt change?", options: ["Invalidate the cache", "Keep everything", "Raise the threshold only"], answer: 0, explain: "Old answers reflect old behaviour." }
+]} />

@@ -1,0 +1,105 @@
+---
+title: "Blue-Green Deployments"
+track: sd
+module: observability
+order: 18
+difficulty: easy
+estMinutes: 20
+prerequisites: ["sd/observability/safe-deployments-canaries-and-feature-flags"]
+tags: [deployment, reliability, operations]
+type: lesson
+furtherReading:
+  - title: "Martin Fowler: blue-green deployment"
+    url: https://martinfowler.com/bliki/BlueGreenDeployment.html
+---
+
+## Intuition
+
+Set up a **second stage** behind the curtain. When it is ready, **turn the lights** to it. If something is wrong, turn them **back**.
+
+## Two environments
+
+**Blue** serves users while **green** gets the new version and is tested. Then traffic **switches** all at once. **Rolling** deployment instead replaces a few servers at a time.
+
+<ConceptWalkthrough title="Switch and switch back" nodes={[
+  {"id":"u","label":"Users","x":17,"y":50},
+  {"id":"b","label":"Blue","x":70,"y":30},
+  {"id":"g","label":"Green","x":70,"y":75},
+]} edges={[
+  {"from":"u","to":"b"},
+  {"from":"u","to":"g"},
+]} frames={[
+  {"title":"Serve blue","note":"Old version live.","active":["u","b"],"values":{"b":"v1"}},
+  {"title":"Switch","note":"All traffic moves.","active":["u","g"],"values":{"g":"v2"}},
+  {"title":"Switch back","note":"Blue is still there.","active":["u","b"],"values":{"b":"v1"}},
+]} />
+
+## Try it
+
+With a totally broken version noticed after 10 seconds, rolling fails **200** requests and blue-green **1,000**. After 300 seconds both fail **30,000**, but blue-green undoes it **at once** while rolling takes **200 s**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`SERVERS, RPS, SECONDS = 10, 100, 600
+
+def failed(strategy, detect_after, broken=True):
+    """Count failed requests when the new version fails every request it gets."""
+    total, new = 0, 0
+    for t in range(SECONDS):
+        noticed = t >= detect_after
+        if strategy == "blue-green":
+            new = 0 if noticed else SERVERS              # one switch in each direction
+        elif t % 20 == 0:                                # rolling: one server every 20 s
+            new = max(new - 1, 0) if noticed else min(new + 1, SERVERS)
+        if broken:
+            total += RPS * new // SERVERS
+    return total
+
+print("detected after   rolling   blue-green")
+table = {}
+for detect in (10, 60, 300):
+    table[detect] = failed("rolling", detect), failed("blue-green", detect)
+    print("%9d s   %9d   %9d" % ((detect,) + table[detect]))
+
+assert table[10][0] < table[10][1]                       # rolling broke fewer requests early
+assert table[300][0] == table[300][1]                     # fully rolled out: a tie
+assert table[60][1] == RPS * 60
+
+def rollback_seconds(strategy, detect_after):
+    return 0 if strategy == "blue-green" else 20 * min(SERVERS, detect_after // 20 + 1)
+
+for name in ("rolling", "blue-green"):
+    print("%-10s time to undo after 300 s: %3d s, spare servers needed: %d"
+          % (name, rollback_seconds(name, 300), SERVERS if name == "blue-green" else 0))
+assert rollback_seconds("rolling", 300) == 200
+`} />
+
+The model assumes both notice the fault at the same moment and switching is instant. Real detection often takes longer when fewer users are affected.
+
+## Trade-offs
+
+<TradeOffs caption="Releasing a version" rows={[
+  { option: "Rolling", pros: "No spare fleet", cons: "Slow to undo, versions mix", chooseWhen: "Versions are compatible" },
+  { option: "Blue-green", pros: "Instant switch and undo", cons: "Double capacity for a while", chooseWhen: "Fast rollback matters" },
+  { option: "Canary", pros: "Smallest blast radius", cons: "Needs good metrics", chooseWhen: "Faults are subtle" }
+]} />
+
+## Pitfalls
+
+- A database change the old version cannot read.
+- Switching all users to an untested environment.
+- Long-lived connections staying on the old side.
+- Cold caches on the new side.
+- Removing blue too soon.
+- Both environments running the same scheduled jobs.
+
+## What would you choose and why?
+
+The new version writes a new column. What must be true for switching back to be safe?
+
+## Quiz
+
+<Quiz id="sd-m16-bluegreen" tags={["deployment"]} questions={[
+  { type: "mcq", q: "Main benefit?", options: ["Fast switch back", "Half the cost", "No testing"], answer: 0, explain: "The old environment still runs." },
+  { type: "mcq", q: "Main cost?", options: ["Extra capacity", "More code paths", "Slower requests"], answer: 0, explain: "Two environments exist at once." },
+  { type: "mcq", q: "Which limits blast radius most?", options: ["Canary", "Blue-green", "Both equally"], answer: 0, explain: "Only a small share sees it." },
+  { type: "mcq", q: "Database changes must be?", options: ["Compatible with both versions", "Applied after rollback", "Ignored"], answer: 0, explain: "Either version may be live." }
+]} />
