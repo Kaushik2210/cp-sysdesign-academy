@@ -780,7 +780,7 @@ test.describe("reduced motion", () => {
 
   test("animated numbers show their final value immediately", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("region", { name: "Stats" })).toContainText("718");
+    await expect(page.getByRole("region", { name: "Stats" })).toContainText("721");
   });
 });
 
@@ -2558,6 +2558,15 @@ test.describe("concept walkthroughs at phone width", () => {
     ], true],
     ["/cp/math-basics/chaos-game-sierpinski/", [
       ["Jump halfway","Move"],
+    ], true],
+    ["/sd/microservice-patterns/backends-for-frontends/", [
+      ["One tray per screen","Trim"],
+    ], true],
+    ["/sd/queues-and-streaming/inbox-pattern/", [
+      ["Act once","Again"],
+    ], true],
+    ["/sd/microservice-patterns/consumer-driven-contract-testing/", [
+      ["Check before shipping","Verify"],
     ], true],
     ["/cp/greedy/havel-hakimi-degree-sequences/", [
       ["Connect the neediest node to the next neediest", "Finish the leftovers"],

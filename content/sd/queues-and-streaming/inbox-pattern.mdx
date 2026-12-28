@@ -1,0 +1,123 @@
+---
+title: "The Inbox Pattern"
+track: sd
+module: queues-and-streaming
+order: 16
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/queues-and-streaming/delivery-semantics-and-idempotency", "sd/microservice-patterns/transactional-outbox"]
+tags: [queues, idempotency, transactions]
+type: lesson
+furtherReading:
+  - title: "microservices.io: idempotent consumer"
+    url: https://microservices.io/patterns/communication-style/idempotent-consumer.html
+---
+
+## Intuition
+
+A postman may deliver the **same letter twice**. You keep a list of letter numbers you have **already acted on**, and write the number down **as** you act, not before or after.
+
+## Dedupe in the same transaction
+
+Most queues deliver **at least once**. The consumer stores each message id in an **inbox table** in the **same database transaction** as the change. Both happen or neither does.
+
+<ConceptWalkthrough title="Act once" nodes={[
+  {"id":"q","label":"Queue","x":17,"y":50},
+  {"id":"i","label":"Inbox","x":65,"y":25},
+  {"id":"a","label":"Account","x":65,"y":75},
+]} edges={[
+  {"from":"q","to":"i"},
+  {"from":"q","to":"a"},
+]} frames={[
+  {"title":"Deliver","note":"Message 7 arrives.","active":["q"],"values":{"q":"id 7"}},
+  {"title":"Commit both","note":"One transaction.","active":["i","a"],"values":{"i":"7","a":"+1"}},
+  {"title":"Again","note":"Id seen, skip.","active":["q","i"],"values":{"i":"skip"}},
+]} />
+
+## Try it
+
+With crashes and redeliveries over **2,000** messages, no check gives **2,330**, marking first gives **1,900**, applying then marking gives **2,106**, and one transaction gives exactly **2,000**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+
+def run(mode, messages=2000, crash=0.05, redeliver=0.10, seed=3):
+    rng = random.Random(seed)
+    balance, seen, queue = 0, set(), list(range(messages))
+    deliveries = 0
+    while queue:
+        msg = queue.pop(0)
+        deliveries += 1
+        again = rng.random() < redeliver
+        dies = rng.random() < crash
+        if mode == "none":
+            balance += 1
+            if dies:
+                queue.append(msg)
+        elif mode == "mark first":
+            if msg not in seen:
+                seen.add(msg)
+                if dies:
+                    queue.append(msg)
+                else:
+                    balance += 1
+        elif mode == "apply then mark":
+            if msg not in seen:
+                balance += 1
+                if dies:
+                    queue.append(msg)
+                else:
+                    seen.add(msg)
+        elif mode == "one transaction":
+            if msg not in seen:
+                if dies:
+                    queue.append(msg)
+                else:
+                    balance += 1
+                    seen.add(msg)
+        if again and not dies:
+            queue.append(msg)
+    return balance, deliveries
+
+
+for mode in ("none", "mark first", "apply then mark", "one transaction"):
+    balance, deliveries = run(mode)
+    print(mode.ljust(16), "balance", balance, "of 2000, deliveries", deliveries)
+
+assert run("none")[0] > 2000
+assert run("mark first")[0] < 2000
+assert run("apply then mark")[0] > 2000
+assert run("one transaction")[0] == 2000
+`} />
+
+The inbox protects changes **in that database only**. Calling an outside service still needs that service to accept an idempotency key.
+
+## Trade-offs
+
+<TradeOffs caption="Handling duplicates" rows={[
+  { option: "Inbox table", pros: "Exact for local changes", cons: "Extra write and cleanup", chooseWhen: "Repeats would do harm" },
+  { option: "Naturally idempotent update", pros: "No table", cons: "Not every change fits", chooseWhen: "Setting a value" },
+  { option: "No protection", pros: "Simplest", cons: "Wrong totals", chooseWhen: "Duplicates are harmless" }
+]} />
+
+## Pitfalls
+
+- Marking the message in a separate transaction.
+- Acknowledging before the commit.
+- Using an id that changes on redelivery.
+- Deleting old ids while the queue can still resend them.
+- No unique constraint, so two workers both pass the check.
+- Sending an email inside the transaction.
+
+## What would you choose and why?
+
+A consumer sets the shipping status to shipped. Does it need an inbox?
+
+## Quiz
+
+<Quiz id="sd-m8-inbox" tags={["queues"]} questions={[
+  { type: "mcq", q: "The inbox stores?", options: ["Processed message ids", "All passwords", "Queue settings"], answer: 0, explain: "So repeats can be skipped." },
+  { type: "mcq", q: "It must commit?", options: ["With the business change", "An hour later", "Before the change"], answer: 0, explain: "Both or neither." },
+  { type: "mcq", q: "Marking first risks?", options: ["Lost work after a crash", "Double work", "Nothing"], answer: 0, explain: "The redelivery is skipped." },
+  { type: "mcq", q: "Which needs no inbox?", options: ["Set status to shipped", "Add 10 to a balance", "Append a ledger row"], answer: 0, explain: "Repeating it changes nothing." }
+]} />

@@ -1,0 +1,112 @@
+---
+title: "Consumer-Driven Contract Testing"
+track: sd
+module: microservice-patterns
+order: 15
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/microservice-patterns/evolving-apis-and-events"]
+tags: [microservices, testing, api]
+type: lesson
+furtherReading:
+  - title: "Pact documentation: introduction"
+    url: https://docs.pact.io/
+---
+
+## Intuition
+
+A baker supplies three cafes. Instead of guessing, each cafe writes down **what it actually needs**. The baker checks every list **before** changing a recipe.
+
+## The consumer writes the expectation
+
+Each **consumer** records the requests it makes and the **fields it reads**: a contract. The **provider** runs all contracts in its build, so a breaking change fails **before release**.
+
+<ConceptWalkthrough title="Check before shipping" nodes={[
+  {"id":"b","label":"Billing","x":17,"y":25},
+  {"id":"m","label":"Mailer","x":17,"y":75},
+  {"id":"p","label":"Provider","x":70,"y":50},
+]} edges={[
+  {"from":"b","to":"p"},
+  {"from":"m","to":"p"},
+]} frames={[
+  {"title":"Publish","note":"Each states needs.","active":["b","m"],"values":{"b":"plan"}},
+  {"title":"Change","note":"Field removed.","active":["p"],"values":{"p":"new"}},
+  {"title":"Verify","note":"Build fails.","active":["p","b"],"values":{"b":"broken"}},
+]} />
+
+## Try it
+
+A test comparing the **whole response** flags all **5** changes. The contracts flag only the **3** that break a consumer, and name **which one**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`PROVIDER = {"id": int, "name": str, "email": str, "plan": str, "created": str}
+CONSUMERS = {
+    "billing": {"id": int, "plan": str},
+    "mailer": {"name": str, "email": str},
+}
+
+
+def breaks(response):
+    failed = []
+    for consumer, needs in CONSUMERS.items():
+        if any(response.get(field) is not kind for field, kind in needs.items()):
+            failed.append(consumer)
+    return failed
+
+
+def change(drop=None, add=None, retype=None):
+    out = dict(PROVIDER)
+    if drop:
+        del out[drop]
+    if add:
+        out[add] = str
+    if retype:
+        out[retype] = str
+    return out
+
+
+CHANGES = {"add a field": change(add="nickname"), "drop created": change(drop="created"),
+           "drop plan": change(drop="plan"), "drop email": change(drop="email"),
+           "id becomes text": change(retype="id")}
+
+for name, response in CHANGES.items():
+    full = "changed" if response != PROVIDER else "same"
+    print(name.ljust(16), "snapshot test:", full.ljust(8), "contracts broken:", breaks(response))
+
+assert breaks(PROVIDER) == []
+assert breaks(CHANGES["add a field"]) == [] and breaks(CHANGES["drop created"]) == []
+assert breaks(CHANGES["drop plan"]) == ["billing"] and breaks(CHANGES["drop email"]) == ["mailer"]
+assert breaks(CHANGES["id becomes text"]) == ["billing"]
+assert all(r != PROVIDER for r in CHANGES.values())
+`} />
+
+This checks **shape, not meaning**. If plan stays a text field but its values change, these contracts still pass.
+
+## Trade-offs
+
+<TradeOffs caption="Catching breaking changes" rows={[
+  { option: "End-to-end tests", pros: "Real behaviour", cons: "Slow and flaky", chooseWhen: "A few critical journeys" },
+  { option: "Consumer contracts", pros: "Fast, names who breaks", cons: "Every consumer must take part", chooseWhen: "Internal services you know" },
+  { option: "Versioned public API", pros: "Works with unknown users", cons: "Old versions to maintain", chooseWhen: "Outside developers" }
+]} />
+
+## Pitfalls
+
+- Contracts that demand exact values instead of types.
+- Listing fields the consumer never reads.
+- Forgetting a consumer, which is then unprotected.
+- Not checking the version that is in production.
+- Treating it as a replacement for all other tests.
+- Ignoring new required request fields.
+
+## What would you choose and why?
+
+Your API is used by strangers on the internet. Can they send you contracts?
+
+## Quiz
+
+<Quiz id="sd-ms-contracts" tags={["testing"]} questions={[
+  { type: "mcq", q: "Who writes the contract?", options: ["The consumer", "Only the provider", "The load balancer"], answer: 0, explain: "It states what is used." },
+  { type: "mcq", q: "Adding a field usually?", options: ["Breaks nothing", "Breaks all consumers", "Deletes data"], answer: 0, explain: "Readers ignore extras." },
+  { type: "mcq", q: "Contracts run in?", options: ["The provider build", "Only production", "The user browser"], answer: 0, explain: "Failures stop the release." },
+  { type: "mcq", q: "A limit?", options: ["Meaning changes can pass", "They cannot detect removal", "They need no consumers"], answer: 0, explain: "Shape is not behaviour." }
+]} />

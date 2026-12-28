@@ -1,0 +1,104 @@
+---
+title: "Backends for Frontends"
+track: sd
+module: microservice-patterns
+order: 14
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/microservice-patterns/api-gateways-and-service-meshes"]
+tags: [microservices, api, frontend]
+type: lesson
+furtherReading:
+  - title: "Sam Newman: Backends For Frontends"
+    url: https://samnewman.io/patterns/architectural/bff/
+---
+
+## Intuition
+
+A waiter does not send you into the kitchen to visit **each cook**. They know **your table**, collect the dishes and bring one tray.
+
+## One backend per kind of screen
+
+A **backend for frontend** (BFF) is a small server owned by one client team. It calls the services, **combines and trims** the answers, and returns what that screen needs. A phone and a desktop each get their own.
+
+<ConceptWalkthrough title="One tray per screen" nodes={[
+  {"id":"p","label":"Phone","x":17,"y":50},
+  {"id":"b","label":"BFF","x":50,"y":50},
+  {"id":"c","label":"Catalog","x":82,"y":25},
+  {"id":"s","label":"Stock","x":82,"y":75},
+]} edges={[
+  {"from":"p","to":"b"},
+  {"from":"b","to":"c"},
+  {"from":"b","to":"s"},
+]} frames={[
+  {"title":"One request","note":"Over mobile.","active":["p","b"],"values":{"p":"page"}},
+  {"title":"Fan out","note":"Inside the network.","active":["b","c","s"],"values":{"b":"calls"}},
+  {"title":"Trim","note":"Only what shows.","active":["b","p"],"values":{"b":"small"}},
+]} />
+
+## Try it
+
+On a phone, calling services directly takes **3 calls** and **992 bytes**; through the BFF it is **1 call** and **92 bytes**. A watch drops from 988 to **28**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`FIELDS = {"name": 20, "price": 8, "image": 60, "stock": 4, "description": 900,
+          "reviews": 2500, "related": 1800, "seller": 300}
+SERVICE = {"name": "catalog", "price": "pricing", "image": "catalog", "stock": "stock",
+           "description": "catalog", "reviews": "reviews", "related": "recommend", "seller": "sellers"}
+SCREENS = {"phone": ["name", "price", "image", "stock"],
+           "desktop": list(FIELDS),
+           "watch": ["name", "price"]}
+
+
+def direct(screen, rtt):
+    calls = sorted({SERVICE[f] for f in SCREENS[screen]})
+    size = sum(n for f, n in FIELDS.items() if SERVICE[f] in calls)
+    return len(calls), size, len(calls) * rtt
+
+
+def bff(screen, rtt, inside=2):
+    calls = {SERVICE[f] for f in SCREENS[screen]}
+    size = sum(FIELDS[f] for f in SCREENS[screen])
+    return 1, size, rtt + inside if calls else 0
+
+
+for screen in SCREENS:
+    a, b = direct(screen, 100), bff(screen, 100)
+    print(screen, "direct: calls", a[0], "bytes", a[1], "ms", a[2], "| bff: calls", b[0], "bytes", b[1], "ms", b[2])
+
+assert direct("phone", 100) == (3, 992, 300)
+assert bff("phone", 100) == (1, 92, 102)
+assert bff("desktop", 100)[1] == sum(FIELDS.values())
+assert direct("watch", 100)[1] > 30 * bff("watch", 100)[1]
+`} />
+
+The times assume direct calls run **one after another**. Sent in parallel they would take about one round trip, but the extra bytes would remain.
+
+## Trade-offs
+
+<TradeOffs caption="Serving several clients" rows={[
+  { option: "Clients call services", pros: "Nothing extra to run", cons: "Chatty and over-fetching", chooseWhen: "Few services, fast network" },
+  { option: "One general API", pros: "Single place", cons: "Grows to suit nobody", chooseWhen: "Clients want the same data" },
+  { option: "BFF per client", pros: "Tailored and owned by that team", cons: "Duplicate code", chooseWhen: "Screens differ a lot" }
+]} />
+
+## Pitfalls
+
+- Putting business rules in the BFF.
+- Trusting the BFF to do the services' own permission checks.
+- One slow service holding up the whole page.
+- A shared BFF that becomes a new monolith.
+- Copying the same code into every BFF.
+- Forgetting old app versions still call it.
+
+## What would you choose and why?
+
+The reviews service is slow. What should the product page return?
+
+## Quiz
+
+<Quiz id="sd-ms-bff" tags={["microservices"]} questions={[
+  { type: "mcq", q: "A BFF is shaped around?", options: ["One kind of client", "One database", "One region"], answer: 0, explain: "It serves a specific screen." },
+  { type: "mcq", q: "Who usually owns it?", options: ["The client team", "The database team", "Nobody"], answer: 0, explain: "They know what the screen needs." },
+  { type: "mcq", q: "Business rules belong in?", options: ["The services", "Each BFF", "The browser"], answer: 0, explain: "Otherwise they get copied and drift." },
+  { type: "mcq", q: "Main saving on mobile?", options: ["Fewer trips and bytes", "Less server code", "No auth needed"], answer: 0, explain: "Combining and trimming." }
+]} />
