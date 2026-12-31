@@ -1,0 +1,88 @@
+---
+title: "Slow Start for New Backends"
+track: sd
+module: load-balancing
+order: 13
+difficulty: medium
+estMinutes: 15
+prerequisites: ["sd/load-balancing/load-balancer-basics"]
+tags: [load-balancing, deployment, warmup]
+type: lesson
+furtherReading:
+  - title: "Envoy: slow start mode"
+    url: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/load_balancing/slow_start
+---
+
+## Intuition
+
+A new cook on their **first shift** should not get the same pile of orders as the others at once. They are still finding the pans.
+
+## Ramp the weight
+
+A fresh server has **empty caches**, unopened connections and unoptimised code, so it can do **less** than the rest. **Slow start** gives it a small **weight** and raises it over a warm-up window.
+
+<ConceptWalkthrough title="Ease it in" nodes={[
+  {"id":"l","label":"Balancer","x":17,"y":50},
+  {"id":"o","label":"Warm","x":75,"y":25},
+  {"id":"n","label":"New","x":75,"y":75},
+]} edges={[
+  {"from":"l","to":"o"},
+  {"from":"l","to":"n"},
+]} frames={[
+  {"title":"Join","note":"Tiny share at first.","active":["l","n"],"values":{"n":"weight low"}},
+  {"title":"Ramp","note":"Share grows.","active":["n"],"values":{"n":"warming"}},
+  {"title":"Equal","note":"Same as the rest.","active":["o","n"],"values":{"n":"full"}},
+]} />
+
+## Try it
+
+In this model, joining at full weight fails **1,815** requests. Ramping over **15, 30** and **60** seconds fails **1,258, 703** and **16**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`def run(ramp, seconds=120, traffic=400):
+    old, warmth, failed, sent = 3, 0.0, 0, 0
+    for t in range(seconds):
+        weight = 1.0 if ramp == 0 else min(1.0, (t + 1) / ramp)
+        share = traffic * weight / (old + weight)
+        capacity = 20 + 140 * warmth
+        failed += max(0, share - capacity)
+        sent += share
+        warmth = min(1.0, warmth + min(share, capacity) / 3000)
+    return round(failed), round(sent)
+
+
+for ramp in (0, 15, 30, 60):
+    failed, sent = run(ramp)
+    print("ramp seconds", ramp, "failed requests", failed, "sent to new server", sent)
+`} />
+
+The model assumes a server warms by **serving** requests. If it gets too few, it may still be cold when the ramp ends, so low-traffic services need another way to warm.
+
+## Trade-offs
+
+<TradeOffs caption="Bringing a server in" rows={[
+  { option: "Slow start", pros: "Protects the newcomer", cons: "Others carry more for longer", chooseWhen: "Warm-up is real" },
+  { option: "Warm before joining", pros: "Ready on arrival", cons: "Fake load may differ", chooseWhen: "Traffic can be replayed" },
+  { option: "Full weight at once", pros: "Simple", cons: "Errors on deploy", chooseWhen: "Startup costs nothing" }
+]} />
+
+## Pitfalls
+
+- Restarting every server at once, so none is warm.
+- Using least connections without a ramp, so the empty server gets everything.
+- Passing health checks before caches load.
+- A window shorter than the real warm-up.
+- Autoscaling so late that the ramp is too slow to help.
+- Never comparing the newcomer's latency with the rest.
+
+## What would you choose and why?
+
+Traffic has just doubled and new servers take a minute to warm. Would you shorten the ramp?
+
+## Quiz
+
+<Quiz id="sd-m5-slow-start" tags={["load-balancing"]} questions={[
+  { type: "mcq", q: "Slow start changes the new server's?", options: ["Traffic weight", "Address", "Hardware"], answer: 0, explain: "It grows over a window." },
+  { type: "mcq", q: "A new server is weaker because?", options: ["It is cold", "It is older", "It has no disk"], answer: 0, explain: "Empty caches and pools." },
+  { type: "mcq", q: "Least connections without a ramp sends the newcomer?", options: ["A flood", "Nothing", "Only reads"], answer: 0, explain: "It has the fewest connections." },
+  { type: "mcq", q: "The cost of a long ramp is?", options: ["Others stay loaded longer", "Data loss", "Lower security"], answer: 0, explain: "Capacity arrives late." }
+]} />

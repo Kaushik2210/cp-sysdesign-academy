@@ -1,0 +1,94 @@
+---
+title: "Copy-on-Write Snapshots"
+track: sd
+module: storage
+order: 13
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/storage/object-block-file"]
+tags: [storage, snapshots, backups]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Copy-on-write"
+    url: https://en.wikipedia.org/wiki/Copy-on-write
+---
+
+## Intuition
+
+To remember how a noticeboard looked, you do not copy every note. You keep a **list of which notes** were up, and pin changes **beside** the old ones instead of over them.
+
+## Share until changed
+
+A snapshot copies only the **map** from positions to blocks. When a block that a snapshot uses is **overwritten**, the new data goes to a **new block** and the old one stays.
+
+<ConceptWalkthrough title="Keep the old block" nodes={[
+  {"id":"s","label":"Snapshot","x":17,"y":25},
+  {"id":"l","label":"Live","x":17,"y":75},
+  {"id":"a","label":"Block 1","x":75,"y":25},
+  {"id":"b","label":"Block 2","x":75,"y":75},
+]} edges={[
+  {"from":"s","to":"a"},
+  {"from":"l","to":"a"},
+  {"from":"l","to":"b"},
+]} frames={[
+  {"title":"Snapshot","note":"Both point to one block.","active":["s","l","a"],"values":{"a":"old"}},
+  {"title":"Write","note":"New block for live.","active":["l","b"],"values":{"b":"new"}},
+  {"title":"Read back","note":"Old data intact.","active":["s","a"],"values":{"s":"old"}},
+]} />
+
+## Try it
+
+For **1,000** blocks with **200** random writes a day, **30** daily snapshots use **6,401** blocks. Thirty full copies plus the live data need **31,000**.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+
+def run(snapshots, blocks=1000, writes=200, seed=7):
+    rng = random.Random(seed)
+    store, live = blocks, list(range(blocks))
+    taken = []
+    for day in range(snapshots):
+        taken.append(list(live))
+        for block in rng.choices(range(blocks), k=writes):
+            if any(snap[block] == live[block] for snap in taken):
+                live[block] = store
+                store += 1
+    return store, blocks * (snapshots + 1)
+
+
+for n in (1, 7, 30):
+    used, full = run(n)
+    print("snapshots", n, "copy-on-write blocks", used, "full copies blocks", full)
+`} />
+
+A snapshot shares blocks with the live volume, so it is **not a backup**: lose the disk and both are gone. Copy it somewhere else.
+
+## Trade-offs
+
+<TradeOffs caption="Keeping old versions" rows={[
+  { option: "Copy-on-write snapshot", pros: "Fast to take, shares data", cons: "Same hardware", chooseWhen: "Quick rollback" },
+  { option: "Full copy", pros: "Independent", cons: "Slow and large", chooseWhen: "It must survive disk loss" },
+  { option: "Incremental backup", pros: "Small and off site", cons: "Restore replays a chain", chooseWhen: "Regular backups" }
+]} />
+
+## Pitfalls
+
+- Treating a snapshot as a backup.
+- Forgetting that old snapshots hold blocks you thought you deleted.
+- Deleting one snapshot and expecting all its space back.
+- Snapshotting a database mid-write without flushing.
+- Keeping long chains that slow down reads.
+- Running out of space because writes now need new blocks.
+
+## What would you choose and why?
+
+A bad script may delete rows. Would you rely on hourly snapshots alone?
+
+## Quiz
+
+<Quiz id="sd-m9-cow" tags={["storage"]} questions={[
+  { type: "mcq", q: "Taking a snapshot copies?", options: ["The block map", "Every block", "Nothing at all"], answer: 0, explain: "Data is shared." },
+  { type: "mcq", q: "Overwriting a shared block writes to?", options: ["A new block", "The same block", "The network only"], answer: 0, explain: "The old one is kept." },
+  { type: "mcq", q: "Is a snapshot on the same disk a backup?", options: ["No", "Yes", "Only for a day"], answer: 0, explain: "One failure loses both." },
+  { type: "mcq", q: "Space grows with?", options: ["Data changed", "Snapshot names", "Reads"], answer: 0, explain: "Only changed blocks are extra." }
+]} />

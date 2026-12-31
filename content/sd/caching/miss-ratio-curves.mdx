@@ -1,0 +1,103 @@
+---
+title: "Miss-Ratio Curves: Sizing a Cache"
+track: sd
+module: caching
+order: 10
+difficulty: medium
+estMinutes: 20
+prerequisites: ["sd/caching/eviction-policies"]
+tags: [caching, capacity, lru]
+type: lesson
+furtherReading:
+  - title: "Wikipedia: Cache replacement policies"
+    url: https://en.wikipedia.org/wiki/Cache_replacement_policies
+---
+
+## Intuition
+
+Before buying a bigger bookshelf, ask **how far down the pile** you usually dig for a book. If it is rarely past the tenth, a shelf of ten is enough.
+
+## Stack distance
+
+Keep keys in order of last use. The **position** where a request is found is its **stack distance**. An LRU cache of size N hits exactly when that distance is **N or less**, so **one pass** gives the hit ratio for **every size**.
+
+<ConceptWalkthrough title="Measure the depth" nodes={[
+  {"id":"r","label":"Request","x":17,"y":50},
+  {"id":"s","label":"Stack","x":50,"y":25},
+  {"id":"c","label":"Curve","x":80,"y":70},
+]} edges={[
+  {"from":"r","to":"s"},
+  {"from":"s","to":"c"},
+]} frames={[
+  {"title":"Look up","note":"Key asked for.","active":["r"],"values":{"r":"key A"}},
+  {"title":"Depth","note":"Third from the top.","active":["r","s"],"values":{"s":"3"}},
+  {"title":"Tally","note":"Hit if size 3 or more.","active":["c"],"values":{"c":"+1"}},
+]} />
+
+## Try it
+
+On a skewed workload, sizes **50, 100, 400** and **800** hit **46%, 57%, 81%** and **93%**. A loop over 200 keys hits **0%** at size 199 and **99%** at 200.
+
+<CodeRunner language="python" timeoutMs={30000} code={`import random
+
+
+def stack_distances(trace):
+    stack, counts, cold = [], {}, 0
+    for key in trace:
+        if key in stack:
+            depth = stack.index(key) + 1
+            counts[depth] = counts.get(depth, 0) + 1
+            stack.remove(key)
+        else:
+            cold += 1
+        stack.insert(0, key)
+    return counts, cold
+
+
+def hit_ratio(counts, size, total):
+    return sum(c for d, c in counts.items() if d <= size) / total
+
+
+rng = random.Random(5)
+weights = [1 / rank for rank in range(1, 1001)]
+skewed = rng.choices(range(1000), weights=weights, k=20000)
+loop = [i % 200 for i in range(20000)]
+
+for name, trace in (("skewed", skewed), ("loop over 200", loop)):
+    counts, cold = stack_distances(trace)
+    print(name)
+    for size in (50, 100, 199, 200, 400, 800):
+        print("  size", size, "hit ratio", round(100 * hit_ratio(counts, size, len(trace))), "percent")
+`} />
+
+The curve describes **LRU on this trace**. Other eviction policies, or tomorrow's traffic, can behave differently. Large traces are usually **sampled**.
+
+## Trade-offs
+
+<TradeOffs caption="Choosing a cache size" rows={[
+  { option: "Miss-ratio curve", pros: "Every size from one pass", cons: "Needs a trace", chooseWhen: "Memory is a real cost" },
+  { option: "Try sizes in production", pros: "Real traffic", cons: "Slow and risky", chooseWhen: "No trace is available" },
+  { option: "Guess a round number", pros: "Instant", cons: "Waste or cliffs", chooseWhen: "The cache is tiny and cheap" }
+]} />
+
+## Pitfalls
+
+- Assuming the curve is smooth when it has cliffs.
+- Measuring a quiet hour and sizing for the busy one.
+- Counting keys when object sizes differ greatly.
+- Forgetting the first request for a key always misses.
+- Ignoring expiry, which adds misses at any size.
+- Reading hit ratio and ignoring the load behind the misses.
+
+## What would you choose and why?
+
+Going from 57% to 81% needs four times the memory. What would you need to know first?
+
+## Quiz
+
+<Quiz id="sd-m6-mrc" tags={["caching"]} questions={[
+  { type: "mcq", q: "Stack distance is?", options: ["Position in recency order", "Network hops", "Key length"], answer: 0, explain: "Depth since last use." },
+  { type: "mcq", q: "LRU of size N hits when distance is?", options: ["N or less", "More than N", "Exactly zero"], answer: 0, explain: "The key is still inside." },
+  { type: "mcq", q: "A loop over 200 keys with size 199 hits?", options: ["Never", "Almost always", "Half the time"], answer: 0, explain: "Each key is evicted just before reuse." },
+  { type: "mcq", q: "From 99% to 98% hit ratio, backend load?", options: ["Doubles", "Rises 1%", "Falls"], answer: 0, explain: "Misses go from 1% to 2%." }
+]} />
